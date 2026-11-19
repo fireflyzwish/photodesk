@@ -1,0 +1,721 @@
+"""Репозиторий фото (mixin для Catalog)."""
+
+import os
+import sqlite3
+import time
+
+from app.paths import _is_under, _like_prefix, _norm
+from app.repositories.base import CatalogBase
+
+
+class PhotoRepositoryMixin(CatalogBase):
+    def upsert_photos(self, photos: list[dict]):
+        if not photos:
+            return
+        conn = self._conn()
+        conn.executemany(
+            "INSERT INTO photos(path,folder,name,size,mtime) VALUES(?,?,?,?,?) "
+            "ON CONFLICT(path) DO UPDATE SET "
+            "folder=excluded.folder, name=excluded.name, "
+            "size=excluded.size, mtime=excluded.mtime, "
+            "width=CASE WHEN photos.size!=excluded.size OR photos.mtime!=excluded.mtime "
+            "THEN NULL ELSE photos.width END, "
+            "height=CASE WHEN photos.size!=excluded.size OR photos.mtime!=excluded.mtime "
+            "THEN NULL ELSE photos.height END, "
+            "exif_dt=CASE WHEN photos.size!=excluded.size OR photos.mtime!=excluded.mtime "
+            "THEN NULL ELSE photos.exif_dt END, "
+            "duration=CASE WHEN photos.size!=excluded.size OR photos.mtime!=excluded.mtime "
+            "THEN NULL ELSE photos.duration END, "
+            "thumb=CASE WHEN photos.size!=excluded.size OR photos.mtime!=excluded.mtime "
+            "THEN NULL ELSE photos.thumb END",
+            [
+                (_norm(p["path"]), _norm(p["folder"]), p["name"], p["size"], p["mtime"])
+                for p in photos
+            ],
+        )
+        conn.commit()
+        conn.close()
+
+    def sync_folder(self, folder: str, photos: list[dict]) -> tuple[int, int, int]:
+        """Incrementally reconcile one folder's DB rows with disk.
+
+        Returns (added, updated, removed). Changed files get their cached
+        thumb/meta invalidated; orphaned thumb files are deleted.
+        """
+        folder = _norm(folder)
+        conn = self._conn()
+        rows = conn.execute(
+            "SELECT path,size,mtime,thumb FROM photos WHERE folder=?", (folder,)
+        ).fetchall()
+        existing = {r["path"]: (r["size"], r["mtime"], r["thumb"]) for r in rows}
+
+        fresh, changed = [], []
+        keep: set[str] = set()
+        stale_thumbs: list[str] = []
+        for p in photos:
+            path = _norm(p["path"])
+            keep.add(path)
+            old = existing.get(path)
+            if old is None:
+                fresh.append((path, folder, p["name"], p["size"], p["mtime"]))
+            elif old[0] != p["size"] or old[1] != p["mtime"]:
+                changed.append((p["size"], p["mtime"], path))
+                if old[2]:
+                    stale_thumbs.append(old[2])
+        stale = [path for path in existing if path not in keep]
+        for path in stale:
+            thumb = existing[path][2]
+            if thumb:
+                stale_thumbs.append(thumb)
+
+        if fresh:
+            conn.executemany(
+                "INSERT OR IGNORE INTO photos(path,folder,name,size,mtime) VALUES(?,?,?,?,?)",
+                fresh,
+            )
+        if changed:
+            conn.executemany(
+                "UPDATE photos SET size=?,mtime=?,width=NULL,height=NULL,"
+                "exif_dt=NULL,duration=NULL,thumb=NULL WHERE path=?",
+                changed,
+            )
+        if stale:
+            conn.executemany("DELETE FROM photos WHERE path=?", [(p,) for p in stale])
+            conn.executemany("DELETE FROM sim.file_hashes WHERE path=?", [(p,) for p in stale])
+        conn.commit()
+        conn.close()
+
+        for thumb in stale_thumbs:
+            if thumb and os.path.exists(thumb):
+                try:
+                    os.remove(thumb)
+                except OSError:
+                    pass
+        return len(fresh), len(changed), len(stale)
+
+    def folder_scan_state(self, root: str):
+        """Состояние прошлого скана корня — для быстрого сканирования.
+
+        Возвращает (state, children): state — путь папки → (время изменения
+        папки в нс на момент скана, число фото) для папок, у которых есть и
+        отметка скана, и строка в folders; children — родитель → список путей
+        вложенных папок (чтобы спуститься в неизменённую папку без чтения диска).
+        """
+        root_n = _norm(root)
+        like = _like_prefix(root_n)
+        conn = self._conn()
+        frows = conn.execute(
+            "SELECT path,parent,photo_count FROM folders "
+            "WHERE path=? OR path LIKE ? ESCAPE '!'",
+            (root_n, like),
+        ).fetchall()
+        srows = conn.execute(
+            "SELECT path,dir_mtime FROM folder_scan "
+            "WHERE path=? OR path LIKE ? ESCAPE '!'",
+            (root_n, like),
+        ).fetchall()
+        conn.close()
+        mtimes = {r["path"]: r["dir_mtime"] for r in srows}
+        state: dict[str, tuple[int, int]] = {}
+        children: dict[str, list[str]] = {}
+        for r in frows:
+            if r["parent"]:
+                children.setdefault(r["parent"], []).append(r["path"])
+            m = mtimes.get(r["path"])
+            if m is not None:
+                state[r["path"]] = (m, r["photo_count"])
+        return state, children
+
+    def save_folder_scan(self, items: list[tuple[str, int]]):
+        """Запомнить время изменения просканированных папок (путь, mtime в нс)."""
+        if not items:
+            return
+        conn = self._conn()
+        conn.executemany(
+            "INSERT INTO folder_scan(path,dir_mtime) VALUES(?,?) "
+            "ON CONFLICT(path) DO UPDATE SET dir_mtime=excluded.dir_mtime",
+            [(_norm(p), int(m)) for p, m in items],
+        )
+        conn.commit()
+        conn.close()
+
+    def prune_missing_folders(self, root: str, keep: dict | set) -> int:
+        """Delete folder rows (and their photos) under root that vanished from disk."""
+        root_n = _norm(root)
+        keep_n = {_norm(k) for k in keep}
+        conn = self._conn()
+        rows = conn.execute("SELECT path FROM folders").fetchall()
+        stale = [
+            r["path"]
+            for r in rows
+            if _is_under(r["path"], root_n) and _norm(r["path"]) not in keep_n
+        ]
+        for f in stale:
+            # sim.file_hashes не связан с photos внешним ключом — чистим вручную,
+            # иначе после удаления папки в кэше копятся осиротевшие хеши
+            conn.execute(
+                "DELETE FROM sim.file_hashes WHERE path IN "
+                "(SELECT path FROM photos WHERE folder=?)",
+                (f,),
+            )
+            conn.execute("DELETE FROM photos WHERE folder=?", (f,))
+        conn.executemany("DELETE FROM folders WHERE path=?", [(f,) for f in stale])
+        conn.executemany("DELETE FROM folder_scan WHERE path=?", [(f,) for f in stale])
+        conn.commit()
+        conn.close()
+        return len(stale)
+
+    def drop_folders(self, paths: list[str]) -> int:
+        """Удалить строки папок (и их фото) по точным путям.
+
+        Используется после удаления пустых директорий с диска: в базе
+        остаются нулевые счётчики, из-за которых дерево показывало
+        призрачные папки до следующего полного скана.
+        """
+        if not paths:
+            return 0
+        conn = self._conn()
+        n = 0
+        for p in paths:
+            pn = _norm(p)
+            conn.execute(
+                "DELETE FROM sim.file_hashes WHERE path IN "
+                "(SELECT path FROM photos WHERE folder=?)",
+                (pn,),
+            )
+            conn.execute("DELETE FROM photos WHERE folder=?", (pn,))
+            cur = conn.execute("DELETE FROM folders WHERE path=?", (pn,))
+            conn.execute("DELETE FROM folder_scan WHERE path=?", (pn,))
+            n += cur.rowcount
+        conn.commit()
+        conn.close()
+        return n
+
+    def photo_infos(self, paths: list[str], chunk: int = 500) -> dict[str, dict]:
+        """path → {path, folder, size, mtime, thumb} для заданных файлов."""
+        out: dict[str, dict] = {}
+        conn = self._conn()
+        try:
+            for s in range(0, len(paths), chunk):
+                part = paths[s:s + chunk]
+                marks = ",".join("?" * len(part))
+                for r in conn.execute(
+                    "SELECT path, folder, size, mtime, thumb, width, height, exif_dt, duration FROM photos "
+                    f"WHERE path IN ({marks})",
+                    part,
+                ):
+                    out[r["path"]] = dict(r)
+        finally:
+            conn.close()
+        return out
+
+    def remove_missing_photos(self, folder: str, keep_paths: set[str]):
+        folder = _norm(folder)
+        keep = {_norm(p) for p in keep_paths}
+        conn = self._conn()
+        rows = conn.execute("SELECT path FROM photos WHERE folder=?", (folder,)).fetchall()
+        stale = [r["path"] for r in rows if r["path"] not in keep]
+        if stale:
+            conn.executemany("DELETE FROM sim.file_hashes WHERE path=?", [(p,) for p in stale])
+            conn.executemany("DELETE FROM photos WHERE path=?", [(p,) for p in stale])
+            conn.commit()
+        conn.close()
+
+    def update_photo_meta(self, path: str, width, height, exif_dt, thumb, duration=None):
+        conn = self._conn()
+        conn.execute(
+            "UPDATE photos SET width=?, height=?, exif_dt=?, thumb=?, "
+            "duration=COALESCE(?, duration) WHERE path=?",
+            (width, height, exif_dt, thumb, duration, _norm(path)),
+        )
+        conn.commit()
+        conn.close()
+
+    def update_photo_stat(self, path: str, size: int, mtime: int):
+        conn = self._conn()
+        conn.execute(
+            "UPDATE photos SET size=?, mtime=? WHERE path=?",
+            (size, mtime, _norm(path)),
+        )
+        conn.commit()
+        conn.close()
+
+    def update_photo_dimensions(self, path: str, width: int, height: int):
+        """Сохранить разрешение фото (если его ещё не было в базе)."""
+        conn = self._conn()
+        conn.execute(
+            "UPDATE photos SET width=COALESCE(width, ?), height=COALESCE(height, ?) "
+            "WHERE path=?",
+            (width, height, _norm(path)),
+        )
+        conn.commit()
+        conn.close()
+
+    def remove_photo(self, path: str) -> str | None:
+        """Delete one photo row; return its cached thumb file to unlink."""
+        path_n = _norm(path)
+        conn = self._conn()
+        row = conn.execute(
+            "SELECT thumb FROM photos WHERE path=?", (path_n,)
+        ).fetchone()
+        thumb = row["thumb"] if row else None
+        conn.execute("DELETE FROM photos WHERE path=?", (path_n,))
+        conn.execute("DELETE FROM sim.file_hashes WHERE path=?", (path_n,))
+        # Reflect the removal in the owning folder's counter.
+        folder = os.path.dirname(path_n)
+        conn.execute(
+            "UPDATE folders SET photo_count = MAX(photo_count - 1, 0) WHERE path=?",
+            (folder,),
+        )
+        conn.commit()
+        conn.close()
+        return thumb
+
+    def remove_photos(self, paths: list[str]) -> list[str]:
+        """Delete many photo rows; return cached thumb files to unlink."""
+        if not paths:
+            return []
+        norm = [_norm(p) for p in paths]
+        conn = self._conn()
+        thumbs: list[str] = []
+        for i in range(0, len(norm), 500):
+            chunk = norm[i : i + 500]
+            marks = ",".join("?" for _ in chunk)
+            for r in conn.execute(
+                f"SELECT folder,thumb FROM photos WHERE path IN ({marks})", chunk
+            ):
+                if r["thumb"]:
+                    thumbs.append(r["thumb"])
+            conn.executemany("DELETE FROM photos WHERE path=?", [(p,) for p in chunk])
+            conn.executemany("DELETE FROM sim.file_hashes WHERE path=?", [(p,) for p in chunk])
+            folders = {os.path.dirname(p) for p in chunk}
+            for f in folders:
+                n = conn.execute(
+                    "SELECT COUNT(*) AS n FROM photos WHERE folder=?", (f,)
+                ).fetchone()["n"]
+                conn.execute(
+                    "UPDATE folders SET photo_count=? WHERE path=?", (n, f)
+                )
+        conn.commit()
+        conn.close()
+        return thumbs
+
+    def referenced_thumbs(self) -> set[str]:
+        """Все пути файлов миниатюр, на которые ссылается каталог."""
+        conn = self._conn()
+        try:
+            return {
+                r["thumb"]
+                for r in conn.execute(
+                    "SELECT thumb FROM photos WHERE thumb IS NOT NULL"
+                )
+                if r["thumb"]
+            }
+        finally:
+            conn.close()
+
+    def move_photos(self, moves: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        """Update catalog rows for files moved on disk.
+
+        ``moves`` — список (old_path, new_path). Для каждого старого пути
+        строка photos переносится: обновляются path/folder/name; закэшированная
+        миниатюра сбрасывается (файл остаётся, но привязка к пути новая —
+        миниатюра пересоздаётся лениво). Счётчики папок-источников и целей
+        пересчитываются. Устойчиво к «database is locked» (параллельная
+        синхронизация каталога в фоне): запись повторяется с паузой, и после
+        commit проверяется, что строки по новым путям действительно есть —
+        иначе исключение, а не «молчаливое» расхождение каталога с диском.
+        Возвращает [(old, thumb)] для старых строк, у которых была закэшированная
+        миниатюра (можно не удалять — путь другой).
+        """
+        if not moves:
+            return []
+        norm_moves = [(_norm(o), _norm(n)) for o, n in moves]
+        last_exc: Exception | None = None
+        result_thumbs: list[tuple[str, str]] = []
+        for attempt in range(3):
+            try:
+                result_thumbs = self._apply_moves(norm_moves)
+            except sqlite3.OperationalError as exc:
+                # «database is locked» и пр. — фоновая синхронизация держит
+                # запись; файлы уже на новом месте, каталог обязан догнать
+                last_exc = exc
+                time.sleep(0.4 * (attempt + 1))
+                continue
+            # пост-условие: каждая новая строка должна существовать в БД
+            missing = self._missing_moved(norm_moves)
+            if not missing:
+                return result_thumbs
+            last_exc = sqlite3.OperationalError(
+                f"строки каталога не обновились: {len(missing)} из {len(norm_moves)}"
+            )
+            time.sleep(0.4 * (attempt + 1))
+        raise last_exc or sqlite3.OperationalError("запись каталога не удалась")
+
+    def _apply_moves(self, norm_moves: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        """Одна попытка записи переносов (перенос строк + пересчёт счётчиков).
+
+        Возвращает список ``(старый_путь, путь_к_закэшированной_миниатюре)``
+        для строк, у которых была закэшированная миниатюра (её файл можно
+        удалить вызывающей стороной).
+        """
+        conn = self._conn()
+        moved_thumbs: list[tuple[str, str]] = []
+        try:
+            touched: set[str] = set()
+            for old, new in norm_moves:
+                row = self._find_photo_row(conn, old)
+                folder = os.path.dirname(new)
+                name = os.path.basename(new)
+                if row is None:
+                    # строки по старому пути нет: либо её не было, либо это
+                    # повторная попытка (строка уже переехала) — не затирать
+                    # существующую запись нулевыми size/mtime
+                    if self._find_photo_row(conn, new) is None:
+                        conn.execute(
+                            "INSERT OR REPLACE INTO photos(path,folder,name,size,mtime) "
+                            "VALUES(?,?,?,?,?)",
+                            (new, folder, name, 0, 0),
+                        )
+                else:
+                    thumb = row["thumb"] if "thumb" in row.keys() else None
+                    if thumb:
+                        moved_thumbs.append((old, thumb))
+                    # ключ UPDATE — фактический путь строки: совпадение могло
+                    # найтись по другому регистру/форме (8.3 ↔ длинной)
+                    conn.execute(
+                        "UPDATE photos SET path=?, folder=?, name=?, thumb=NULL "
+                        "WHERE path=?",
+                        (new, folder, name, row["path"]),
+                    )
+                    # кэш хешей — по содержимому и размеру/mtime (rename их сохраняет),
+                    # переносим, чтобы не хешировать файл заново
+                    conn.execute("DELETE FROM sim.file_hashes WHERE path=?", (new,))
+                    conn.execute(
+                        "UPDATE sim.file_hashes SET path=? WHERE path=?",
+                        (new, row["path"]),
+                    )
+                touched.add(os.path.dirname(old))
+                touched.add(folder)
+            # пересчитать photo_count для всех затронутых папок
+            for f in touched:
+                n = conn.execute(
+                    "SELECT COUNT(*) AS n FROM photos WHERE folder=?", (f,)
+                ).fetchone()["n"]
+                conn.execute("UPDATE folders SET photo_count=? WHERE path=?", (n, f))
+            conn.commit()
+        finally:
+            conn.close()
+        return moved_thumbs
+
+    @staticmethod
+    def _path_candidates(path: str) -> list[str]:
+        """Варианты записи пути для поиска строки каталога.
+
+        QUrl.toLocalFile()/источники путей могут дать другой регистр диска
+        либо 8.3-короткое имя (C:\\Users\\USERNA~1\\...), а каталог мог быть
+        записан в длинной форме — ищем по обоим вариантам.
+        """
+        cands = [path]
+        rp = os.path.realpath(path)
+        if rp != path:
+            cands.append(rp)
+        return cands
+
+    @staticmethod
+    def _find_photo_row(conn: sqlite3.Connection, path: str):
+        """Строка photos по пути с учётом регистра/формы записи пути."""
+        for cand in PhotoRepositoryMixin._path_candidates(path):
+            row = conn.execute(
+                "SELECT * FROM photos WHERE path=?", (cand,)
+            ).fetchone()
+            if row is not None:
+                return row
+            row = conn.execute(
+                "SELECT * FROM photos WHERE path=? COLLATE NOCASE", (cand,)
+            ).fetchone()
+            if row is not None:
+                return row
+        return None
+
+    def _missing_moved(self, norm_moves: list[tuple[str, str]]) -> list[str]:
+        """Новые пути, которых нет в каталоге после записи (пусто = всё ок)."""
+        conn = self._conn()
+        try:
+            missing = []
+            for _, new in norm_moves:
+                if self._find_photo_row(conn, new) is None:
+                    missing.append(new)
+            return missing
+        finally:
+            conn.close()
+
+    def get_photos(self, folder: str, sort: str = "name", reverse: bool = False, exts=None) -> list[dict]:
+        if sort == "name":
+            order = f"name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
+        elif sort == "date":
+            order = f"mtime {'ASC' if reverse else 'DESC'}, name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
+        elif sort == "size":
+            order = f"size {'ASC' if reverse else 'DESC'}, name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
+        else:
+            order = "name COLLATE NOCASE ASC"
+        where = "folder=?"
+        params: list = [_norm(folder)]
+        if exts is not None:
+            clause, ext_params = self._ext_clause(exts)
+            where += f" AND {clause}"
+            params.extend(ext_params)
+        conn = self._conn()
+        rows = conn.execute(
+            f"SELECT * FROM photos WHERE {where} ORDER BY {order}",
+            params,
+        ).fetchall()
+        conn.close()
+        return [dict(r) for r in rows]
+
+    def get_photo(self, path: str) -> dict | None:
+        """Ленивый fetch одной записи фото по пути (для оптимизации памяти)."""
+        conn = self._conn()
+        row = conn.execute("SELECT * FROM photos WHERE path=?", (_norm(path),)).fetchone()
+        conn.close()
+        return dict(row) if row is not None else None
+
+    def get_photos_subtree(self, folder: str, sort: str = "name", reverse: bool = False, exts=None) -> list[dict]:
+        """Все фото папки и всех вложенных папок (Picasa-секция).
+
+        Прежний вариант ``WHERE folder=? OR folder LIKE ? ORDER BY name``
+        делал полный скан всей таблицы photos (900к+ строк) на каждую папку:
+        OR с LIKE не даёт использовать индекс, а ORDER BY — сортировку.
+        Теперь папки поддерева берём из маленькой таблицы folders, а фото —
+        по индексу по папке; сортировку делаем в Python над уже отобранными
+        строками (их обычно немного).
+        """
+        norm = _norm(folder)
+        like = _like_prefix(folder)
+        conn = self._conn()
+        try:
+            subfolders = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT path FROM folders WHERE path=? OR path LIKE ? ESCAPE '!'",
+                    (norm, like),
+                )
+            ]
+            # сама папка может отсутствовать в таблицы folders (пустая или новая)
+            subfolders = list(dict.fromkeys(subfolders + [norm]))
+            if not subfolders:
+                return []
+            placeholders = ",".join("?" for _ in subfolders)
+            params: list = list(subfolders)
+            where = f"folder IN ({placeholders})"
+            if exts is not None:
+                clause, ext_params = self._ext_clause(exts)
+                where += f" AND {clause}"
+                params.extend(ext_params)
+            rows = conn.execute(
+                f"SELECT * FROM photos WHERE {where}", params,
+            ).fetchall()
+        finally:
+            conn.close()
+        photos = [dict(r) for r in rows]
+        # сортировка в Python: избегаем ORDER BY в SQL, который с OR/LIKE
+        # forcing full scan; над уже отобранными строками она мгновенная
+        if sort == "date":
+            photos.sort(
+                key=lambda p: (p.get("mtime", 0), str(p.get("name", "")).lower()),
+                reverse=reverse,
+            )
+        elif sort == "size":
+            photos.sort(
+                key=lambda p: (p.get("size", 0), str(p.get("name", "")).lower()),
+                reverse=reverse,
+            )
+        else:
+            photos.sort(key=lambda p: str(p.get("name", "")).lower(), reverse=reverse)
+        return photos
+
+    def search_photos(
+        self,
+        query: str,
+        sort: str = "name",
+        reverse: bool = False,
+        limit: int | None = None,
+        offset: int = 0,
+        exts=None,
+    ) -> list[dict]:
+        """Поиск по имени/папке/тегам. exts — разрешённые расширения: фильтр в SQL, до LIMIT."""
+        if sort == "name":
+            order = f"name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
+        elif sort == "date":
+            order = f"mtime {'ASC' if reverse else 'DESC'}, name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
+        elif sort == "size":
+            order = f"size {'ASC' if reverse else 'DESC'}, name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
+        else:
+            order = "name COLLATE NOCASE ASC"
+        if exts is not None:
+            ext_sql, ext_params = self._ext_clause(exts, "name")
+            ext_fts, ext_fts_params = self._ext_clause(exts, "p.name")
+        else:
+            ext_sql, ext_params = "1", ()
+            ext_fts, ext_fts_params = "1", ()
+
+        def like_sql(alias_where: str) -> str:
+            return (
+                f"SELECT * FROM photos "
+                f"WHERE ({alias_where}) AND {ext_sql} ORDER BY {order}"
+            )
+
+        # Короткие запросы (<3 символов) идут через LIKE-подстроку с экранированием
+        # спецсимволов (например «100%» и «a_b»); длинные — через FTS5.
+        conn = self._conn()
+        q = (query or "").strip()
+        try:
+            if not q:
+                sql = f"SELECT * FROM photos WHERE {ext_sql} ORDER BY {order}"
+                params: tuple = ext_params
+                if limit is not None:
+                    sql += " LIMIT ? OFFSET ?"
+                    params = params + (limit, offset)
+                rows = conn.execute(sql, params).fetchall()
+            elif len(q) < 3:
+                esc = q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+                like = f"%{esc}%"
+                sql = like_sql(
+                    "name LIKE ? ESCAPE '!' OR folder LIKE ? ESCAPE '!' "
+                    "OR EXISTS(SELECT 1 FROM photo_tags pt "
+                    "          WHERE pt.path = photos.path AND pt.tag LIKE ? ESCAPE '!')"
+                )
+                params = (like, like, like) + ext_params
+                if limit is not None:
+                    sql += " LIMIT ? OFFSET ?"
+                    params = params + (limit, offset)
+                rows = conn.execute(sql, params).fetchall()
+            else:
+                phrase = '"' + q.replace('"', '') + '"'
+                sql = (
+                    f"SELECT p.* FROM photos p "
+                    f"JOIN photos_fts f ON f.rowid = p.rowid "
+                    f"WHERE f MATCH ? AND {ext_fts} "
+                    f"ORDER BY {order}"
+                )
+                params = (phrase,) + ext_fts_params
+                if limit is not None:
+                    sql += " LIMIT ? OFFSET ?"
+                    params = params + (limit, offset)
+                try:
+                    rows = conn.execute(sql, params).fetchall()
+                except sqlite3.Error:
+                    # резерв при проблемах FTS: тот же поиск через LIKE
+                    esc = q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+                    like = f"%{esc}%"
+                    sql = like_sql(
+                        "name LIKE ? ESCAPE '!' OR folder LIKE ? ESCAPE '!' "
+                        "OR EXISTS(SELECT 1 FROM photo_tags pt "
+                        "          WHERE pt.path = photos.path AND pt.tag LIKE ? ESCAPE '!')"
+                    )
+                    params = (like, like, like) + ext_params
+                    if limit is not None:
+                        sql += " LIMIT ? OFFSET ?"
+                        params = params + (limit, offset)
+                    rows = conn.execute(sql, params).fetchall()
+        finally:
+            conn.close()
+        return [dict(r) for r in rows]
+
+    def video_photo_paths(self) -> list[tuple[str, str | None]]:
+        """Все видео в каталоге: [(path, thumb)]."""
+        conn = self._conn()
+        try:
+            from app.imaging import VIDEO_EXTS
+            rows = conn.execute("SELECT path, thumb FROM photos").fetchall()
+            return [(r["path"], r["thumb"]) for r in rows if any(r["path"].lower().endswith(ext) for ext in VIDEO_EXTS)]
+        finally:
+            conn.close()
+
+    def reset_video_thumbs(self, paths: list[str]):
+        if not paths:
+            return
+        conn = self._conn()
+        try:
+            conn.executemany("UPDATE photos SET thumb=NULL WHERE path=?", [(p,) for p in paths])
+            conn.commit()
+        finally:
+            conn.close()
+
+    def total_photos(self) -> int:
+        conn = self._conn()
+        n = conn.execute("SELECT COUNT(*) AS n FROM photos").fetchone()["n"]
+        conn.close()
+        return n
+
+    def get_all_photos(self, sort: str = "name", reverse: bool = False, limit: int | None = None, offset: int = 0) -> list[dict]:
+        """Все фото базы — обзор «Назад ко всем папкам»."""
+        return self.search_photos("", sort, reverse, limit=limit, offset=offset)
+
+    def get_all_photo_paths(self) -> list[dict]:
+        """Все пути фото в базе: [{path}, ...] — только пути, без метаданных."""
+        conn = self._conn()
+        try:
+            rows = conn.execute("SELECT path FROM photos").fetchall()
+        finally:
+            conn.close()
+        return [{"path": r["path"]} for r in rows]
+
+    def get_paths_in_scope(self, scope: str) -> list[dict]:
+        """Все пути фото внутри области (папка + вложенные): [{path}, ...]."""
+        scope_n = _norm(scope)
+        like = _like_prefix(scope_n)
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT path FROM photos WHERE folder=? OR folder LIKE ? ESCAPE '!'",
+                (scope_n, like),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [{"path": r["path"]} for r in rows]
+
+    def count_photos_by_ext(self, exts) -> int:
+        """Сколько фото в базе с разрешёнными расширениями (как is_supported)."""
+        clause, params = self._ext_clause(exts)
+        conn = self._conn()
+        try:
+            return conn.execute(f"SELECT COUNT(*) FROM photos WHERE {clause}", params).fetchone()[0]
+        finally:
+            conn.close()
+
+    def get_photos_by_ext(self, exts, sort: str = "name", reverse: bool = False, limit: int | None = None) -> list[dict]:
+        """Фото с разрешёнными расширениями, отсортированные. Фильтр — в SQL, до LIMIT."""
+        allowed = {str(e).lower().lstrip(".") for e in exts if str(e)}
+        # ORDER BY по индексу (idx_photos_name/mtime/size) + фильтр по расширению
+        # в Python: иначе LIKE '%.jpg' делает полный скан 900k строк (~5 с).
+        if sort == "date":
+            order_sql = f"mtime {'ASC' if reverse else 'DESC'}"
+        elif sort == "size":
+            order_sql = f"size {'ASC' if reverse else 'DESC'}"
+        else:
+            order_sql = f"name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
+        conn = self._conn()
+        try:
+            # читаем с запасом: расширения фильтруются в Python
+            fetch_limit = (limit or 1000) * 4 if limit is not None else None
+            sql = f"SELECT * FROM photos ORDER BY {order_sql}"
+            if fetch_limit is not None:
+                sql += f" LIMIT {int(fetch_limit)}"
+            rows = [dict(r) for r in conn.execute(sql).fetchall()]
+        finally:
+            conn.close()
+        out = []
+        for r in rows:
+            ext = os.path.splitext(str(r.get("name") or r.get("path", "")))[1].lower().lstrip(".")
+            if ext in allowed:
+                out.append(r)
+                if limit is not None and len(out) >= limit:
+                    break
+        # точная сортировка (tie-break по имени) для date/size
+        if sort in ("date", "size"):
+            out.sort(key=lambda r: (r.get("mtime" if sort == "date" else "size", 0), str(r.get("name", "")).lower()), reverse=reverse)
+            if limit is not None:
+                out = out[:limit]
+        return out
+

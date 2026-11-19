@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# Data / DB
+*.db
+*.db-wal
+*.db-shm
+photodesk.ini
+photodesk.log
+
+# Build
+dist/
+build/
+*.spec.bak
+
+# OS
+.DS_Store
+Thumbs.db

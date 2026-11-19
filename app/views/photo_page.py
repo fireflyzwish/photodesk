@@ -1,0 +1,971 @@
+import logging
+
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QCheckBox,
+    QDoubleSpinBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSlider,
+    QSplitter,
+    QSplitterHandle,
+    QStackedWidget,
+    QStyle,
+    QStyleOptionSlider,
+    QVBoxLayout,
+    QWidget,
+)
+from qfluentwidgets import CaptionLabel, PushButton
+
+from app import theme
+from app.imaging import export_edits, format_exif_dt, human_size, mtime_str
+from app.models import PhotoListModel
+from app.qt_limits import clamp_int32
+from app.views.photo_view import PhotoGraphicsView
+from app.views.video_player import VideoPlayer
+
+logger = logging.getLogger(__name__)
+
+STRIP_ICON = QSize(80, 60)
+STRIP_BTN = QSize(92, 72)
+
+
+class ThumbStrip(QWidget):
+    photoChosen = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("thumbStrip")
+        self.setFixedHeight(88)
+        self._buttons: list[QPushButton] = []
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
+
+        self._row = QWidget()
+        self._row_l = QHBoxLayout(self._row)
+        self._row_l.setContentsMargins(0, 0, 0, 0)
+        self._row_l.setSpacing(6)
+        self._row_l.addStretch(1)
+        self._row_l.addStretch(1)
+
+        self._scroll = QScrollArea()
+        self._scroll.setWidget(self._row)
+        self._scroll.setWidgetResizable(False)
+        self._scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }"
+        )
+        self._scroll.viewport().installEventFilter(self)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self._scroll)
+
+    def eventFilter(self, obj, event):
+        if obj is self._scroll.viewport() and event.type() == event.Type.Resize:
+            self._update_row_width()
+        return super().eventFilter(obj, event)
+
+    def _update_row_width(self):
+        hint = self._row_l.sizeHint().width()
+        self._row.setFixedSize(hint, STRIP_BTN.height())
+        self._row_l.activate()
+        sb = self._scroll.horizontalScrollBar()
+        sb.setRange(0, max(0, hint - self._scroll.viewport().width()))
+
+    def setCurrentRow(self, row: int):
+        if 0 <= row < len(self._buttons):
+            btn = self._buttons[row]
+            if not btn.isChecked():
+                btn.setChecked(True)
+            vp = self._scroll.viewport().width()
+            target = btn.x() - max(0, (vp - btn.width()) // 2)
+            self._scroll.horizontalScrollBar().setValue(
+                max(0, min(target, self._scroll.horizontalScrollBar().maximum()))
+            )
+
+    def count(self) -> int:
+        return len(self._buttons)
+
+    def clear(self):
+        for btn in self._buttons:
+            self._group.removeButton(btn)
+            self._row_l.removeWidget(btn)
+            btn.setParent(None)
+            btn.deleteLater()
+        self._buttons.clear()
+        self._update_row_width()
+
+    def addPhoto(self, icon: QIcon | None, tooltip: str = ""):
+        btn = QPushButton()
+        btn.setObjectName("thumbBtn")
+        btn.setCheckable(True)
+        btn.setFixedSize(STRIP_BTN)
+        btn.setToolTip(tooltip)
+        if icon is not None and not icon.isNull():
+            btn.setIcon(icon)
+            btn.setIconSize(STRIP_ICON)
+        row = len(self._buttons)
+        btn.clicked.connect(lambda _=False, i=row: self.photoChosen.emit(i))
+        self._group.addButton(btn)
+        self._buttons.append(btn)
+        self._row_l.insertWidget(self._row_l.count() - 1, btn)
+        self._update_row_width()
+
+    def setIcon(self, row: int, icon: QIcon):
+        if 0 <= row < len(self._buttons):
+            self._buttons[row].setIcon(icon)
+            self._buttons[row].setIconSize(STRIP_ICON)
+
+
+class CollapsibleSplitterHandle(QSplitterHandle):
+    """Custom splitter handle with a toggle button to collapse the left panel."""
+
+    def __init__(self, orientation, parent, collapse_callback):
+        super().__init__(orientation, parent)
+        self._collapse_callback = collapse_callback
+        self.setObjectName("collapsibleHandle")
+        self.setFixedWidth(16)
+        self._btn = QPushButton(self)
+        self._btn.setObjectName("collapseBtn")
+        self._btn.setFixedSize(16, 40)
+        self._btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn.setToolTip("Свернуть/развернуть панель редактирования")
+        self._btn.clicked.connect(self._collapse_callback)
+        self._update_icon(False)
+
+    def _update_icon(self, collapsed: bool):
+        # Use standard Qt arrow icons
+        if collapsed:
+            self._btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowRight))
+        else:
+            self._btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowLeft))
+
+    def set_collapsed(self, collapsed: bool):
+        self._update_icon(collapsed)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._btn.move(0, (self.height() - self._btn.height()) // 2)
+
+
+class CollapsibleSplitter(QSplitter):
+    """QSplitter that uses a custom handle with collapse button for the first splitter."""
+
+    def __init__(self, orientation, parent=None):
+        super().__init__(orientation, parent)
+        self._left_collapsed = False
+        self._left_widget = None
+        self._left_size = 320
+
+    def addWidget(self, widget):
+        if self.count() == 0:
+            self._left_widget = widget
+            self._left_size = widget.minimumWidth() if widget.minimumWidth() > 0 else 320
+        super().addWidget(widget)
+
+    def createHandle(self):
+        if self.count() == 1:
+            return CollapsibleSplitterHandle(self.orientation(), self, self._toggle_left)
+        return super().createHandle()
+
+    def _toggle_left(self):
+        if self._left_widget is None:
+            return
+        if self._left_collapsed:
+            self.setSizes([self._left_size, self.width() - self._left_size])
+        else:
+            self._left_size = self.sizes()[0]
+            self.setSizes([0, self.width()])
+        self._left_collapsed = not self._left_collapsed
+        # Update handle icon
+        handle = self.handle(1)
+        if isinstance(handle, CollapsibleSplitterHandle):
+            handle.set_collapsed(self._left_collapsed)
+
+    def set_left_collapsed(self, collapsed: bool):
+        if self._left_collapsed != collapsed:
+            self._toggle_left()
+
+
+class PhotoPage(QWidget):
+    backRequested = Signal()
+    currentIndexChanged = Signal(int)
+    photoEdited = Signal(str)
+
+    def __init__(self, model: PhotoListModel, parent=None):
+        super().__init__(parent)
+        self.model = model
+        self._pos = -1
+        self._current_path: str | None = None
+        self._rotations: dict[str, float] = {}
+        self._rot_bases: dict[str, float] = {}
+        self._rot_fines: dict[str, float] = {}
+        self._flips: dict[str, tuple[bool, bool]] = {}
+        self._crops: dict[str, QRectF] = {}
+        self._suppress_angle = False
+        self._strip_positions: list[int] = []
+
+        # --- TOP BAR ---
+        top = QWidget()
+        top.setObjectName("editTop")
+        top_l = QHBoxLayout(top)
+        top_l.setContentsMargins(12, 8, 12, 8)
+        top_l.setSpacing(8)
+
+        self.back_btn = PushButton("← К библиотеке")
+        self.back_btn.clicked.connect(self.backRequested)
+        top_l.addWidget(self.back_btn)
+
+        # Navigation buttons will be placed next to the thumb strip
+        self.strip = ThumbStrip()
+        self.strip.photoChosen.connect(self._on_strip_chosen)
+
+        # Create a container for strip + nav buttons
+        strip_container = QWidget()
+        strip_l = QHBoxLayout(strip_container)
+        strip_l.setContentsMargins(0, 0, 0, 0)
+        strip_l.setSpacing(4)
+
+        self.prev_btn = PushButton()
+        self.prev_btn.setObjectName("navBtn")
+        self.prev_btn.setFixedSize(36, 72)
+        self.prev_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowLeft))
+        self.prev_btn.setIconSize(QSize(18, 18))
+        self.prev_btn.setToolTip("Предыдущее фото (←)")
+        self.prev_btn.clicked.connect(lambda: self.navigate(-1))
+        strip_l.addWidget(self.prev_btn)
+
+        strip_l.addWidget(self.strip, 1)
+
+        self.next_btn = PushButton()
+        self.next_btn.setObjectName("navBtn")
+        self.next_btn.setFixedSize(36, 72)
+        self.next_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowRight))
+        self.next_btn.setIconSize(QSize(18, 18))
+        self.next_btn.setToolTip("Следующее фото (→)")
+        self.next_btn.clicked.connect(lambda: self.navigate(1))
+        strip_l.addWidget(self.next_btn)
+
+        top_l.addWidget(strip_container, 1)
+
+        # NO fullscreen button (removed per requirements)
+
+        # --- VIEW STACK (Photo / Video) ---
+        self.view = PhotoGraphicsView()
+
+        self.video_player = VideoPlayer(self)
+        self.video_widget = self.video_player.video_widget
+        self.player = self.video_player.player
+        self._audio_output = self.video_player.audio_output
+        self._view_stack = QStackedWidget()
+        self._view_stack.addWidget(self.view)
+        self._view_stack.addWidget(self.video_widget)
+        self._seeking = False
+        self.player.positionChanged.connect(self._on_position_changed)
+        self.player.durationChanged.connect(self._on_duration_changed)
+
+        # --- LEFT PANEL (EDITING) ---
+        panel = QWidget()
+        panel.setObjectName("editPanel")
+        panel_l = QVBoxLayout(panel)
+        panel_l.setContentsMargins(12, 12, 12, 12)
+        panel_l.setSpacing(8)
+
+        tools_title = QLabel("Редактирование")
+        tools_title.setObjectName("panelTitle")
+        panel_l.addWidget(tools_title)
+
+        # --- Rotate 90 ---
+        rot_title = CaptionLabel("Поворот")
+        panel_l.addWidget(rot_title)
+        rotate_row = QHBoxLayout()
+        rotate_row.setSpacing(6)
+        self.rot_l_btn = PushButton("⟲ 90°")
+        self.rot_l_btn.clicked.connect(lambda: self._rotate(-1))
+        self.rot_r_btn = PushButton("⟳ 90°")
+        self.rot_r_btn.clicked.connect(lambda: self._rotate(1))
+        self.rot_180_btn = PushButton("180°")
+        self.rot_180_btn.clicked.connect(lambda: self._rotate(2))
+        for b in (self.rot_l_btn, self.rot_r_btn, self.rot_180_btn):
+            b.setMinimumHeight(34)
+            b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        rotate_row.addWidget(self.rot_l_btn)
+        rotate_row.addWidget(self.rot_r_btn)
+        rotate_row.addWidget(self.rot_180_btn)
+        panel_l.addLayout(rotate_row)
+
+        # --- Arbitrary rotation (real-time) ---
+        angle_row = QHBoxLayout()
+        angle_row.setSpacing(8)
+        self.angle_spin = QDoubleSpinBox()
+        self.angle_spin.setRange(-360.0, 360.0)
+        self.angle_spin.setSingleStep(1.0)
+        self.angle_spin.setDecimals(1)
+        self.angle_spin.setSuffix("°")
+        self.angle_spin.setValue(0.0)
+        self.angle_spin.valueChanged.connect(self._on_angle_changed)
+        angle_row.addWidget(self.angle_spin, 1)
+        panel_l.addLayout(angle_row)
+
+        # --- Flip ---
+        flip_title = CaptionLabel("Отражение")
+        panel_l.addWidget(flip_title)
+        flip_row = QHBoxLayout()
+        flip_row.setSpacing(6)
+        self.flip_h_btn = PushButton("↔ По гориз.")
+        self.flip_h_btn.clicked.connect(self._flip_h)
+        self.flip_v_btn = PushButton("↕ По верт.")
+        self.flip_v_btn.clicked.connect(self._flip_v)
+        for b in (self.flip_h_btn, self.flip_v_btn):
+            b.setMinimumHeight(34)
+            b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        flip_row.addWidget(self.flip_h_btn)
+        flip_row.addWidget(self.flip_v_btn)
+        panel_l.addLayout(flip_row)
+
+        # --- Crop ---
+        crop_title = CaptionLabel("Обрезка")
+        panel_l.addWidget(crop_title)
+        self.crop_btn = PushButton("Выделить область")
+        self.crop_btn.clicked.connect(self._toggle_crop)
+        panel_l.addWidget(self.crop_btn)
+
+        self.crop_apply_btn = PushButton("Применить")
+        self.crop_apply_btn.setEnabled(False)
+        self.crop_apply_btn.clicked.connect(self.view.applyCrop)
+        panel_l.addWidget(self.crop_apply_btn)
+
+        self.crop_cancel_btn = PushButton("Отмена")
+        self.crop_cancel_btn.setEnabled(False)
+        self.crop_cancel_btn.clicked.connect(self.view.cancelCrop)
+        panel_l.addWidget(self.crop_cancel_btn)
+
+        info_title = QLabel("Информация")
+        info_title.setObjectName("panelTitle")
+        panel_l.addSpacing(8)
+        panel_l.addWidget(info_title)
+
+        self.name_label = QLabel("—")
+        self.name_label.setObjectName("photoName")
+        self.name_label.setWordWrap(True)
+        self.name_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        panel_l.addWidget(self.name_label)
+
+        self.meta_label = CaptionLabel("")
+        self.meta_label.setWordWrap(True)
+        self.meta_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        panel_l.addWidget(self.meta_label)
+
+        self.path_label = CaptionLabel("")
+        self.path_label.setWordWrap(True)
+        self.path_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        panel_l.addWidget(self.path_label)
+
+        # EXIF-заглушка: данные камеры появятся в следующих версиях
+        self.exif_hint = QLabel("EXIF-данные недоступны")
+        self.exif_hint.setObjectName("exifHint")
+        self.exif_hint.setWordWrap(True)
+        self.exif_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        panel_l.addWidget(self.exif_hint)
+
+        panel_l.addStretch(1)
+
+        self.reveal_btn = PushButton("В проводнике")
+        self.reveal_btn.clicked.connect(self._reveal_in_explorer)
+        panel_l.addWidget(self.reveal_btn)
+
+        self.apply_btn = PushButton("Применить изменения")
+        self.apply_btn.setObjectName("applyBtn")
+        self.apply_btn.clicked.connect(self._apply_changes)
+        panel_l.addWidget(self.apply_btn)
+
+        self.discard_btn = PushButton("Сбросить")
+        self.discard_btn.clicked.connect(self._discard_changes)
+        panel_l.addWidget(self.discard_btn)
+
+        # кнопки панели редактирования: по ширине панели, не выходят за пределы
+        for b in (
+            self.crop_btn, self.crop_apply_btn, self.crop_cancel_btn,
+            self.reveal_btn, self.apply_btn, self.discard_btn,
+            self.rot_l_btn, self.rot_r_btn, self.rot_180_btn,
+            self.flip_h_btn, self.flip_v_btn,
+        ):
+            b.setMinimumHeight(34)
+            b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.crop_btn.setMinimumHeight(34)
+
+        self.view.navigateRequested.connect(self.navigate)
+        self.view.closedRequested.connect(self.backRequested)
+        self.view.fullScreenRequested.connect(self._toggle_fullscreen)
+        self.view.cropApplied.connect(self._on_crop_applied)
+        self.view.cropCancelled.connect(self._on_crop_cancelled)
+
+        # --- BODY: Collapsible splitter ---
+        panel_scroll = QScrollArea()
+        panel_scroll.setWidgetResizable(True)
+        panel_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        panel_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        panel.setMinimumWidth(320)
+        panel_scroll.setWidget(panel)
+        panel_scroll.setMinimumWidth(320)
+
+        body = CollapsibleSplitter(Qt.Orientation.Horizontal)
+        body.addWidget(panel_scroll)
+        body.addWidget(self._view_stack)
+        body.setStretchFactor(0, 0)
+        body.setStretchFactor(1, 1)
+        body.setCollapsible(0, False)
+        body.setChildrenCollapsible(False)
+        body.setSizes([320, 800])
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(top)
+        layout.addWidget(body, 1)
+
+        # --- VIDEO CONTROLS ---
+        self.video_controls = QWidget()
+        vc_root = QVBoxLayout(self.video_controls)
+        vc_root.setContentsMargins(12, 6, 12, 6)
+        vc_root.setSpacing(4)
+
+        # Seek row with interactive slider
+        seek_row = QHBoxLayout()
+        seek_row.setSpacing(8)
+        self.time_label = QLabel("0:00 / 0:00")
+        self.time_label.setMinimumWidth(90)
+        self.seek_slider = QSlider(Qt.Orientation.Horizontal)
+        self.seek_slider.setRange(0, 1000)
+        self.seek_slider.setMouseTracking(True)
+        self.seek_slider.sliderPressed.connect(self._on_seek_pressed)
+        self.seek_slider.sliderReleased.connect(self._on_seek_released)
+        self.seek_slider.sliderMoved.connect(self._on_seek_moved)
+        # Click anywhere on slider to seek
+        self.seek_slider.mousePressEvent = self._seek_mouse_press
+        self.seek_slider.mouseMoveEvent = self._seek_mouse_move
+        self.seek_slider.mouseReleaseEvent = self._seek_mouse_release
+        seek_row.addWidget(self.time_label)
+        seek_row.addWidget(self.seek_slider, 1)
+        vc_root.addLayout(seek_row)
+
+        # Control row
+        ctrl_row = QHBoxLayout()
+        ctrl_row.setSpacing(8)
+        ctrl_row.addStretch(1)
+        self.play_btn = PushButton("Старт")
+        self.play_btn.clicked.connect(self.player.play)
+        self.pause_btn = PushButton("Пауза")
+        self.pause_btn.clicked.connect(self.player.pause)
+        self.stop_btn = PushButton("Стоп")
+        self.stop_btn.clicked.connect(self.player.stop)
+        self.loop_cb = QCheckBox("Автоповтор")
+        self.loop_cb.setChecked(True)
+        self.loop_cb.toggled.connect(self._on_loop_toggled)
+        self.mute_btn = PushButton("Без звука")
+        self.mute_btn.setCheckable(True)
+        self.mute_btn.toggled.connect(self._on_mute_toggled)
+        ctrl_row.addWidget(self.play_btn)
+        ctrl_row.addWidget(self.pause_btn)
+        ctrl_row.addWidget(self.stop_btn)
+        ctrl_row.addWidget(self.loop_cb)
+        ctrl_row.addWidget(self.mute_btn)
+
+        vol_label = QLabel("Громкость")
+        ctrl_row.addWidget(vol_label)
+        self.volume_slider = QSlider(Qt.Orientation.Horizontal)
+        self.volume_slider.setRange(0, 100)
+        self.volume_slider.setValue(80)
+        self.volume_slider.setFixedWidth(120)
+        self.volume_slider.valueChanged.connect(self._on_volume_changed)
+        ctrl_row.addWidget(self.volume_slider)
+        ctrl_row.addStretch(1)
+        vc_root.addLayout(ctrl_row)
+        layout.addWidget(self.video_controls)
+        self.video_controls.hide()
+
+        self.model.modelReset.connect(self._on_model_reset)
+        self.model.dataChanged.connect(self._on_model_data_changed)
+
+    # --- Seek slider mouse event overrides for click-to-seek ---
+    def _seek_mouse_press(self, event):
+        """Handle mouse press on seek slider - click to seek."""
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._seeking = True
+            self._seek_to_position(event.position().x())
+            event.accept()
+        else:
+            QSlider.mousePressEvent(self.seek_slider, event)
+
+    def _seek_mouse_move(self, event):
+        """Handle mouse move on seek slider - drag to seek with live preview."""
+        if event.buttons() & Qt.MouseButton.LeftButton and self._seeking:
+            self._seek_to_position(event.position().x(), update_preview=True)
+            event.accept()
+        else:
+            QSlider.mouseMoveEvent(self.seek_slider, event)
+
+    def _seek_mouse_release(self, event):
+        """Handle mouse release on seek slider."""
+        if event.button() == Qt.MouseButton.LeftButton and self._seeking:
+            self._seeking = False
+            self.player.setPosition(clamp_int32(self.seek_slider.value()))
+            event.accept()
+        else:
+            QSlider.mouseReleaseEvent(self.seek_slider, event)
+
+    def _seek_to_position(self, x: float, update_preview: bool = False):
+        """Convert x coordinate to position and seek."""
+        slider = self.seek_slider
+        if slider.width() <= 0:
+            return
+        # В PySide6 нет QStyle::styleOptionForControl (метод C++ не выставлен
+        # в Python), поэтому опцию слайдера собираем сами — иначе любой
+        # клик по таймлайну падал с AttributeError.
+        opt = QStyleOptionSlider()
+        slider.initStyleOption(opt)
+        style = slider.style()
+        groove_rect = style.subControlRect(
+            QStyle.ComplexControl.CC_Slider,
+            opt,
+            QStyle.SubControl.SC_SliderGroove,
+            slider,
+        )
+        handle_rect = style.subControlRect(
+            QStyle.ComplexControl.CC_Slider,
+            opt,
+            QStyle.SubControl.SC_SliderHandle,
+            slider,
+        )
+        if groove_rect.width() <= 0:
+            return
+        # Рабочий ход — желоб без половин ручки: так клик по её центру даёт
+        # ровно текущее значение, как в штатном QSlider.
+        span = groove_rect.width() - handle_rect.width()
+        if span <= 0:
+            return
+        pos = int(x - groove_rect.left() - handle_rect.width() / 2)
+        pos = max(0, min(pos, span))
+        position = clamp_int32(
+            style.sliderValueFromPosition(
+                slider.minimum(),
+                slider.maximum(),
+                pos,
+                span,
+                opt.upsideDown,
+            )
+        )
+        slider.setValue(position)
+        self._update_time_label(position, self.player.duration())
+        if update_preview:
+            # For live preview during drag, we can update the position without
+            # actually seeking the player (to avoid stutter). The actual seek
+            # happens on release.
+            pass
+
+    def applyTheme(self):
+        """Перечитать палитру темы (фон просмотрщика и т.п.)."""
+        self.view.setBackgroundBrush(theme.color("viewer_bg"))
+
+    def closeEvent(self, event):
+        """Освободить ресурсы медиаплеера при закрытии страницы."""
+        self._stop_player()
+        super().closeEvent(event)
+
+    def hideEvent(self, event):
+        """Остановить воспроизведение при уходе со страницы."""
+        self._stop_player()
+        super().hideEvent(event)
+
+    def _stop_player(self):
+        self.video_player.stop()
+
+    def open(self, index: int):
+        """Открыть фото по номеру строки модели (переводится в позицию фото)."""
+        pos = self._pos_from_row(index)
+        if pos < 0:
+            return
+        self._pos = pos
+        self._current_path = self.model.photoList()[pos]["path"]
+        self._sync_strip()
+        self._load(pos)
+        self.view.setFocus(Qt.FocusReason.ShortcutFocusReason)
+
+    def _photo_rows(self) -> list[int]:
+        return self.model.photoRows()
+
+    def _pos_from_row(self, model_row: int) -> int:
+        try:
+            return self._photo_rows().index(model_row)
+        except ValueError:
+            return -1
+
+    def _row_from_pos(self, pos: int) -> int:
+        rows = self._photo_rows()
+        if 0 <= pos < len(rows):
+            return rows[pos]
+        return -1
+
+    def _ensure_loaded(self, pos: int) -> bool:
+        """Догрузить страницы модели, пока нет позиции pos (модель подгружает ленту частями)."""
+        while pos >= self.model.photoCount() and self.model.canFetchMore():
+            self.model.fetchMore()
+        return 0 <= pos < self.model.photoCount()
+
+    def navigate(self, delta: int):
+        cur = self._pos
+        new_pos = cur + delta
+        if delta > 0:
+            self._ensure_loaded(new_pos)
+        if 0 <= new_pos < self.model.photoCount():
+            self._load(new_pos)
+
+    def _toggle_fullscreen(self):
+        w = self.window()
+        if w.isFullScreen():
+            w.showNormal()
+            self.top.show()
+            self.panel_scroll.show()
+            self.video_controls.show()
+        else:
+            w.showFullScreen()
+            self.top.hide()
+            self.panel_scroll.hide()
+            self.video_controls.hide()
+
+    def _load(self, pos: int):
+        self._pos = pos
+        photos = self.model.photoList()
+        if not (0 <= pos < len(photos)):
+            return
+        photo = photos[pos]
+        self.currentIndexChanged.emit(self._row_from_pos(pos))
+        path = photo["path"]
+        from app.imaging import is_video
+        if is_video(path):
+            self._view_stack.setCurrentWidget(self.video_widget)
+            self.video_player.load(path)
+            # по умолчанию без звука
+            self.mute_btn.setChecked(True)
+            self.video_player.set_muted(True)
+            self.mute_btn.setText("Включить звук")
+        else:
+            self._view_stack.setCurrentWidget(self.view)
+            self.video_player.stop()
+            ok = self.view.load(path)
+            if ok:
+                self.view.setCropRect(self._crops.get(path))
+                base = self._rot_bases.get(path, 0.0)
+                fine = self._rot_fines.get(path, 0.0)
+                rot = (base + fine) % 360
+                self._rotations[path] = rot
+                self.view.setRotation(rot)
+                fh, fv = self._flips.get(path, (False, False))
+                self.view.setFlip(fh, fv)
+                self._suppress_angle = True
+                self.angle_spin.setValue(fine)
+                self._suppress_angle = False
+            self.mute_btn.setChecked(False)
+            self._audio_output.setMuted(False)
+            self.mute_btn.setText("Без звука")
+
+        from app.imaging import is_video
+        self.video_controls.setVisible(is_video(path))
+
+        self.name_label.setText(photo["name"])
+        parts = [human_size(photo["size"])]
+        if photo.get("width"):
+            parts.append(f"{photo['width']}×{photo['height']}")
+        date = format_exif_dt(photo.get("exif_dt")) or mtime_str(photo["mtime"])
+        if date:
+            parts.append(date)
+        self.meta_label.setText("  ".join(parts))
+        self.path_label.setText(path)
+
+        self.prev_btn.setEnabled(pos > 0)
+        self.next_btn.setEnabled(pos < self.model.photoCount() - 1 or self.model.canFetchMore())
+
+        self._sync_strip()
+        self._update_crop_buttons(False)
+
+    def _on_loop_toggled(self, checked: bool):
+        self.video_player.set_loop(checked)
+
+    def _on_volume_changed(self, value: int):
+        self.video_player.set_volume(value)
+
+    def _on_mute_toggled(self, checked: bool):
+        self.video_player.set_muted(checked)
+        self.mute_btn.setText("Включить звук" if checked else "Без звука")
+
+    def _fmt_time(self, ms: int) -> str:
+        s = max(0, ms // 1000)
+        m, sec = divmod(s, 60)
+        h, m = divmod(m, 60)
+        if h:
+            return f"{h}:{m:02d}:{sec:02d}"
+        return f"{m}:{sec:02d}"
+
+    def _on_duration_changed(self, duration: int):
+        # Битые метаданные видео могут дать длительность > int32 (мс) —
+        # QSlider.setRange в shiboken падает с OverflowError. Ограничиваем.
+        duration = max(0, clamp_int32(duration))
+        self.seek_slider.setRange(0, max(1, duration))
+        self._update_time_label(self.player.position(), duration)
+
+    def _on_position_changed(self, position: int):
+        position = max(0, clamp_int32(position))
+        if not self._seeking:
+            self.seek_slider.blockSignals(True)
+            self.seek_slider.setValue(position)
+            self.seek_slider.blockSignals(False)
+        self._update_time_label(position, self.player.duration())
+
+    def _update_time_label(self, position: int, duration: int):
+        self.time_label.setText(f"{self._fmt_time(position)} / {self._fmt_time(duration)}")
+
+    def _on_seek_pressed(self):
+        self._seeking = True
+
+    def _on_seek_moved(self, value: int):
+        self._update_time_label(value, self.player.duration())
+
+    def _on_seek_released(self):
+        self._seeking = False
+        self.player.setPosition(clamp_int32(self.seek_slider.value()))
+
+    def _current_photo(self) -> dict | None:
+        photos = self.model.photoList()
+        if 0 <= self._pos < len(photos):
+            return photos[self._pos]
+        return None
+
+    def _on_strip_chosen(self, row: int):
+        if 0 <= row < len(self._strip_positions):
+            global_pos = self._strip_positions[row]
+            if global_pos != self._pos:
+                self._load(global_pos)
+
+    def _rotate(self, steps: int):
+        photo = self._current_photo()
+        if photo is None:
+            return
+        path = photo["path"]
+        base = (self._rot_bases.get(path, 0.0) + 90 * steps) % 360
+        self._rot_bases[path] = base
+        fine = self._rot_fines.get(path, 0.0)
+        rot = (base + fine) % 360
+        self._rotations[path] = rot
+        self.view.setRotation(rot)
+        self._suppress_angle = True
+        self.angle_spin.setValue(fine)
+        self._suppress_angle = False
+
+    def _on_angle_changed(self, value: float):
+        if self._suppress_angle:
+            return
+        photo = self._current_photo()
+        if photo is None:
+            return
+        path = photo["path"]
+        fine = value
+        self._rot_fines[path] = fine
+        base = self._rot_bases.get(path, 0.0)
+        rot = (base + fine) % 360
+        self._rotations[path] = rot
+        self.view.setRotation(rot)
+
+    def _flip_h(self):
+        photo = self._current_photo()
+        if photo is None:
+            return
+        path = photo["path"]
+        fh, fv = self._flips.get(path, (False, False))
+        fh = not fh
+        self._flips[path] = (fh, fv)
+        self.view.setFlip(fh, fv)
+
+    def _flip_v(self):
+        photo = self._current_photo()
+        if photo is None:
+            return
+        path = photo["path"]
+        fh, fv = self._flips.get(path, (False, False))
+        fv = not fv
+        self._flips[path] = (fh, fv)
+        self.view.setFlip(fh, fv)
+
+    def _toggle_crop(self):
+        if self.view.inCropMode():
+            self.view.cancelCrop()
+        else:
+            self.view.enterCropMode()
+            self._update_crop_buttons(True)
+
+    def _on_crop_applied(self, rect: QRectF):
+        photo = self._current_photo()
+        if photo is not None:
+            self._crops[photo["path"]] = rect
+        self._update_crop_buttons(False)
+
+    def _on_crop_cancelled(self):
+        self._update_crop_buttons(False)
+
+    def _update_crop_buttons(self, in_crop: bool):
+        self.crop_apply_btn.setEnabled(in_crop)
+        self.crop_cancel_btn.setEnabled(in_crop)
+        if in_crop:
+            self.crop_btn.setText("Выделите область")
+        else:
+            self.crop_btn.setText("Выделить область")
+
+    def _apply_changes(self):
+        photo = self._current_photo()
+        if photo is None:
+            return
+        path = photo["path"]
+        rotation = self._rotations.get(path, 0.0) % 360
+        flip_h, flip_v = self._flips.get(path, (False, False))
+        crop = self._crops.get(path)
+        if rotation == 0.0 and not flip_h and not flip_v and crop is None:
+            return
+        crop_tuple = (
+            (crop.x(), crop.y(), crop.width(), crop.height())
+            if crop is not None
+            else None
+        )
+        try:
+            # Non-destructive: экспорт в новый файл, оригинал не трогается
+            _w, _h, new_path = export_edits(path, rotation, flip_h, flip_v, crop_tuple)
+        except Exception:
+            logger.debug("swallowed exception", exc_info=True)
+            return
+        self._rotations.pop(path, None)
+        self._rot_bases.pop(path, None)
+        self._rot_fines.pop(path, None)
+        self._flips.pop(path, None)
+        self._crops.pop(path, None)
+        self._suppress_angle = True
+        self.angle_spin.setValue(0.0)
+        self._suppress_angle = False
+        self.view.load(new_path)
+        self.photoEdited.emit(new_path)
+
+    def _discard_changes(self):
+        photo = self._current_photo()
+        if photo is None:
+            return
+        path = photo["path"]
+        self._rotations.pop(path, None)
+        self._rot_bases.pop(path, None)
+        self._rot_fines.pop(path, None)
+        self._flips.pop(path, None)
+        self._crops.pop(path, None)
+        self._suppress_angle = True
+        self.angle_spin.setValue(0.0)
+        self._suppress_angle = False
+        self.view.load(path)
+
+    def _reveal_in_explorer(self):
+        import os
+        import subprocess
+        import sys
+
+        photo = self._current_photo()
+        if photo is None:
+            return
+        path = photo["path"]
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", path])
+        else:
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+
+            QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(path)))
+
+    def _on_model_reset(self):
+        path = self._current_path
+        self.strip.clear()
+        self._pos = -1
+        if path is None:
+            return
+        pos = self.model.indexOfPath(path)
+        if pos >= 0 and self._ensure_loaded(pos):
+            self._load(pos)
+            self._sync_strip()
+            return
+        self.backRequested.emit()
+
+    def _sync_strip(self):
+        photos = self.model.photoList()
+        count = len(photos)
+        if self.strip.count() != min(count, 9) or not self._strip_positions or self._pos not in self._strip_positions:
+            self._rebuild_strip()
+        else:
+            idx = self._strip_positions.index(self._pos) if self._pos in self._strip_positions else 0
+            self.strip.setCurrentRow(idx)
+
+    def _rebuild_strip(self):
+        self.strip.clear()
+        self._strip_positions = []
+        photos = self.model.photoList()
+        count = len(photos)
+        if count == 0:
+            return
+        pos = max(0, min(self._pos, count - 1))
+        start = pos
+        if start + 9 > count:
+            start = max(0, count - 9)
+        end = min(count, start + 9)
+        for i in range(start, end):
+            photo = photos[i]
+            pm = self.model.thumbPixmap(photo["path"])
+            icon = None
+            if pm is not None and not pm.isNull():
+                icon = QIcon(self._strip_pixmap(pm))
+            self.strip.addPhoto(icon, photo["name"])
+            self._strip_positions.append(i)
+        if 0 <= pos - start < self.strip.count():
+            self.strip.setCurrentRow(pos - start)
+
+    def _on_model_data_changed(self, topLeft, bottomRight, _roles):
+        rows = self.model.photoRows()
+        for row in range(topLeft.row(), bottomRight.row() + 1):
+            if row in rows:
+                self._update_strip_icon(rows.index(row))
+
+    def _update_strip_icon(self, pos: int):
+        if pos not in self._strip_positions:
+            return
+        strip_idx = self._strip_positions.index(pos)
+        if not (0 <= strip_idx < self.strip.count()):
+            return
+        photos = self.model.photoList()
+        if not (0 <= pos < len(photos)):
+            return
+        pm = self.model.thumbPixmap(photos[pos]["path"])
+        if pm is not None and not pm.isNull():
+            self.strip.setIcon(strip_idx, QIcon(self._strip_pixmap(pm)))
+
+    @staticmethod
+    def _strip_pixmap(pm: QPixmap) -> QPixmap:
+        return pm.scaled(
+            STRIP_ICON,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )

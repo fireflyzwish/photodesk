@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PhotoDesk
+Comment=Photo manager
+Exec=photodesk
+Icon=photodesk
+Terminal=false
+Categories=Graphics;Photography;

@@ -1,0 +1,317 @@
+"""Единая фабрика контекстных меню для PhotoDesk.
+
+Централизует создание меню, гарантирует единый стиль и безопасный exec().
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from collections.abc import Callable
+
+from app import theme
+from PySide6.QtCore import QPoint
+from PySide6.QtGui import QAction, QIcon
+from PySide6.QtWidgets import QMenu, QWidget
+
+# сохраняем оригинальный exec: тесты/интеграции могут подменять QMenu.exec
+_ORIGINAL_QMENU_EXEC = QMenu.exec
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Внутренние утилиты
+# ──────────────────────────────────────────────────────────────────────
+
+def _apply_menu_style(menu: QMenu) -> None:
+    """Применить единую стилизацию меню под тёмную тему."""
+    pal = theme.current()
+    menu.setStyleSheet(f"""
+        QMenu {{
+            background: {pal['card_bg']};
+            border: 1px solid {pal['card_border']};
+            border-radius: 6px;
+            padding: 4px;
+        }}
+        QMenu::item {{
+            padding: 6px 24px 6px 24px;
+            border-radius: 4px;
+        }}
+        QMenu::item:selected {{
+            background: {pal['menu_hover']};
+        }}
+        QMenu::separator {{
+            height: 1px;
+            background: {pal['card_border']};
+            margin: 4px 8px;
+        }}
+        QMenu::icon {{
+            padding-left: 8px;
+        }}
+    """)
+
+
+def _safe_exec(menu: QMenu, pos: QPoint, at_action: QAction | None = None) -> QAction | None:
+    """Безопасный вызов exec() с учётом API PySide6 ≥ 6.4.
+
+    В PySide6 подмена ``QMenu.exec`` на уровне класса не видна при вызове
+    ``menu.exec(...)`` (shiboken отдаёт исходный метод), поэтому при
+    monkeypatch (тесты, платформенные заглушки) вызываем атрибут класса явно.
+    """
+    try:
+        if QMenu.exec is not _ORIGINAL_QMENU_EXEC:
+            try:
+                chosen = QMenu.exec(menu, pos, at_action)
+            except TypeError:
+                chosen = QMenu.exec(menu, pos)
+            # подменённый exec (тесты/заглушки) не выполняет пункт сам —
+            # эмулируем штатное поведение реального меню
+            if chosen is not None:
+                chosen.trigger()
+            return chosen
+        # PySide 6.4+: exec(pos, at_action)
+        return menu.exec(pos, at_action)
+    except TypeError:
+        # Fallback для старых версий: exec_()
+        return menu.exec_(pos)
+
+
+def _open_in_explorer(path: str) -> bool:
+    """Открыть папку/файл в системном файловом менеджере (кросс-платформенно)."""
+    path = os.path.normpath(path)
+    try:
+        if sys.platform == "win32":
+            # Windows: explorer /select, для файлов, просто папку — для директорий
+            if os.path.isfile(path):
+                subprocess.Popen(["explorer", "/select,", path])
+            else:
+                subprocess.Popen(["explorer", path])
+        elif sys.platform == "darwin":
+            # macOS: open -R выделяет файл в Finder
+            subprocess.Popen(["open", "-R", path])
+        else:
+            # Linux/Unix: xdg-open открывает папку
+            target = os.path.dirname(path) if os.path.isfile(path) else path
+            subprocess.Popen(["xdg-open", target])
+        return True
+    except Exception:
+        return False
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Базовый класс меню
+# ──────────────────────────────────────────────────────────────────────
+
+class BaseContextMenu(QMenu):
+    """Базовое меню с единой стилизацией."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        _apply_menu_style(self)
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Фабрика меню (сборка действий)
+# ──────────────────────────────────────────────────────────────────────
+
+class ContextMenuFactory:
+    """Строитель контекстных меню: набор статических методов для типовых меню."""
+
+    # ──────────────────────────────────────────
+    # Вспомогательные методы
+    # ──────────────────────────────────────────
+
+    @staticmethod
+    def _add_action(menu: QMenu, text: str, callback: Callable, icon: QIcon | None = None) -> QAction:
+        act = menu.addAction(text)
+        if icon:
+            act.setIcon(icon)
+        act.triggered.connect(callback)
+        return act
+
+    @staticmethod
+    def _add_separator(menu: QMenu) -> None:
+        menu.addSeparator()
+
+    # ──────────────────────────────────────────
+    # Стандартные действия (реиспользуемые)
+    # ──────────────────────────────────────────
+
+    @staticmethod
+    def add_open_in_explorer(menu: QMenu, path: str, is_file: bool = False) -> QAction:
+        """Открыть файл/папку в системном проводнике."""
+        return ContextMenuFactory._add_action(
+            menu,
+            "Показать в проводнике",
+            lambda: _open_in_explorer(path),
+        )
+
+    @staticmethod
+    def add_open(menu: QMenu, callback: Callable[[], None]) -> QAction:
+        """Открыть файл для просмотра/редактирования."""
+        return ContextMenuFactory._add_action(menu, "Открыть", callback)
+
+    @staticmethod
+    def add_delete(menu: QMenu, callback: Callable[[], None]) -> QAction:
+        """Удалить в корзину."""
+        return ContextMenuFactory._add_action(menu, "В Корзину", callback)
+
+    @staticmethod
+    def add_move_to(menu: QMenu, callback: Callable[[], None]) -> QAction:
+        """Переместить в другую папку."""
+        return ContextMenuFactory._add_action(menu, "Переместить в…", callback)
+
+    @staticmethod
+    def add_tags(menu: QMenu, callback: Callable[[], None]) -> QAction:
+        """Управление тегами."""
+        return ContextMenuFactory._add_action(menu, "Теги…", callback)
+
+    @staticmethod
+    def add_compare(menu: QMenu, callback: Callable[[], None]) -> QAction:
+        """Сравнить с эталоном."""
+        return ContextMenuFactory._add_action(menu, "Сравнить с эталоном…", callback)
+
+    @staticmethod
+    def add_scan_quick(menu: QMenu, callback: Callable[[], None]) -> QAction:
+        """Быстрое сканирование папки."""
+        return ContextMenuFactory._add_action(menu, "Сканировать папку", callback)
+
+    @staticmethod
+    def add_scan_full(menu: QMenu, callback: Callable[[], None]) -> QAction:
+        """Полное сканирование папки."""
+        return ContextMenuFactory._add_action(menu, "Полное сканирование", callback)
+
+    @staticmethod
+    def add_remove_root(menu: QMenu, callback: Callable[[], None]) -> QAction:
+        """Удалить папку из отслеживаемых."""
+        return ContextMenuFactory._add_action(menu, "Удалить из отслеживаемых", callback)
+
+    @staticmethod
+    def add_show_in_library(menu: QMenu, callback: Callable[[], None]) -> QAction:
+        """Показать в библиотеке."""
+        return ContextMenuFactory._add_action(menu, "Показать в библиотеке", callback)
+
+    # ──────────────────────────────────────────
+    # Готовые меню для разных контекстов
+    # ──────────────────────────────────────────
+
+    @classmethod
+    def create_folder_tree_menu(
+        cls,
+        parent: QWidget,
+        path: str,
+        on_scan_quick: Callable,
+        on_scan_full: Callable,
+        on_remove: Callable,
+    ) -> BaseContextMenu:
+        """Меню для дерева папок (левая панель главного окна)."""
+        menu = BaseContextMenu(parent)
+
+        # 1. Открыть в проводнике
+        cls.add_open_in_explorer(menu, path)
+        cls._add_separator(menu)
+
+        # 2. Сканирование
+        cls.add_scan_quick(menu, on_scan_quick)
+        cls.add_scan_full(menu, on_scan_full)
+        cls._add_separator(menu)
+
+        # 3. Удалить из отслеживаемых
+        cls.add_remove_root(menu, on_remove)
+
+        return menu
+
+    @classmethod
+    def create_photo_grid_menu(
+        cls,
+        parent: QWidget,
+        on_open_folder: Callable,
+        on_tags: Callable,
+        on_delete: Callable,
+    ) -> BaseContextMenu:
+        """Меню для сетки фото (главная библиотека).
+
+        Три пункта, как в PhotoScape/Picasa: открыть папку фото, теги, удалить.
+        """
+        menu = BaseContextMenu(parent)
+        cls._add_action(menu, "Открыть папку", on_open_folder)
+        cls._add_action(menu, "Теги", on_tags)
+        cls._add_action(menu, "Удалить", on_delete)
+        return menu
+
+    @classmethod
+    def create_duplicates_group_menu(
+        cls,
+        parent: QWidget,
+        folder_path: str,
+        on_open_in_explorer: Callable,
+        on_show_in_library: Callable,
+    ) -> BaseContextMenu:
+        """Меню для дерева групп дубликатов (левая панель DuplicatesPage)."""
+        menu = BaseContextMenu(parent)
+
+        cls.add_open_in_explorer(menu, folder_path)
+        cls._add_separator(menu)
+        cls.add_show_in_library(menu, on_show_in_library)
+
+        return menu
+
+    @classmethod
+    def create_duplicates_grid_menu(
+        cls,
+        parent: QWidget,
+        file_path: str,
+        on_open: Callable,
+        on_show_in_explorer: Callable,
+        on_compare: Callable,
+        on_tags: Callable,
+        on_move: Callable,
+        on_delete: Callable,
+    ) -> BaseContextMenu:
+        """Меню для сетки карточек внутри группы дубликатов."""
+        menu = BaseContextMenu(parent)
+
+        cls.add_open(menu, on_open)
+        cls.add_open_in_explorer(menu, file_path)
+        cls.add_compare(menu, on_compare)
+        cls.add_tags(menu, on_tags)
+        cls._add_separator(menu)
+        cls.add_move_to(menu, on_move)
+        cls.add_delete(menu, on_delete)
+
+        return menu
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Хелпер для автовыделения при ПКМ
+# ──────────────────────────────────────────────────────────────────────
+
+def ensure_selection_on_right_click(
+    view: QWidget,
+    pos: QPoint,
+    get_index_at_pos: Callable[[QPoint], QPoint],
+    selection_model,
+) -> bool:
+    """
+    Гарантирует, что элемент под курсором ПКМ становится выбранным.
+    
+    Args:
+        view: Виджет вида (QTreeView, QListView, QTableView, PhotoGridView)
+        pos: Локальная позиция клика
+        get_index_at_pos: Функция indexAt(pos) для данного вида
+        selection_model: selectionModel() вида
+    
+    Returns:
+        True, если элемент был валидным и выделен (или уже был выделен)
+    """
+    index = get_index_at_pos(pos)
+    if not index.isValid():
+        return False
+    
+    if selection_model is not None and not selection_model.isSelected(index):
+        selection_model.select(
+            index,
+            selection_model.SelectionFlag.Select | selection_model.SelectionFlag.Rows
+        )
+        view.setCurrentIndex(index)
+    return True

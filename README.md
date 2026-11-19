@@ -1,0 +1,77 @@
+# PhotoDesk (Debian port)
+
+Photo manager with tagging, file-type filtering, photo editing, video playback and duplicate search.
+
+## Run from source
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+# optional: OpenCV for the ORB feature pass of similar-photo search
+pip install -r requirements-cv.txt
+# dev tools
+pip install -r requirements-dev.txt
+python main.py
+```
+
+## Build on Debian/Ubuntu
+
+```bash
+sudo apt update
+sudo apt install -y python3 python3-venv python3-pip libgl1 libglib2.0-0 libxcb-cursor0
+chmod +x build_debian.sh
+./build_debian.sh
+```
+
+The executable will be at `dist/PhotoDesk/PhotoDesk`.
+
+## Architecture
+
+- `app/catalog.py` — `Catalog` facade over repository mixins (`app/repositories/`).
+- `app/paths.py` — canonical path helpers (`_norm`, `_is_under`, `_like_prefix`).
+- `app/scan_controller.py` — background scan scheduling.
+- `app/duplicates_controller.py` + `app/duplicates_presenter.py` — duplicate search logic and rendering.
+- `app/views/video_player.py` — reusable video playback component.
+- `app/models.py` — `PhotoListModel` with LRU thumbnail cache (150 MB).
+- `app/workers.py` — background scanning and thumbnail generation.
+- `app/hashservice.py` — background hashing (SHA-256 + dHash).
+
+## Tests
+
+```bash
+QT_QPA_PLATFORM=offscreen PYTHONPATH=. .venv/bin/pytest -q
+```
+
+- `tests/test_unit_*.py` — native pytest unit tests (paths, hashing, lsh, move_photos, edits, sections,
+  duplicates UI, scale fixes, small tasks).
+- `tests/test_scripts.py` — runs the legacy integration scripts as subprocesses.
+- Все тесты проходят на момент последнего прогона.
+
+## Type checking
+
+```bash
+mypy app
+```
+
+Остаются предупреждения двух видов: сигнатуры переопределённых методов Qt (PySide6 типизирует их
+иначе) и типовые несоответствия без влияния на поведение. Новых ошибок не допускаем.
+
+## Linting
+
+```bash
+ruff check .
+```
+
+## Notes
+- File reveal uses `xdg-open` (QDesktopServices).
+- Documents open via the system default application.
+- Default data directory follows the application's working directory (`~/.photodesk`); override with `PHOTODESK_HOME`.
+- OpenCV (`opencv-python`) is optional: without it the app works, but the second pass of similar-photo search (ORB features) is disabled.
+- Настройки хранятся в `photodesk.ini` рядом с исполняемым файлом (или корнем проекта при запуске из исходников); при первом запуске переносятся из старого расположения `~/.config/PhotoDesk`.
+- Logging is written to `$PHOTODESK_HOME/photodesk.log`.
+- Поиск дубликатов «Похожие»: dHash принимает пары от 89 % схожести (≤ 7 бит). Более мягкие совпадения
+  (обрезки, кадрирование) — только при подтверждении ключевыми точками ORB (нужен OpenCV, область до 30 000 фото).
+- Дерево папок ленивое: дети папки создаются при раскрытии стрелкой; клик по имени только выбирает папку.
+- Поиск по библиотеке ограничен 5000 результатами; в статусе видно, если показаны не все.
+- Сортировка папок «по дате»: дата создания там, где её отдаёт ОС (Windows, macOS), иначе дата изменения.

@@ -1,0 +1,634 @@
+import logging
+from collections import OrderedDict
+
+from PySide6.QtCore import (
+    QItemSelectionModel,
+    QModelIndex,
+    QPoint,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import QDrag, QFont, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QListView,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
+)
+
+from app import theme
+from app.models import ROW_HEADER, ROW_PHOTO, ROW_SPACER, PhotoListModel
+
+logger = logging.getLogger(__name__)
+
+SPACING = 12
+PAD = 8
+TEXT_ZONE = 66  # зона текста под снимком: имя + 2 строки метаданных
+HEADER_H = 46  # высота полноширинного заголовка папки
+HEADER_NAME_PX = 17  # кегль имени папки в заголовке
+SPACER_H = 28  # высота пустой строки-разделителя между секциями
+
+CARD_SIZES = {
+    "small": (120, 148),
+    "medium": (180, 208),
+    "large": (260, 292),
+    "huge": (360, 400),
+}
+
+
+def card_content_size(size_key: str) -> QSize:
+    """Размер карточки фото (без внутренних отступов сетки)."""
+    _, w = CARD_SIZES[size_key]
+    h = CARD_SIZES[size_key][0] + TEXT_ZONE + PAD * 2
+    return QSize(w, h)
+
+
+SCALED_CACHE_MAX = 600  # уменьшенных миниатюр в памяти делегата
+
+
+class CardDelegate(QStyledItemDelegate):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._card_key = "medium"
+        # row -> QRectF заголовка в координатах viewport (для клика «открыть»)
+        self._header_rects: dict[int, QRectF] = {}
+        self._scaled: OrderedDict = OrderedDict()
+
+    def setCardSize(self, size_key: str):
+        if self._card_key != size_key:
+            self._card_key = size_key
+            self._scaled.clear()  # старые scaled-превью под прошлый размер — мёртвый груз
+
+    def _viewport_width(self) -> int:
+        view = self.parent()
+        if isinstance(view, QAbstractItemView):
+            return max(view.viewport().width(), 200)
+        return 800
+
+    def headerHit(self, row: int, pos) -> bool:
+        """True, если точка pos (координаты viewport) попала в полосу заголовка."""
+        hr = self._header_rects.get(row)
+        return hr is not None and hr.contains(pos)
+
+    # ------------------------------------------------------------------ размер
+    def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:
+        kind = index.data(PhotoListModel.RowKindRole)
+        if kind == ROW_HEADER:
+            return QSize(self._viewport_width(), HEADER_H + SPACING)
+        if kind == ROW_SPACER:
+            return QSize(self._viewport_width(), SPACER_H)
+        card = card_content_size(self._card_key)
+        return QSize(card.width() + SPACING, card.height() + SPACING)
+
+    # --------------------------------------------------------------- отрисовка
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex):
+        kind = index.data(PhotoListModel.RowKindRole)
+        if kind == ROW_SPACER:
+            self._paint_spacer(painter, option)
+            return
+        if kind == ROW_HEADER:
+            self._paint_header(painter, option, index)
+            return
+        self._paint_card(painter, option, index)
+
+    def _paint_spacer(self, painter: QPainter, option: QStyleOptionViewItem):
+        # тонкая разделительная линия по центру пустой строки
+        painter.save()
+        r = option.rect
+        y = r.center().y()
+        pen = QPen(theme.color("spacer"), 1)
+        painter.setPen(pen)
+        painter.drawLine(int(r.left() + 8), int(y), int(r.right() - 8), int(y))
+        painter.restore()
+
+    def _paint_header(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex):
+        section = index.data(PhotoListModel.SectionRole) or {}
+        painter.save()
+        r = option.rect
+        header = QRectF(r.left(), r.top(), r.width(), HEADER_H)
+
+        # подложка заголовка
+        painter.fillRect(header, theme.color("header_bg"))
+
+        # иконка «открыть в проводнике» справа
+        style = QApplication.style()
+        open_pm = style.standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon).pixmap(18, 18)
+        open_x = int(header.right() - 22)
+        iy = int(header.y() + (HEADER_H - 18) / 2)
+        painter.drawPixmap(open_x, iy, open_pm)
+
+        # запомнить область заголовка для hit-testа кликов (viewport-координаты)
+        self._header_rects[index.row()] = header
+
+        name = section.get("name") or ""
+        count = section.get("count", 0)
+        text_x = int(header.x()) + 14
+        text_w = open_x - text_x - 8
+        if text_w < 40:
+            text_w = 40
+
+        f = QFont(painter.font())
+        f.setPixelSize(HEADER_NAME_PX)
+        f.setBold(True)
+        painter.setFont(f)
+        label = f"{name}  ({count})" if count else name
+        elided = painter.fontMetrics().elidedText(
+            label, Qt.TextElideMode.ElideMiddle, int(text_w)
+        )
+        painter.setPen(theme.color("text_bright"))
+        painter.drawText(
+            text_x,
+            int(header.y()),
+            int(text_w),
+            HEADER_H,
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            elided,
+        )
+        painter.restore()
+
+    def _ensure_thumb_async(self, index: QModelIndex):
+        """Дозапросить эскиз для карточки без картинки.
+
+        Пиксель-мап мог быть вытеснен из кеша модели по лимиту памяти —
+        прямо во время paint данные менять нельзя, поэтому запрос
+        откладывается на следующий цикл событий.
+        """
+        model = index.model()
+        row = index.row()
+
+        def fire(m=model, r=row):
+            try:
+                m.ensureThumb(r)
+            except RuntimeError:
+                pass  # модель удалена к моменту срабатывания таймера
+
+        QTimer.singleShot(0, fire)
+
+    def _scaled_for(self, pm: QPixmap, size: QSize) -> QPixmap:
+        """Миниатюра, уменьшенная под размер карточки. Кэшируется: раньше
+        SmoothTransformation выполнялось заново на каждую карточку при каждой
+        перерисовке (прокрутка, наведение)."""
+        key = (pm.cacheKey(), size.width(), size.height())
+        hit = self._scaled.get(key)
+        if hit is not None:
+            self._scaled.move_to_end(key)
+            return hit
+        scaled = pm.scaled(
+            size,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        self._scaled[key] = scaled
+        while len(self._scaled) > SCALED_CACHE_MAX:
+            self._scaled.popitem(last=False)
+        return scaled
+
+    def _paint_card(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex):
+        pm: QPixmap | None = index.data(PhotoListModel.PixmapRole)
+        if pm is None:
+            self._ensure_thumb_async(index)
+        name: str = index.data(int(Qt.ItemDataRole.DisplayRole)) or ""
+        spec: str = index.data(PhotoListModel.SpecRole) or ""
+        date: str = index.data(PhotoListModel.DateRole) or ""
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        rect = option.rect.adjusted(
+            SPACING // 2, SPACING // 2, -SPACING // 2, -SPACING // 2
+        )
+
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(rect), 10, 10)
+        if selected:
+            bg = theme.color("card_sel")
+        elif hovered:
+            bg = theme.color("card_hover")
+        else:
+            bg = theme.color("card_bg")
+        painter.fillPath(path, bg)
+        if selected:
+            painter.setPen(QPen(theme.color("accent"), 3))
+        else:
+            painter.setPen(QPen(theme.color("card_border"), 1))
+        painter.drawPath(path)
+
+        img_box = rect.adjusted(PAD, PAD, -PAD, -(TEXT_ZONE - 6))
+        if pm is not None and not pm.isNull():
+            scaled = self._scaled_for(pm, img_box.size())
+            x = img_box.x() + (img_box.width() - scaled.width()) / 2
+            y = img_box.y() + (img_box.height() - scaled.height()) / 2
+            painter.drawPixmap(int(x), int(y), scaled)
+        else:
+            ph = QPainterPath()
+            ph.addRoundedRect(QRectF(img_box), 6, 6)
+            painter.fillPath(ph, theme.color("card_placeholder"))
+
+        if selected:
+            badge = 26
+            bx = rect.right() - badge - PAD + 2
+            by = rect.y() + PAD - 2
+            painter.setBrush(theme.color("accent"))
+            painter.setPen(QPen(theme.color("accent_dark"), 2))
+            painter.drawEllipse(int(bx), int(by), badge, badge)
+            painter.setPen(QPen(theme.color("accent_dark"), 2.4))
+            check = QPainterPath()
+            cx = bx + badge / 2
+            cy = by + badge / 2
+            check.moveTo(cx - 5.5, cy)
+            check.lineTo(cx - 1.5, cy + 4.5)
+            check.lineTo(cx + 6, cy - 4.5)
+            painter.drawPath(check)
+
+        text_x = rect.x() + PAD
+        text_w = rect.width() - PAD * 2
+        name_font = QFont(option.font)
+        name_font.setPixelSize(12)
+        painter.setFont(name_font)
+        painter.setPen(theme.color("text_bright"))
+        elided = painter.fontMetrics().elidedText(
+            name, Qt.TextElideMode.ElideMiddle, int(text_w)
+        )
+        name_y = rect.bottom() - TEXT_ZONE + 5
+        painter.drawText(
+            int(text_x), int(name_y), int(text_w), 18,
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), elided
+        )
+
+        meta_font = QFont(option.font)
+        meta_font.setPixelSize(11)
+        painter.setFont(meta_font)
+        painter.setPen(theme.color("muted"))
+        # строка 1: разрешение + размер файла
+        if spec:
+            elided_spec = painter.fontMetrics().elidedText(
+                spec, Qt.TextElideMode.ElideRight, int(text_w)
+            )
+            painter.drawText(
+                int(text_x), int(name_y + 20), int(text_w), 15,
+                int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                elided_spec,
+            )
+        # строка 2: метка времени
+        if date:
+            elided_date = painter.fontMetrics().elidedText(
+                date, Qt.TextElideMode.ElideRight, int(text_w)
+            )
+            painter.drawText(
+                int(text_x), int(name_y + 36), int(text_w), 15,
+                int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                elided_date,
+            )
+        painter.restore()
+
+
+class PhotoGridView(QListView):
+    openRequested = Signal(int)  # row index
+    sectionOpenRequested = Signal(str)  # открыть папку-секцию в проводнике
+    # дроп карточек на ленту: (пути файлов, папка целевой секции).
+    # Включается setSectionDropEnabled(True) на экране дубликатов; в остальных
+    # местах (библиотека) дропы отвергаются, как раньше.
+    sectionDropRequested = Signal(list, str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._delegate = CardDelegate(self)
+        self.setItemDelegate(self._delegate)
+        self.setViewMode(QListView.ViewMode.IconMode)
+        self.setFlow(QListView.Flow.LeftToRight)
+        self.setWrapping(True)
+        self.setResizeMode(QListView.ResizeMode.Adjust)
+        self.setMovement(QListView.Movement.Static)
+        # непостоянные размеры: заголовки/разделители на всю ширину, фото — карточки
+        self.setUniformItemSizes(False)
+        self.setGridSize(QSize())  # раскладка по sizeHint делегата
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        # нативный rubber band Qt включён в IconMode по умолчанию
+        # (isSelectionRectVisible=True) — отключаем: рамочного выделения
+        # мышью нет (мультиселект только Ctrl/Shift), иначе протяжка с пустого
+        # места рисует прямоугольник
+        self.setSelectionRectVisible(False)
+        self.setWordWrap(False)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setSpacing(0)
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
+        self.setDragEnabled(True)
+        # DragDrop: карточки тянутся из ленты (startDrag), и лента принимает
+        # дропы — перекидывание карточки в другую папку-секцию
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
+        self.setDropIndicatorShown(True)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.viewport().setMouseTracking(True)
+        self.viewport().installEventFilter(self)
+        self._section_drop_enabled = False
+        # опорная точка для Shift-диапазона (номер строки модели)
+        self._selection_anchor: int | None = None
+        # состояние отложенного клика / перетаскивания
+        self._press_row: int | None = None
+        self._press_pos = QPoint()
+        self._press_moved: bool = False
+        self._press_handled: bool = False  # выделение уже решено на press
+
+    def setCardSize(self, size_key: str):
+        self._delegate.setCardSize(size_key)
+        # пересчитать раскладку
+        self.doItemsLayout()
+
+    # ------------------------------------------------------------- перетаскивание
+    def startDrag(self, actions):
+        model = self.model()
+        sel = self.selectionModel()
+        photo_indexes = [
+            i for i in sel.selectedIndexes()
+            if i.data(PhotoListModel.RowKindRole) == ROW_PHOTO
+        ]
+        if not photo_indexes:
+            logger.debug("startDrag: no photo indexes selected")
+            return
+        drag = QDrag(self)
+        mime_data = model.mimeData(photo_indexes)
+        drag.setMimeData(mime_data)
+        # превью перетаскивания — миниатюра первого выделенного файла
+        pm = model.data(photo_indexes[0], PhotoListModel.PixmapRole)
+        if pm is not None and not pm.isNull():
+            drag.setPixmap(
+                pm.scaled(
+                    48, 48,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
+        drag.exec(Qt.DropAction.CopyAction | Qt.DropAction.MoveAction)
+
+    # ------------------------------------------------------------------- дроп
+    def setSectionDropEnabled(self, enabled: bool):
+        """Разрешить приём дропов файлов на ленту (перекидывание между секциями)."""
+        self._section_drop_enabled = bool(enabled)
+
+    def _drop_section_folder(self, pos: QPoint) -> str | None:
+        """Папка секции под точкой pos (координаты viewport)."""
+        model = self.model()
+        if not isinstance(model, PhotoListModel):
+            return None
+        index = self.indexAt(pos)
+        row = index.row() if index.isValid() else -1
+        if row < 0:
+            # пустое место: целевая секция — ближайшая к концу ленты
+            row = model.rowCount() - 1
+        if row < 0:
+            return None
+        return model.section_folder_for_row(row)
+
+    def dragEnterEvent(self, event):  # noqa: N802
+        if self._section_drop_enabled and event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):  # noqa: N802
+        if self._section_drop_enabled and event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):  # noqa: N802
+        if not (self._section_drop_enabled and event.mimeData().hasUrls()):
+            event.ignore()
+            return
+        paths = [
+            u.toLocalFile()
+            for u in event.mimeData().urls()
+            if u.isLocalFile() and u.toLocalFile()
+        ]
+        if not paths:
+            event.ignore()
+            return
+        target = self._drop_section_folder(event.position().toPoint())
+        if not target:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        self.sectionDropRequested.emit(paths, target)
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        """Перехват событий на viewport — Qt иногда не вызывает dragEnterEvent
+        на самом виджете при внутреннем драге (startDrag из этого же view)."""
+        if obj is self.viewport():
+            if event.type() == event.Type.DragEnter:
+                self.dragEnterEvent(event)
+                return True
+            if event.type() == event.Type.DragMove:
+                self.dragMoveEvent(event)
+                return True
+            if event.type() == event.Type.Drop:
+                self.dropEvent(event)
+                return True
+        return super().eventFilter(obj, event)
+
+    # -------------------------------------------------------------------- клики
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            index = self.indexAt(event.position().toPoint())
+            if not index.isValid():
+                # клик по пустому месту → снять выделение
+                self.clearSelection()
+                self.setCurrentIndex(QModelIndex())
+                event.accept()
+                return
+            kind = index.data(PhotoListModel.RowKindRole)
+            if kind == ROW_HEADER:
+                # клик по заголовку папки → открыть в проводнике
+                if self._delegate.headerHit(index.row(), event.position().toPoint()):
+                    path = index.data(PhotoListModel.SectionRole).get("path")
+                    if path:
+                        self.sectionOpenRequested.emit(path)
+                event.accept()
+                return
+            if kind == ROW_PHOTO:
+                mods = event.modifiers()
+                if mods & Qt.KeyboardModifier.ShiftModifier:
+                    # диапазон от опорной точки (выделение не сбрасываем)
+                    anchor = self._selection_anchor
+                    if anchor is None:
+                        anchor = index.row()
+                    self._select_range(anchor, index.row())
+                    self._set_current(index)
+                    self._press_row = index.row()
+                    self._press_pos = event.position().toPoint()
+                    self._press_moved = False
+                    self._press_handled = True  # выделение решено на press
+                    event.accept()
+                    return
+                if mods & Qt.KeyboardModifier.ControlModifier:
+                    # Ctrl+клик — переключить выделение одного файла
+                    sel = self.selectionModel()
+                    sel.select(
+                        index,
+                        (QItemSelectionModel.SelectionFlag.Deselect
+                         if sel.isSelected(index)
+                         else QItemSelectionModel.SelectionFlag.Select)
+                        | QItemSelectionModel.SelectionFlag.Rows,
+                    )
+                    self._set_current(index)
+                    self._selection_anchor = index.row()
+                    self._press_row = index.row()
+                    self._press_pos = event.position().toPoint()
+                    self._press_moved = False
+                    self._press_handled = True  # выделение решено на press
+                    event.accept()
+                    return
+                # одиночный клик: запомнить якорь и отложить решение до
+                # mouseReleaseEvent — по отпусканию без сдвига это будет либо
+                # одиночное выделение, либо снятие выделения повторным кликом;
+                # при сдвиге мыши начнётся рамочное выделение (см. mouseMove)
+                self._press_row = index.row()
+                self._press_pos = event.position().toPoint()
+                self._press_moved = False
+                self._press_handled = False
+                self._selection_anchor = index.row()
+                event.accept()
+                return
+            # spacer-строка (и прочие не-фото строки): как клик по пустому
+            # месту — снять выделение; в super() не отдаём, чтобы у нативного
+            # обработчика Qt не было точки входа для рамочного выделения
+            self.clearSelection()
+            self.setCurrentIndex(QModelIndex())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def _select_range(self, anchor_row: int, row: int):
+        """Выделить непрерывный диапазон фото от опорной строки до row.
+
+        Считает именно визуальный порядок (top-to-bottom), а не числовой
+        порядок номеров строк — иначе диапазон «перескакивает» через
+        header/spacer-строки и выглядит выделением от верхнего левого угла.
+        """
+        model = self.model()
+        if not isinstance(model, PhotoListModel):
+            return
+        sel = self.selectionModel()
+        rows = model.photoRows()
+        if not rows or anchor_row not in rows or row not in rows:
+            return
+        lo = min(rows.index(anchor_row), rows.index(row))
+        hi = max(rows.index(anchor_row), rows.index(row))
+        sel.clearSelection()
+        flags = (
+            QItemSelectionModel.SelectionFlag.Select
+            | QItemSelectionModel.SelectionFlag.Rows
+        )
+        for pos in rows[lo : hi + 1]:
+            sel.select(model.index(pos, 0), flags)
+
+    def mouseMoveEvent(self, event):
+        # протяжка с зажатой левой кнопкой: с выделенного файла стартует
+        # перетаскивание файлов; рамочное выделение мышью не используется —
+        # мультиселект только через Ctrl/Shift
+        if (
+            event.buttons() & Qt.MouseButton.LeftButton
+            and self._press_row is not None
+        ):
+            if not self._press_moved:
+                if (event.position().toPoint() - self._press_pos).manhattanLength() >= QApplication.startDragDistance():
+                    self._press_moved = True
+                    pressed = self.model().index(self._press_row, 0)
+                    if (
+                        pressed.isValid()
+                        and pressed.data(PhotoListModel.RowKindRole) == ROW_PHOTO
+                        and self.selectionModel().isSelected(pressed)
+                    ):
+                        # тянем только уже выделенные файлы: протяжка с
+                        # невыделенной карточки не меняет выделение и не
+                        # начинает drag (мультиселект — только Ctrl/Shift)
+                        self._selection_anchor = self._press_row
+                        self.startDrag(
+                            Qt.DropAction.CopyAction | Qt.DropAction.MoveAction
+                        )
+                        self._press_row = None
+                    event.accept()
+                    return
+            if self._press_moved:
+                # протяжка с невыделенного файла: просто ждём отпускания
+                event.accept()
+                return
+        if event.buttons() & Qt.MouseButton.LeftButton:
+            # ЛКМ зажата, но press не по нашей строке (пустое место/спейсер):
+            # в super() не отдаём — там у Qt может стартовать своё рамочное
+            # выделение; просто ждём отпускания
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        pending = self._press_row
+        handled = self._press_handled
+        moved = self._press_moved
+        self._press_row = None
+        self._press_handled = False
+        self._press_moved = False
+        if pending is None or moved or handled:
+            super().mouseReleaseEvent(event)
+            return
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mouseReleaseEvent(event)
+            return
+        model = self.model()
+        index = model.index(pending, 0)
+        if index.data(PhotoListModel.RowKindRole) != ROW_PHOTO:
+            super().mouseReleaseEvent(event)
+            return
+        # клик без сдвига мыши: одиночное выделение, либо снятие выделения
+        # повторным кликом по уже выделенному файлу
+        sel = self.selectionModel()
+        if sel.isSelected(index):
+            sel.select(
+                index,
+                QItemSelectionModel.SelectionFlag.Deselect
+                | QItemSelectionModel.SelectionFlag.Rows,
+            )
+        else:
+            sel.select(
+                index,
+                QItemSelectionModel.SelectionFlag.ClearAndSelect
+                | QItemSelectionModel.SelectionFlag.Rows,
+            )
+        self._set_current(index)
+        self._selection_anchor = pending
+        event.accept()
+        # super() не вызываем: он сбросил бы выделение до одиночного
+
+    def _set_current(self, index: QModelIndex):
+        # NoUpdate: не затирать выделение (setCurrentIndex иначе ClearAndSelect)
+        self.selectionModel().setCurrentIndex(
+            index, QItemSelectionModel.SelectionFlag.NoUpdate
+        )
+
+    def mouseDoubleClickEvent(self, event):
+        index = self.indexAt(event.position().toPoint())
+        if index.isValid() and index.data(PhotoListModel.RowKindRole) == ROW_PHOTO:
+            self.setCurrentIndex(index)
+            self.openRequested.emit(index.row())
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.currentIndex().isValid():
+            if self.currentIndex().data(PhotoListModel.RowKindRole) == ROW_PHOTO:
+                self.openRequested.emit(self.currentIndex().row())
+                return
+        if event.key() == Qt.Key.Key_Escape:
+            self.clearSelection()
+            self.setCurrentIndex(QModelIndex())
+            return
+        super().keyPressEvent(event)

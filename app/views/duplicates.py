@@ -1,0 +1,2148 @@
+"""Страница «Поиск дубликатов» в главном окне: точные копии (SHA-256)
+и похожие фото (dHash с поддержкой поворотов), по механизму digiKam.
+"""
+
+import logging
+import os
+import shutil
+import subprocess
+import sys
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from PySide6.QtCore import QItemSelectionModel, QObject, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QPixmap
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QRadioButton,
+    QSizePolicy,
+    QSlider,
+    QSplitter,
+    QStackedWidget,
+    QTabWidget,
+    QToolButton,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app import theme
+from app.catalog import Catalog
+from app.config import as_int, settings
+from app.duplicate_search import (
+    SIMILAR_PHASH_TOLERANCE,
+    DuplicateSearchController,
+    SearchConfig,
+)
+from app.duplicates_presenter import DuplicatesPresenter
+from app.duplicates_util import plural_files as _plural_files
+from app.features import CV2_ERROR, HAVE_CV2
+from app.fsutil import move_to_recycle_bin
+from app.hashindex import (
+    HashSnapshot,
+)
+from app.hashing import (
+    DEFAULT_SIMILAR_THRESHOLD,
+    SIMILAR_MAX_THRESHOLD,
+    dhash_file,
+    min_hamming,
+    similarity_pct,
+)
+from app.imaging import human_size, process_image
+from app.models import ROW_PHOTO, PhotoListModel
+from app.paths import is_under as _is_within
+from app.ui.context_menus import ContextMenuFactory, _open_in_explorer, _safe_exec, ensure_selection_on_right_click
+from app.views.photo_grid import PhotoGridView
+from app.views.photo_view import PhotoGraphicsView
+from app.views.tags import TagsDialog
+from app.workers import thumb_dest_for
+
+logger = logging.getLogger(__name__)
+
+_ORIGINAL_QMENU_EXEC = QMenu.exec
+_CACHE_BATCH = 200
+HASH_WORKERS = 4            # потоки хеширования внутри поиска
+INLINE_HASH_LIMIT = 3000    # столько нехешированных файлов поиск досчитает сам; больше — фон
+_ROLE_PATH = int(Qt.ItemDataRole.UserRole)
+_ROLE_SORT = int(Qt.ItemDataRole.UserRole) + 1  # ключ сортировки столбца
+
+
+class _GroupsTree(QTreeWidget):
+    """Дерево групп, принимающее дроп карточек (перегруппировка).
+
+    Используется для вкладки «Похожие»: перетащенный на группу файл переносится
+    в неё. Цель — корневая (top-level) группа под курсором.
+    """
+
+    photosRegrouped = Signal(list, list)  # (пути файлов, пути целевой группы)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        # сами элементы дерева не тянем — только принимаем дропы из ленты
+        self.setDragDropMode(QTreeWidget.DragDropMode.DropOnly)
+
+    def dragEnterEvent(self, event):  # noqa: N802
+        if event.mimeData().hasUrls():
+            # acceptProposedAction обязателен, иначе Qt показывает
+            # запрещающий курсор и dropEvent не вызывается
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):  # noqa: N802
+        if not event.mimeData().hasUrls():
+            event.ignore()
+            return
+        paths = [
+            u.toLocalFile()
+            for u in event.mimeData().urls()
+            if u.isLocalFile() and u.toLocalFile()
+        ]
+        item = self.itemAt(event.position().toPoint())
+        while item is not None and item.parent() is not None:
+            item = item.parent()
+        target = list(item.data(0, _ROLE_PATH) or []) if item is not None else []
+        if not paths or not target:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        self.photosRegrouped.emit(paths, target)
+
+
+class _GroupItem(QTreeWidgetItem):
+    """Строка группы: сортировка по ключу из _ROLE_SORT, а не по тексту.
+
+    По тексту «10» < «2» и «9 %» > «100 %»; здесь число файлов и процент
+    сравниваются как числа, папка — без учёта регистра.
+    """
+
+    def __lt__(self, other):
+        tree = self.treeWidget()
+        col = tree.sortColumn() if tree is not None else 0
+        a = self.data(col, _ROLE_SORT)
+        b = other.data(col, _ROLE_SORT)
+        if a is None or b is None:
+            return super().__lt__(other)
+        if a != b:
+            return a < b
+        # при равенстве — второй критерий, чтобы порядок был устойчивым
+        alt = 1 if col == 2 else 2
+        return self.data(alt, _ROLE_SORT) < other.data(alt, _ROLE_SORT)
+
+
+
+class ImageCompareDialog(QDialog):
+    """Модальное окно сравнения эталона и выбранного дубликата бок о бок."""
+
+    def __init__(
+        self, ref_path: str, dup_path: str, distance: int | None,
+        parent=None, inliers: int | None = None, similarity: float | None = None,
+    ):
+        super().__init__(parent)
+        self.setWindowTitle("Визуальное сравнение изображений")
+        self.resize(1000, 650)
+        self.setMinimumSize(800, 500)
+        self.ref_path = ref_path
+        self.dup_path = dup_path
+        self.distance = distance
+        self.inliers = inliers
+        self.similarity = similarity
+        self._build_ui()
+
+
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(10)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.addWidget(self._create_image_panel("Эталонное фото", self.ref_path))
+        splitter.addWidget(self._create_image_panel("Выбранный дубликат", self.dup_path))
+        splitter.setSizes([500, 500])
+        root.addWidget(splitter, 1)
+
+        info_panel = QFrame()
+        info_panel.setFrameShape(QFrame.Shape.StyledPanel)
+        info_l = QHBoxLayout(info_panel)
+        info_l.setContentsMargins(10, 8, 10, 8)
+
+        if self.similarity is not None or self.distance is not None or self.inliers:
+            parts = []
+            if self.similarity is not None:
+                # то же число, что в списке групп и на карточке файла
+                parts.append(f"<b>Сходство с эталоном:</b> {self.similarity:.1f} %")
+            details = []
+            if self.distance is not None:
+                details.append(
+                    f"dHash: {self.distance} бит "
+                    f"({similarity_pct(self.distance):.1f} %, с учётом поворотов)"
+                )
+            if self.inliers:
+                details.append(f"ключевых точек ORB + RANSAC: {self.inliers}")
+            if details:
+                parts.append("<b>Способы:</b> " + "  ".join(details))
+            stats_text = "<br>".join(parts)
+        else:
+            stats_text = "<b>Точные дубликаты</b> (SHA-256 совпадает на 100%)"
+
+        info_lbl = QLabel(stats_text)
+        info_lbl.setTextFormat(Qt.TextFormat.RichText)
+        info_l.addWidget(info_lbl)
+        info_l.addStretch(1)
+
+        btn_close = QPushButton("Закрыть")
+        btn_close.clicked.connect(self.accept)
+        info_l.addWidget(btn_close)
+        root.addWidget(info_panel)
+
+    def _create_image_panel(self, title: str, path: str) -> QWidget:
+        w = QWidget()
+        layout = QVBoxLayout(w)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(6)
+        header = QLabel(f"<b>{title}</b>")
+        header.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(header)
+
+        img_lbl = QLabel()
+        img_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        img_lbl.setStyleSheet(f"background-color: {theme.current()['viewer_bg']}; border-radius: 4px;")
+        pm = QPixmap(path)
+        if not pm.isNull():
+            img_lbl.setPixmap(
+                pm.scaled(460, 460, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            )
+            dim_str = f"{pm.width()}×{pm.height()}"
+        else:
+            img_lbl.setText("Не удалось загрузить фото")
+            dim_str = "—"
+        layout.addWidget(img_lbl, 1)
+
+        try:
+            size_str = human_size(os.path.getsize(path))
+        except OSError:
+            size_str = "—"
+
+        meta_text = f"<b>Файл:</b> {os.path.basename(path)}<br><b>Размер:</b> {size_str}  <b>Разрешение:</b> {dim_str}"
+        meta_lbl = QLabel(meta_text)
+        meta_lbl.setTextFormat(Qt.TextFormat.RichText)
+        meta_lbl.setWordWrap(True)
+        layout.addWidget(meta_lbl)
+        return w
+
+
+class InlineViewer(QWidget):
+    """Просмотр фото на всю страницу «Поиск дубликатов»: ←/→ — соседние фото
+    группы, колесо — масштаб, двойной клик — «по размеру окна», Esc — назад."""
+
+    closeRequested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._paths: list[str] = []
+        self._pos = 0
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+
+        bar = QHBoxLayout()
+        bar.setContentsMargins(0, 0, 0, 0)
+        self._back = QPushButton("← К списку дубликатов")
+        self._back.clicked.connect(self.closeRequested.emit)
+        bar.addWidget(self._back)
+        self._prev = QPushButton("‹")
+        self._prev.setFixedWidth(36)
+        self._prev.clicked.connect(lambda: self._step(-1))
+        bar.addWidget(self._prev)
+        self._next = QPushButton("›")
+        self._next.setFixedWidth(36)
+        self._next.clicked.connect(lambda: self._step(1))
+        bar.addWidget(self._next)
+        self._title = QLabel()
+        self._title.setTextFormat(Qt.TextFormat.RichText)
+        bar.addWidget(self._title, 1)
+        lay.addLayout(bar)
+
+        # карусель миниатюр, как в обычном просмотре фото
+        try:
+            from app.views.photo_page import ThumbStrip
+
+            self._strip = ThumbStrip()
+            self._strip.photoChosen.connect(self._on_strip_chosen)
+            # ThumbStrip имеет фиксированную высоту (88px) — не даём ему растягиваться по вертикали
+            self._strip.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+            lay.addWidget(self._strip)
+        except Exception:
+            self._strip = None
+
+        self._view = PhotoGraphicsView()
+        self._view.navigateRequested.connect(self._step)
+        self._view.closedRequested.connect(self.closeRequested.emit)
+        lay.addWidget(self._view, 1)
+
+    def show_photos(self, paths: list[str], index: int):
+        self._paths = list(paths)
+        self._pos = max(0, min(index, len(self._paths) - 1))
+        self._populate_strip()
+        self._show_current()
+        self._view.setFocus()
+
+    def _populate_strip(self):
+        if getattr(self, "_strip", None) is None:
+            return
+        self._strip.clear()
+        from PySide6.QtCore import QSize
+        from PySide6.QtGui import QIcon, QImageReader, QPixmap
+
+        from app.imaging import is_video
+
+        for p in self._paths:
+            icon = None
+            if not is_video(p):
+                # QImageReader с setScaledSize читает только уменьшенную копию,
+                # не декодируя полное разрешение исходника (важно для больших групп)
+                try:
+                    reader = QImageReader(p)
+                    reader.setScaledSize(QSize(80, 60))
+                    reader.setAutoTransform(True)
+                    image = reader.read()
+                    if not image.isNull():
+                        icon = QIcon(QPixmap.fromImage(image))
+                except Exception:
+                    icon = None
+            self._strip.addPhoto(icon, os.path.basename(p))
+        if 0 <= self._pos < self._strip.count():
+            self._strip.setCurrentRow(self._pos)
+
+    def _on_strip_chosen(self, row: int):
+        if 0 <= row < len(self._paths) and row != self._pos:
+            self._pos = row
+            self._show_current()
+
+    def _step(self, delta: int):
+        pos = self._pos + delta
+        if 0 <= pos < len(self._paths) and pos != self._pos:
+            self._pos = pos
+            self._show_current()
+            if getattr(self, "_strip", None) is not None:
+                self._strip.setCurrentRow(self._pos)
+
+    def _show_current(self):
+        if not self._paths:
+            return
+        path = self._paths[self._pos]
+        ok = self._view.load(path)
+        if getattr(self, "_strip", None) is not None:
+            self._strip.setCurrentRow(self._pos)
+        try:
+            size_str = human_size(os.path.getsize(path))
+        except OSError:
+            size_str = "—"
+        text = (
+            f"<b>{os.path.basename(path)}</b> &nbsp;·&nbsp; "
+            f"{self._pos + 1} из {len(self._paths)} &nbsp;·&nbsp; {size_str}"
+        )
+        if not ok:
+            text += " &nbsp;·&nbsp; не удалось загрузить"
+        self._title.setText(text)
+        self._prev.setEnabled(self._pos > 0)
+        self._next.setEnabled(self._pos < len(self._paths) - 1)
+
+
+class SampleDropWidget(QFrame):
+    """Зона перетаскивания образца фото для поиска похожих."""
+
+    fileDropped = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAcceptDrops(True)
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 8, 8, 8)
+        self.lbl = QLabel("Перетащите фото-образец сюда\nдля поиска похожих в базе")
+        self.lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.lbl)
+        self.apply_theme()
+
+    def apply_theme(self):
+        pal = theme.current()
+        self.setStyleSheet(
+            "QFrame { "
+            f"border: 2px dashed {pal['card_border']}; "
+            "border-radius: 6px; background: transparent; } "
+            f"QFrame:hover {{ border-color: {pal['accent']}; }}"
+        )
+        self.lbl.setStyleSheet(f"color: {pal['muted']}; font-size: 11px; border: none;")
+
+    def dragEnterEvent(self, event: QDragEnterEvent):
+        if event.mimeData().hasUrls():
+            for url in event.mimeData().urls():
+                p = url.toLocalFile()
+                if os.path.isfile(p):
+                    event.acceptProposedAction()
+                    return
+        event.ignore()
+
+    def dropEvent(self, event: QDropEvent):
+        for url in event.mimeData().urls():
+            p = url.toLocalFile()
+            if os.path.isfile(p):
+                self.fileDropped.emit(p)
+                break
+
+
+class _SearchSignals(QObject):
+    phase = Signal(str)
+    progress = Signal(int, int, str)
+    exactReady = Signal(list)
+    similarReady = Signal(list)
+    finished = Signal(bool)
+
+
+class _BackgroundThread(QThread):
+    """Тонкая обёртка над QThread для запуска произвольной функции.
+
+    Заменяет «голые» ``threading.Thread`` в странице поиска дубликатов,
+    чтобы жизненный цикл потока управлялся Qt и корректно дожидался
+    завершения в ``_stop_search``.
+    """
+
+    def __init__(self, target, args=()):
+        super().__init__()
+        self._target = target
+        self._args = args if args is not None else ()
+
+    def run(self):
+        try:
+            self._target(*self._args)
+        except Exception:  # noqa: BLE001
+            import traceback
+
+            traceback.print_exc()
+
+
+# Потоки, которые не успели завершиться за таймаут _stop_search. Держим ссылки,
+# иначе QThread может быть уничтожен во время работы (аварийное завершение).
+_DRAINING_THREADS: list[QThread] = []
+
+
+class DuplicatesPage(QWidget):
+    _save_signature: tuple[int, int, int, int] | None  # подпись области на время поиска
+    backRequested = Signal()
+    photosDeleted = Signal(list)
+    searchingChanged = Signal(bool)  # True — поиск begun, False — завершён
+    _thumbReady = Signal(str, str, int, int, str)
+
+    def __init__(
+        self,
+        catalog: Catalog,
+        thumbs_dir: str,
+        current_folder: str | None = None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.catalog = catalog
+        self.thumbs_dir = thumbs_dir
+        self.current_folder = (
+            os.path.normpath(current_folder) if current_folder else None
+        )
+
+        self._thumb_pool = ThreadPoolExecutor(max_workers=3)
+        self._presenter = DuplicatesPresenter(self)
+        # подпись области на время текущего поиска (см. _save_cache)
+        self._save_signature = None
+        # Новый 3-этапный контроллер поиска (единственный конвейер)
+        self._new_ctrl: DuplicateSearchController | None = None
+        self._new_ctrl = DuplicateSearchController(catalog, thumbs_dir, parent=self)
+        self._new_ctrl.phaseChanged.connect(self._on_phase)
+        self._new_ctrl.progressChanged.connect(self._on_progress)
+        self._new_ctrl.finished.connect(self._on_new_finished)
+
+        # Состояние поиска (живёт на странице, не в отдельном контроллере)
+        self.exact_groups: list[list[str]] = []
+        self.similar_groups: list[list[str]] = []
+        # Полный (неотфильтрованный) список похожих групп: слайдер порога
+        # фильтрует копию, поэтому движение ползунка в обе стороны работает
+        # без повторного поиска.
+        self._all_similar: list[list[str]] = []
+        # Похожести из сохранённого кэша (колонка similarity): path -> % группы.
+        # Позволяет фильтровать и показывать реальные проценты после перезапуска,
+        # когда контроллер поиска уже не существует.
+        self._cache_scores: dict[str, float] = {}
+        self._info: dict[str, dict] = {}
+        self._checked: set[str] = set()
+        self._searched_once = False
+        self.searching = False
+        self._was_cancelled = False
+        self._too_many = False
+        # Порог ползунка: сохранённый пользователем (QSettings), при первом
+        # запуске — 50 % по умолчанию. Загружается ДО построения UI, чтобы
+        # слайдер, подпись и фильтрация результатов сразу опирались на него.
+        self._threshold = self._load_threshold_setting()
+        logger.debug("loaded threshold from settings: %s", self._threshold)
+        self._ref_rule = "folder"
+        self._hash_note = ""
+        self._partial_note = ""
+        self._last_exact_on = True
+        self._last_similar_on = True
+        self._grid_syncing = False
+        self._selected_path = None
+        self._sort = "name"
+        self._sort_desc = False
+        self._thread = None  # совместимость со старыми тестами
+        self._snap = None  # старый снимок хешей (fallback для перекластеризации)
+        self._edges = None  # старые ребра (fallback для перекластеризации)
+        self.deleted_paths: list[str] = []
+
+        self._build_ui()
+        self._new_ctrl.tabs = self._tabs
+        self._thumbReady.connect(self._grid_model.setThumb)
+        self._connect()
+        loaded = self._load_cached_results()
+        self._update_views()
+        self._update_delete_btn()
+        if not loaded:
+            self._hash_note_lbl.setText("Нет сохранённых результатов. Нажмите «Найти».")
+            self._hash_note_lbl.setVisible(True)
+
+    def applyTheme(self):
+        """Перекрасить элементы страницы под текущую палитру."""
+        try:
+            self._sample_drop.apply_theme()
+        except Exception:
+            logger.debug("sample drop theme update failed", exc_info=True)
+
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(10)
+        muted = f"color: {theme.current()['muted']};"
+
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        self._back_btn = QToolButton()
+        self._back_btn.setText("← Назад в библиотеку")
+        self._back_btn.setToolTip("Вернуться к основному просмотрщику библиотеки")
+        self._back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._back_btn.clicked.connect(self.backRequested.emit)
+        header.addWidget(self._back_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        header.addStretch(1)
+        self._header_layout = header  # сохраняем ссылку для скрытия/показа
+        root.addLayout(header)
+
+        # Прогресс, фаза и управление живут в «Очереди задач» главного окна.
+        # Локальную полосу и подпись фазы здесь не дублируем: в рабочей
+        # области — одно спокойное сообщение о выполняющемся поиске.
+        list_page = QWidget()
+        list_l = QVBoxLayout(list_page)
+        list_l.setContentsMargins(0, 0, 0, 0)
+        list_l.setSpacing(root.spacing())
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+
+        left = QWidget()
+        left.setMinimumWidth(280)
+        left.setMaximumWidth(420)
+        left_l = QVBoxLayout(left)
+        left_l.setContentsMargins(0, 0, 0, 0)
+        left_l.setSpacing(8)
+
+        self._tabs = QTabWidget()
+
+        def make_group_tab(hint: str, accept_photos: bool = False):
+            page = QWidget()
+            lay = QVBoxLayout(page)
+            lay.setContentsMargins(0, 6, 0, 0)
+            lay.setSpacing(6)
+            # «Похожие» принимают дроп карточек из ленты (перегруппировка);
+            # точные группы — файловое тождество, перетаскивание бессмысленно
+            tree_cls = _GroupsTree if accept_photos else QTreeWidget
+            tree = tree_cls()
+            tree.setHeaderLabels(["Папка", "Файлов", "Похожесть"])
+            tree.setAlternatingRowColors(True)
+            tree.setRootIsDecorated(False)
+            tree.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
+            tree.setToolTip(hint)
+            tree.setSortingEnabled(True)
+            tree.sortByColumn(2, Qt.SortOrder.DescendingOrder)
+            h = tree.header()
+            h.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            h.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+            h.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+            empty = QLabel("")
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty.setWordWrap(True)
+            empty.setStyleSheet(muted)
+            lay.addWidget(tree, 1)
+            lay.addWidget(empty, 1)
+            tree.setVisible(False)
+            return page, tree, empty
+
+        page_e, self._groups_exact, self._empty_exact = make_group_tab(
+            "Файлы с полностью одинаковым содержимым (SHA-256)."
+        )
+        self._tabs.addTab(page_e, "Точные")
+        page_s, self._groups_similar, self._empty_similar = make_group_tab(
+            "Визуально похожие кадры с поддержкой поворотов (0°, 90°, 180°, 270°).",
+            accept_photos=True,
+        )
+        self._tabs.addTab(page_s, "Похожие")
+        left_l.addWidget(self._tabs, 1)
+
+        self._sample_drop = SampleDropWidget()
+        left_l.addWidget(self._sample_drop)
+
+        scope_box = QVBoxLayout()
+        scope_box.setSpacing(2)
+        scope_box.addWidget(QLabel("Область:"))
+        self._rb_library = QRadioButton("Вся библиотека")
+        self._rb_library.setChecked(self.current_folder is None)
+        scope_box.addWidget(self._rb_library)
+        self._rb_current = QRadioButton(
+            f"Папка: {self.current_folder}" if self.current_folder else "Папка: не открыта"
+        )
+        self._rb_current.setEnabled(bool(self.current_folder))
+        # восстанавливаем область, выбранную в прошлый раз: иначе после
+        # перезапуска искали бы по всей библиотеке и не находили кэш папки
+        try:
+            from app.config import settings as _settings
+
+            _saved_scope = str(_settings().value("duplicates/scope", "library"))
+        except Exception:
+            _saved_scope = "library"
+        if _saved_scope == "folder" and self.current_folder:
+            self._rb_current.setChecked(True)
+        else:
+            self._rb_library.setChecked(True)
+        scope_box.addWidget(self._rb_current)
+        left_l.addLayout(scope_box)
+
+        thr_row = QHBoxLayout()
+        thr_row.setSpacing(6)
+        thr_row.addWidget(QLabel("Похожести от:"))
+        self._thr_slider = QSlider(Qt.Orientation.Horizontal)
+        self._thr_slider.setRange(0, SIMILAR_MAX_THRESHOLD)
+        self._thr_slider.setValue(self._threshold)
+        # значение слайдера — допустимое расстояние в битах (больше бит = ниже
+        # похожесть). Разворачиваем слайдер: влево — процент меньше (мягче),
+        # вправо — больше (строже). invertedControls — чтобы то же происходило
+        # со стрелками клавиатуры и колесом мыши.
+        self._thr_slider.setInvertedAppearance(True)
+        self._thr_slider.setInvertedControls(True)
+        self._thr_slider.setToolTip(
+            "Влево — меньше сходство (больше результатов), вправо — строже"
+        )
+        self._thr_val = QLabel(f"{similarity_pct(self._threshold):.0f} %")
+        self._thr_val.setMinimumWidth(44)
+        thr_row.addWidget(self._thr_slider, 1)
+        thr_row.addWidget(self._thr_val)
+        left_l.addLayout(thr_row)
+
+        self._hash_note_lbl = QLabel("")
+        self._hash_note_lbl.setWordWrap(True)
+        self._hash_note_lbl.setStyleSheet(muted + " font-size: 11px;")
+        self._hash_note_lbl.setVisible(False)
+        left_l.addWidget(self._hash_note_lbl)
+        self._diag_lbl = QLabel("")
+        self._diag_lbl.setWordWrap(True)
+        self._diag_lbl.setStyleSheet(muted + " font-size: 11px;")
+        self._diag_lbl.setVisible(False)
+        left_l.addWidget(self._diag_lbl)
+        if not HAVE_CV2:
+            # показываем интерпретатор, которым запущено приложение: pip нужно
+            # вызвать именно им, иначе библиотека встанет в другое окружение
+            cv_hint = QLabel(
+                "OpenCV не найден"
+                + (f" ({CV2_ERROR})" if CV2_ERROR else "")
+                + ".\nУстановите командой:\n"
+                + f'"{sys.executable}" -m pip install opencv-python-headless numpy'
+                + "\nи перезапустите приложение."
+            )
+            cv_hint.setWordWrap(True)
+            cv_hint.setStyleSheet(muted + " font-size: 11px;")
+            cv_hint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            left_l.addWidget(cv_hint)
+
+        ref_row = QHBoxLayout()
+        ref_row.setSpacing(6)
+        ref_row.addWidget(QLabel("Эталон:"))
+        self._ref_combo = QComboBox()
+        self._ref_combo.addItem("Из текущей папки", "folder")
+        self._ref_combo.addItem("По более новой дате", "date")
+        ref_row.addWidget(self._ref_combo, 1)
+        left_l.addLayout(ref_row)
+
+        btn_box = QVBoxLayout()
+        btn_box.setSpacing(6)
+        self._btn_search = QPushButton("Найти")
+        btn_box.addWidget(self._btn_search)
+        self._mark_btn = QPushButton("Отметить всех в группе")
+        btn_box.addWidget(self._mark_btn)
+        self._unmark_btn = QPushButton("Снять все отметки")
+        btn_box.addWidget(self._unmark_btn)
+        self._del_btn = QPushButton("В Корзину (0)")
+        self._del_btn.setEnabled(False)
+        btn_box.addWidget(self._del_btn)
+        left_l.addLayout(btn_box)
+        splitter.addWidget(left)
+
+        right = QWidget()
+        right_l = QVBoxLayout(right)
+        right_l.setContentsMargins(0, 0, 0, 0)
+        right_l.setSpacing(8)
+        self._group_lbl = QLabel("Файлы выбранной группы")
+        right_l.addWidget(self._group_lbl)
+        self._grid_model = PhotoListModel(self.thumbs_dir)
+        self._grid = PhotoGridView()
+        self._grid.setModel(self._grid_model)
+        self._grid.setCardSize("medium")
+        right_l.addWidget(self._grid, 1)
+        self._members_empty = QLabel("")
+        self._members_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._members_empty.setWordWrap(True)
+        self._members_empty.setStyleSheet(muted)
+        right_l.addWidget(self._members_empty, 1)
+        self._grid.setVisible(False)
+
+        open_row = QHBoxLayout()
+        open_row.setContentsMargins(12, 0, 0, 0)
+        self._compare_btn = QPushButton("Сравнить с эталоном…")
+        self._compare_btn.setEnabled(False)
+        open_row.addWidget(self._compare_btn)
+
+        self._open_btn = QPushButton("Показать в папке")
+        self._open_btn.setEnabled(False)
+        open_row.addWidget(self._open_btn)
+        open_row.addStretch(1)
+        right_l.addLayout(open_row)
+        splitter.addWidget(right)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([330, 640])
+        list_l.addWidget(splitter, 1)
+        self._stack = QStackedWidget()
+        self._stack.addWidget(list_page)
+        self._viewer = InlineViewer()
+        self._viewer.closeRequested.connect(self._close_viewer)
+        self._stack.addWidget(self._viewer)
+        root.addWidget(self._stack, 1)
+
+    def _connect(self):
+        self._tabs.currentChanged.connect(self._on_tab_changed)
+        for tree in (self._groups_exact, self._groups_similar):
+            tree.currentItemChanged.connect(lambda _cur, _prev, t=tree: self._on_group_selected(t))
+            tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            tree.customContextMenuRequested.connect(lambda pos, t=tree: self._on_group_context_menu(t, pos))
+        self._grid.selectionModel().selectionChanged.connect(self._on_grid_selection_changed)
+        self._grid.selectionModel().currentChanged.connect(self._on_grid_current_changed)
+        self._grid.openRequested.connect(self._on_grid_open)
+        self._grid.sectionOpenRequested.connect(self._show_folder_in_explorer)
+        # дроп карточек на ленту — перенос файла в папку целевой секции
+        self._grid.sectionDropRequested.connect(self._on_feed_drop)
+        self._grid.setSectionDropEnabled(True)
+        # перегруппировка: дроп карточки на группу в дереве «Похожие»
+        self._groups_similar.photosRegrouped.connect(self._on_regroup)
+        self._grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._grid.customContextMenuRequested.connect(self._on_grid_context_menu)
+        self._grid_model.thumbRequested.connect(self._on_thumb_requested)
+        self._btn_search.clicked.connect(self._start_search)
+        self._mark_btn.clicked.connect(self._mark_all_in_group)
+        self._unmark_btn.clicked.connect(self._unmark_all)
+        self._del_btn.clicked.connect(self._delete_checked)
+        self._open_btn.clicked.connect(self._show_current_in_folder)
+        self._compare_btn.clicked.connect(self._open_compare_dialog)
+        self._sample_drop.fileDropped.connect(self._search_by_sample_file)
+        for w in (self._rb_library, self._rb_current):
+            w.toggled.connect(self._on_options_changed)
+            w.toggled.connect(self._save_scope_pref)
+        self._thr_timer = QTimer(self)
+        self._thr_timer.setSingleShot(True)
+        self._thr_timer.setInterval(250)
+        self._thr_timer.timeout.connect(self._recluster)
+        self._thr_slider.valueChanged.connect(self._on_threshold_changed)
+        self._ref_combo.currentIndexChanged.connect(self._on_ref_rule_changed)
+
+    def ensure_search(self):
+        if not self.searching and not self._searched_once:
+            self._start_search()
+
+    def set_current_folder(self, path):
+        path = os.path.normpath(path) if path else None
+        changed = path != self.current_folder
+        self.current_folder = path
+        need_restart = False
+        self._rb_library.blockSignals(True)
+        self._rb_current.blockSignals(True)
+        self._rb_current.setText(f"Папка: {path}" if path else "Папка: не открыта")
+        self._rb_current.setEnabled(bool(path))
+        if not path and self._rb_current.isChecked():
+            self._rb_library.setChecked(True)
+            need_restart = True
+        self._rb_library.blockSignals(False)
+        self._rb_current.blockSignals(False)
+        if changed and self._rb_current.isChecked():
+            need_restart = True
+        if changed and self._searched_once and not self.searching:
+            if self._load_cached_results():
+                return
+            if need_restart:
+                self._start_search()
+            elif self._info:
+                self._rebuild_groups()
+        elif need_restart and self._searched_once and not self.searching:
+            self._start_search()
+
+    def _stop_search(self):
+        self._stop_new_search()
+
+    def _load_cached_results(self, allow_partial: bool = True) -> bool:
+        """Показать сохранённый результат для текущей области.
+
+        Сначала ищем свежий кэш (подпись области совпадает). Если его нет,
+        показываем сохранённый ранее даже при изменившейся библиотеке: иначе
+        любой фоновый скан (добавил/удалил файл) «стирал» бы результаты, и
+        после перезапуска пользователь видел «Нет сохранённых результатов».
+
+        ``allow_partial`` — разрешить показ незавершённого поиска (чекпойнты
+        прерванного аварийно запуска). Кнопка «Найти» передаёт False: она
+        обязана довести поиск до конца, а не показать те же частичные группы.
+        """
+        scope = self._scope()
+        signature = self.catalog.scope_signature(scope)
+        loaded = None
+        stale = False
+        # features_on до загрузки неизвестен (он хранится в самом кэше); в новом
+        # конвейере геометрическая верификация (ORB) выполняется всегда, поэтому
+        # пробуем оба варианта — иначе кэш, сохранённый со старым значением,
+        # никогда не загружался бы. Порог тоже пробуем и текущий, и любой
+        # сохранённый: ползунок мог сдвинуться после поиска, а фильтрация
+        # по порогу теперь делается при показе (_recluster).
+        for allow_stale in (False, True):
+            for feat in (True, False):
+                for thr in (self._threshold, None):
+                    try:
+                        loaded = self.catalog.load_duplicate_cache(
+                            scope, thr, feat, signature,
+                            allow_stale=allow_stale,
+                            # fallback (thr=None): принимаем любой кэш, независимо
+                            # от сохранённого порога. Кэш с БОЛЕЕ СТРОГИМ порогом
+                            # (меньше бит = выше %) — это подмножество пар, все они
+                            # проходят и новый мягкий порог. Кэш с БОЛЕЕ МЯГКИМ
+                            # порогом — надмножество, отфильтруем в _recluster.
+                            # В обоих случаях показ корректен.
+                            min_threshold=0,
+                        )
+                    except Exception:
+                        logger.debug("swallowed exception", exc_info=True)
+                        loaded = None
+                    if loaded is not None:
+                        break
+                if loaded is not None:
+                    break
+            if loaded is not None:
+                stale = allow_stale
+                break
+        if loaded is None:
+            if allow_partial and self._load_partial_results(scope):
+                return True
+            return False
+        exact, similar, _cached_features, similar_scores = loaded
+        # Кэш, сохранённый ДО появления колонки similarity (старые версии),
+        # не даёт реальных процентов — для таких групп слайдер не работает,
+        # а проценты показываются мусорными dHash-значениями. Такой кэш не
+        # считаем результатом: «Найти»/автозагрузка запустят пересчёт
+        # (эмбеддинги уже в кэше — это быстро), и результаты сохранятся
+        # с настоящими оценками.
+        if similar and similar_scores and any(s is None for s in similar_scores):
+            if allow_partial and self._load_partial_results(scope):
+                return True
+            return False
+        # Реальные похожести из кэша: используются для показа процентов и
+        # фильтрации по ползунку после перезапуска (когда контроллера нет).
+        self._cache_scores = {}
+        # strict=False: у legacy-кэша длина списка оценок может не совпадать
+        for g, score in zip(similar, similar_scores, strict=False):
+            if score is None:
+                continue
+            for p in g:
+                self._cache_scores[p] = float(score)
+        paths = {p for g in (exact + similar) for p in g if isinstance(p, str)}
+        self._info = self.catalog.photo_infos(list(paths))
+        self.exact_groups = [g for g in ([p for p in g if p in self._info] for g in exact) if len(g) >= 2]
+        self._all_similar = [g for g in ([p for p in g if p in self._info] for g in similar) if len(g) >= 2]
+        self._searched_once = True
+        self._was_cancelled = False
+        self._too_many = False
+        if stale:
+            self._partial_note = (
+                "Библиотека изменилась после поиска — результаты могут быть неполными. "
+                "Нажмите «Найти», чтобы обновить."
+            )
+        else:
+            self._partial_note = ""
+        self._hash_note = ""
+        self._recluster()
+        # предупреждение показываем сразу: _load_cached_results вызывается и при
+        # смене папки, где отдельного обновления подписи нет
+        self._hash_note_lbl.setText(self._partial_note)
+        self._hash_note_lbl.setVisible(bool(self._partial_note))
+        return True
+
+    def _load_partial_results(self, scope: str | None) -> bool:
+        """Показать результаты незавершённого поиска (чекпойнты).
+
+        Пока идёт поиск, найденные пары периодически пишутся в
+        ``sim.duplicate_cache_groups`` с ``features_on=0`` и без подписи
+        области — полный кэш их не видит, поэтому после аварийного закрытия
+        приложения они доступны только здесь. Пары сшиваются в группы
+        (файлы, связанные парами, попадают в одну), чтобы не показывать
+        вместо кластеров сотни отдельных пар.
+        """
+        try:
+            # pending — пары до этапа В: показываем их только при
+            # восстановлении, в обычный кэш они не попадают
+            partial = self.catalog.load_partial_duplicate_cache(
+                scope, include_pending=True
+            )
+        except Exception:
+            logger.debug("partial duplicate cache load failed", exc_info=True)
+            return False
+        if not partial:
+            return False
+        _exact, similar = partial
+        paths = {p for g in similar for p in g if isinstance(p, str)}
+        if not paths:
+            return False
+        self._info = self.catalog.photo_infos(sorted(paths))
+        # Чекпойнт хранит каждую пару отдельной группой — сшиваем их в
+        # компоненты связности (как _cluster по подтверждённым рёбрам).
+        parent: dict[str, str] = {}
+
+        def find(x: str) -> str:
+            parent.setdefault(x, x)
+            root = x
+            while parent[root] != root:
+                root = parent[root]
+            while parent[x] != root:
+                parent[x], x = root, parent[x]
+            return root
+
+        for g in similar:
+            alive = [p for p in g if p in self._info]
+            if len(alive) < 2:
+                continue
+            for p in alive[1:]:
+                ra, rb = find(alive[0]), find(p)
+                if ra != rb:
+                    parent[rb] = ra
+        comps: dict[str, list[str]] = {}
+        for p in parent:
+            comps.setdefault(find(p), []).append(p)
+        groups = [sorted(c) for c in comps.values() if len(c) >= 2]
+        if not groups:
+            return False
+        groups.sort(key=len, reverse=True)
+        self.exact_groups = []
+        self._all_similar = groups
+        self._cache_scores = {}
+        self._searched_once = True
+        self._too_many = False
+        self._hash_note = ""
+        self._partial_note = (
+            "Поиск был прерван: показаны уже найденные группы. "
+            "Нажмите «Найти», чтобы завершить."
+        )
+        self._recluster()
+        self._hash_note_lbl.setText(self._partial_note)
+        self._hash_note_lbl.setVisible(True)
+        return True
+
+    def _save_cache(self, force: bool = False):
+        """Сохранить результаты поиска дубликатов в базу данных.
+
+        ``force`` — сохранить даже пустой результат (завершённый поиск, который
+        ничего не нашёл, должен очистить старый кэш). При отмене пустой
+        результат не пишем, чтобы не затереть найденное ранее.
+        """
+        if not force and not self.exact_groups and not self.similar_groups:
+            return
+        try:
+            # подпись области считается один раз на поиск: scope_signature —
+            # это COUNT/SUM/MIN/MAX по сотням тысяч строк, а промежуточные
+            # сохранения идут каждые несколько секунд
+            signature = self._save_signature
+            if signature is None:
+                signature = self.catalog.scope_signature(self._scope())
+            self.catalog.save_duplicate_cache(
+                self._scope(),
+                self._threshold,
+                # ORB-верификация в новом конвейере выполняется всегда —
+                # бит features_on в метаданных кэша оставляем для схемы БД
+                True,
+                signature,
+                self.exact_groups,
+                self.similar_groups,
+                # реальные похожести групп — для показа процентов и
+                # фильтрации по ползунку после перезапуска
+                [self._real_group_pct(g) for g in self.similar_groups],
+            )
+        except Exception:
+            # раньше ошибка глоталась на уровне debug — пользователь не узнавал,
+            # что результаты не сохранились
+            logger.warning("не удалось сохранить результаты дубликатов", exc_info=True)
+
+    def _scope(self) -> str | None:
+        if self._rb_library.isChecked():
+            return None
+        return self.current_folder
+
+    def _save_scope_pref(self, _checked: bool = False):
+        """Запомнить выбранную область поиска (вся библиотека / текущая папка)."""
+        try:
+            from app.config import settings as _settings
+
+            s = _settings()
+            s.setValue(
+                "duplicates/scope",
+                "library" if self._rb_library.isChecked() else "folder",
+            )
+            s.sync()
+        except Exception:
+            logger.debug("swallowed exception", exc_info=True)
+
+    def _on_options_changed(self, _checked: bool):
+        if not self.searching and self._searched_once:
+            self._start_search()
+
+    def _search_by_sample_file(self, sample_path: str):
+        sample_dh = dhash_file(sample_path)
+        if not sample_dh:
+            QMessageBox.warning(self, "Ошибка", "Не удалось прочитать файл-образец.")
+            return
+
+        snap = self._snap
+        if snap is None:  # поиска ещё не было — берём хеши всей библиотеки из кэша
+            snap = HashSnapshot.from_rows(self.catalog.search_rows(None))
+        matched_paths = snap.matches_for(sample_dh, self._threshold)
+
+        if not matched_paths:
+            QMessageBox.information(
+                self, "Поиск по образцу",
+                f"В базе не найдено похожих файлов для «{os.path.basename(sample_path)}»."
+            )
+            return
+
+        self._ensure_info([matched_paths])
+        self._all_similar.insert(0, matched_paths)
+        self.similar_groups.insert(0, matched_paths)
+        self._tabs.setCurrentIndex(1)
+        self._rebuild_groups()
+        QMessageBox.information(
+            self, "Поиск по образцу",
+            f"Найдено похожих файлов в базе: {len(matched_paths)}"
+        )
+
+    def _load_threshold_setting(self) -> int:
+        """Порог ползунка из настроек; по умолчанию 50 % (DEFAULT_SIMILAR_THRESHOLD)."""
+        try:
+            val = as_int(
+                settings().value(
+                    "duplicates/similarity_threshold", DEFAULT_SIMILAR_THRESHOLD
+                ),
+                DEFAULT_SIMILAR_THRESHOLD,
+            )
+        except Exception:
+            logger.debug("swallowed exception", exc_info=True)
+            val = DEFAULT_SIMILAR_THRESHOLD
+        return max(0, min(SIMILAR_MAX_THRESHOLD, val))
+
+    def _save_threshold_setting(self) -> None:
+        """Запомнить порог ползунка — применяется и после перезапуска."""
+        try:
+            s = settings()
+            s.setValue("duplicates/similarity_threshold", int(self._threshold))
+            s.sync()
+        except Exception:
+            logger.debug("swallowed exception", exc_info=True)
+
+    def _on_threshold_changed(self, bits: int):
+        self._threshold = bits
+        self._thr_val.setText(f"{similarity_pct(bits):.0f} %")
+        self._save_threshold_setting()
+        # пересборка групп — после паузы, чтобы не считать на каждый шаг ползунка
+        self._thr_timer.start()
+
+    def _on_ref_rule_changed(self, _index: int):
+        self._ref_rule = self._ref_combo.currentData() or "date"
+        if self.searching or not self._info:
+            return
+        self._recluster()
+
+    # --- локальная логика (ранее delegates к DuplicatesController) ---
+
+    def _cluster(self) -> list[list[str]]:
+        """Возвращает группы похожих: перекластеризация из старого снимка +
+        рёбер (fallback для тестов), мастер-список последнего поиска,
+        контроллер, либо показанный ранее список."""
+        if self._snap is not None and self._edges is not None:
+            return self._cluster_from_edges()
+        if self._all_similar:
+            return self._all_similar
+        if self._new_ctrl is not None and self._new_ctrl.similar_groups:
+            return self._new_ctrl.similar_groups
+        return self.similar_groups
+
+    def _cluster_from_edges(self) -> list[list[str]]:
+        """Перекластеризация по старым ребрам с текущим порогом (_threshold)."""
+        from app.hashindex import cluster_edges
+        _max_d, ii, jj, dd = self._edges
+        keep = dd <= self._threshold
+        ii2, jj2, dd2 = ii[keep], jj[keep], dd[keep]
+        alive = self._snap.alive
+        live = alive[ii2] & alive[jj2]
+        ii2, jj2, dd2 = ii2[live], jj2[live], dd2[live]
+        if len(ii2) == 0:
+            return []
+        groups = cluster_edges(
+            len(self._snap), (ii2, jj2, dd2), self._threshold, [], self._prefer_idx
+        )
+        return [
+            [self._snap.paths[i] for i in g] for g in groups if len(g) >= 2
+        ]
+
+    def _prefer_idx(self, idxs: list[int]) -> int:
+        """Выбор эталона по правилу пользователя (папка / дата)."""
+        snap = getattr(self, "_snap", None)
+        if snap is None or not idxs:
+            return idxs[0] if idxs else -1
+        paths = [snap.paths[i] for i in idxs]
+        ref = self._rule_reference(paths)
+        return idxs[paths.index(ref)]
+
+    def _pair_pct(self, a: str, b: str) -> float | None:
+        """Сходство пары: из попарной таблицы нового контроллера,
+        либо из dHash-расстояния.
+
+        Точные дубликаты (dHash расстояние 0) возвращают 100%.
+        Для остальных пар используется семантическое сходство из контроллера,
+        либо dHash-расстояние как fallback.
+        """
+        # 1. Точные дубликаты (dHash расстояние 0) — всегда 100%
+        h1 = h2 = None
+        d = None
+        try:
+            h1 = dhash_file(a)
+            h2 = dhash_file(b)
+            if h1 and h2:
+                d = min_hamming(h1, h2)
+                if d == 0:
+                    return 100.0
+        except Exception:
+            logger.debug("pair_pct dHash failed for %s, %s", a, b, exc_info=True)
+
+        # 2. Семантическое сходство из контроллера (если вычислено).
+        # pair_pct хранит косинус как долю 0..1 — переводим в проценты,
+        # иначе 0.89 отображается как «1 %» (баг единиц измерения).
+        if self._new_ctrl is not None:
+            pct = self._new_ctrl.pair_pct.get((a, b))
+            if pct is not None:
+                return pct * 100.0 if pct <= 1.0 else pct
+
+        # 2.5. Реальные похожести из кэша результатов (после перезапуска,
+        # когда контроллера уже нет). Важно ДО dHash-fallback: dHash не видит
+        # перекодированные копии и даёт мусорные 50–60 % для пар, у которых
+        # семантика/ORB подтверждена на 90+ %.
+        if self._cache_scores:
+            va = self._cache_scores.get(a)
+            if va is not None and va == self._cache_scores.get(b):
+                return va
+
+        # 3. dHash-расстояние как финальный fallback (из файла)
+        try:
+            if h1 and h2 and d is not None:
+                return similarity_pct(d)
+        except Exception:
+            pass
+
+        # 4. Fallback на старый снимок хешей (для тестов, где файлов на диске нет)
+        snap = getattr(self, "_snap", None)
+        if snap is not None:
+            d_snap = snap.distance_paths(a, b)
+            if d_snap is not None:
+                return similarity_pct(d_snap)
+        return None
+
+    def _is_feature_only(self, a: str, b: str) -> bool:
+        """В новом конвейере признаки уже учтены при построении групп."""
+        return False
+
+    def _mtime_of(self, path: str) -> int:
+        info = self._info.get(path)
+        return info.get("mtime", 0) if info else 0
+
+    def _ensure_info(self, groups):
+        need = [p for g in groups for p in g if p not in self._info]
+        if need:
+            self._info.update(self.catalog.photo_infos(need))
+
+    @staticmethod
+    def _group_folder_label(paths: list[str], info: dict) -> str:
+        folders = sorted({info.get(p, {}).get("folder") or os.path.dirname(p) for p in paths})
+        if not folders:
+            return "Неизвестно"
+        if len(folders) == 1:
+            return os.path.basename(folders[0]) or folders[0]
+        common = os.path.commonpath([f for f in folders if f])
+        return os.path.basename(common) or common
+
+    def _group_similarity_pct(self, paths: list[str]) -> float:
+        ref = self._reference_of(paths, True)
+        pcts = []
+        for p in paths:
+            if p != ref:
+                pct = self._pair_pct(ref, p)
+                if pct is not None:
+                    pcts.append(pct)
+        if not pcts:
+            # Нет реальных значений сходства — возвращаем 0.0 вместо захардкоженного 100%
+            return 0.0
+        return sum(pcts) / len(pcts)
+
+    def _rule_reference(self, paths: list[str]) -> str:
+        """Эталон по выбранному правилу (папка / более новая дата)."""
+        mtime = self._mtime_of
+        if self._ref_rule == "folder" and self.current_folder:
+            cur = os.path.normpath(self.current_folder)
+            in_scope = [
+                p for p in paths
+                if _is_within(self._info.get(p, {}).get("folder") or os.path.dirname(p), cur)
+            ]
+            if in_scope:
+                return max(in_scope, key=mtime)
+        return max(paths, key=mtime)
+
+    def _reference_of(self, paths: list[str], similar: bool | None = None) -> str:
+        if similar is None:
+            similar = self._tabs.currentIndex() == 1
+        if similar and paths:
+            return paths[0]
+        return self._rule_reference(paths)
+
+    def _real_group_pct(self, paths: list[str]) -> float | None:
+        """Реальная (семантическая/верифицированная) похожесть группы в %.
+
+        Берётся из попарной таблицы контроллера поиска либо из кэша,
+        сохранённого в БД (колонка similarity). dHash-оценка тут НЕ годится:
+        она не видит обрезанные/перекодированные копии и может давать 50 %
+        для пары, которую ORB подтвердил на 92 %.
+        Возвращает None, если реальных оценок для группы нет.
+        """
+        if not paths:
+            return None
+        ref = paths[0]
+        vals: list[float] = []
+        if self._new_ctrl is not None:
+            vals = [
+                self._new_ctrl.pair_pct.get((ref, p))
+                for p in paths if p != ref
+            ]
+            vals = [v for v in vals if v is not None]
+            vals = [v * 100.0 if v <= 1.0 else v for v in vals]
+        if not vals:
+            # Контроллер без оценок для этой группы (например, только что
+            # создан, а группа загружена из кэша) — берём сохранённые проценты.
+            cached = [self._cache_scores.get(p) for p in paths if p != ref]
+            if cached and all(v is not None for v in cached):
+                return sum(cached) / len(cached)
+            return None
+        return sum(vals) / len(vals)
+
+    def _recluster(self):
+        """Пересобрать группы с текущим порогом (без повторного поиска)."""
+        if self.searching:
+            return
+        src = self._cluster()
+        # Жёсткое отсечение по ползунку: группа показывается, только если её
+        # реальная похожесть (семантика/ORB) не ниже значения ползунка.
+        # Группы без реальной оценки (legacy-кэш, тестовый fallback) не
+        # режем — dHash-проценты для фильтрации недостоверны.
+        min_pct = similarity_pct(self._threshold)
+        kept = []
+        for g in src:
+            real = self._real_group_pct(g)
+            if real is None or real >= min_pct:
+                kept.append(g)
+        self.similar_groups = kept
+        self._ensure_info(self.similar_groups)
+        self._rebuild_groups()
+
+
+
+
+
+
+
+
+    def _begin_work(self, text: str):
+        """Общий вход в фоновую работу страницы: флаги, блокировка кнопок, подсказка."""
+        self.searching = True
+        self.searchingChanged.emit(True)
+        self._was_cancelled = False
+        self._set_controls_enabled(False)
+        # Прогресс, фаза и управление живут в «Очереди задач» главного окна.
+        # В рабочей области — только одно сообщение без шкалы и без счётчиков.
+        self._grid.setVisible(False)
+        self._members_empty.setText(text)
+        self._members_empty.setVisible(True)
+        self._group_lbl.setText("Файлы выбранной группы")
+
+    def _start_worker(self, target, *args, text: str = "Подготовка…"):
+        self._begin_work(text)
+        self._thread = _BackgroundThread(target, args)
+        self._thread.start()
+
+    def _start_search(self, rebuild: bool = False):
+        if self.searching:
+            return
+        # Если есть актуальный кэш — использовать его, без перепоиска.
+        # Частичный кэш прерванного поиска не считается: «Найти» должен
+        # довести поиск до конца, а не показать те же незавершённые группы.
+        if not rebuild and self._load_cached_results(allow_partial=False):
+            return
+        self._start_new_search(rebuild=rebuild)
+
+    def start_rebuild(self):
+        """Публичный метод для перехеширования (вызывается из тестов и внешнего кода)."""
+        self._start_search(rebuild=True)
+
+    def _start_new_search(self, rebuild: bool = False):
+        """Запуск нового 3-этапного поиска (DuplicateSearchController)."""
+        if self._new_ctrl is not None and self._new_ctrl.searching:
+            return
+        self._searched_once = True
+        self._info = {}
+        self.exact_groups = []
+        self.similar_groups = []
+        self._all_similar = []
+        # Оценки прошлого кэша больше не соответствуют новому поиску
+        self._cache_scores = {}
+        self._stack.setCurrentIndex(0)
+        for i in range(self._header_layout.count()):
+            item = self._header_layout.itemAt(i)
+            if item.widget():
+                item.widget().show()
+        self._header_layout.setContentsMargins(0, 0, 0, 0)
+        self._checked.clear()
+
+        # radio-кнопки области не в QButtonGroup, поэтому читаем состояние
+        # напрямую: если выбрана «Папка» — ищем в ней, иначе — всю библиотеку
+        scope = self.current_folder if self._rb_current.isChecked() else None
+
+        # Порог этапа Б = значение ползунка («Похожести от: N %»), а не
+        # фиксированная константа: иначе пары ниже ползунка попадали в группы
+        # и пользователь видел «мусор» ниже заявленного минимума.
+        semantic_threshold = similarity_pct(self._threshold) / 100.0
+
+        config = SearchConfig(
+            scope=scope,
+            use_faces=True,
+            use_objects=True,
+            phash_tolerance=SIMILAR_PHASH_TOLERANCE,
+            semantic_threshold=semantic_threshold,
+            rebuild=rebuild,
+        )
+
+        self._begin_work(
+            "Выполняется поиск дубликатов…\n"
+            "Прогресс и управление задачей — в «Очереди задач»."
+        )
+        # очистить прошлые группы: во время поиска не должно быть старых строк
+        self._rebuild_groups()
+        if rebuild:
+            self.catalog.clear_semantic(scope)
+        self._new_ctrl.start(config)
+
+    def _stop_new_search(self):
+        if self._new_ctrl is not None:
+            self._new_ctrl.stop()
+
+    def _on_new_finished(self, cancelled: bool):
+        self.searching = False
+        self.searchingChanged.emit(False)
+        self._set_controls_enabled(True)
+        if self._new_ctrl is not None:
+            self.exact_groups = self._new_ctrl.exact_groups
+            # Полный список — в мастер-хранилище, similar_groups собирает
+            # _recluster с учётом порога ползунка.
+            self._all_similar = self._new_ctrl.similar_groups
+            # При отмене пытаемся восстановить частично сохранённые результаты из БД,
+            # чтобы не потерять уже вычисленные группы.
+            if cancelled:
+                partial = self.catalog.load_partial_duplicate_cache(self._scope())
+                if partial is not None:
+                    partial_exact, partial_similar = partial
+                    # Объединяем с уже полученными (частичное сохранение могло
+                    # дублировать последние группы — берём объединение).
+                    self.exact_groups = self._merge_groups(self.exact_groups, partial_exact)
+                    self._all_similar = self._merge_groups(self._all_similar, partial_similar)
+            # Заполняем _info для совместимости с остальным UI (лента, отметки)
+            all_paths = {p for g in (self.exact_groups + self._all_similar) for p in g}
+            if all_paths:
+                self._info = self.catalog.photo_infos(sorted(all_paths))
+        # Персистентность: сохраняем результаты поиска в БД (они же — то,
+        # что показывает вкладка «Похожие»: _recluster уже отфильтровал
+        # группы по ползунку). При отмене пустой результат НЕ пишем —
+        # save_duplicate_cache сначала удаляет все группы области, и пустая
+        # запись стёрла бы сохранённый ранее результат безвозвратно.
+        self._recluster()
+        if not cancelled or self.exact_groups or self.similar_groups:
+            self._save_cache(force=not cancelled)
+        self._update_delete_btn()
+        note = "Поиск прерван" if cancelled else "Готово"
+        self._hash_note_lbl.setText(note)
+        self._hash_note_lbl.setVisible(True)
+
+    @staticmethod
+    def _merge_groups(
+        current: list[list[str]], partial: list[list[str]]
+    ) -> list[list[str]]:
+        """Объединить текущие группы с частично сохранёнными, исключая дубли."""
+        seen: set[frozenset[str]] = {frozenset(g) for g in current}
+        merged = [list(g) for g in current]
+        for g in partial:
+            fs = frozenset(g)
+            if fs not in seen:
+                merged.append(list(g))
+                seen.add(fs)
+        return merged
+
+
+    def _on_phase(self, _text: str):
+        """Прогресс и фаза живут в «Очереди задач» — локально не дублируем."""
+        # Подсказка в рабочей области уже показывает общее сообщение о поиске.
+
+    def _on_progress(self, _done: int, _total: int, _name: str):
+        """Прогресс живёт в «Очереди задач» — локально не дублируем."""
+        # Никаких локальных полос: единственный источник правды — очередь задач.
+
+    def _set_controls_enabled(self, enabled: bool):
+        for w in (
+            self._rb_library, self._rb_current, self._thr_slider,
+            self._ref_combo, self._btn_search,
+            self._mark_btn, self._unmark_btn,
+        ):
+            w.setEnabled(enabled)
+        self._update_delete_btn()
+
+    def _active_groups_tree(self) -> QTreeWidget:
+        return self._groups_exact if self._tabs.currentIndex() == 0 else self._groups_similar
+
+    def _rebuild_groups(self):
+        self._presenter.rebuild_groups()
+
+    def _fill_groups(self, tree, groups, similar: bool):
+        self._presenter.fill_groups(tree, groups, similar)
+
+    def _update_views(self):
+        self._tabs.setTabText(0, self._tab_title("Точные", self.exact_groups, self._last_exact_on))
+        self._tabs.setTabText(1, self._tab_title("Похожие", self.similar_groups, self._last_similar_on))
+        self._groups_exact.setVisible(bool(self.exact_groups))
+        self._empty_exact.setVisible(not self.exact_groups)
+        if not self.exact_groups:
+            self._empty_exact.setText(self._empty_text(self._last_exact_on))
+        self._groups_similar.setVisible(bool(self.similar_groups))
+        self._empty_similar.setVisible(not self.similar_groups)
+        if not self.similar_groups:
+            self._empty_similar.setText(self._empty_text(self._last_similar_on))
+
+    def _tab_title(self, base: str, groups: list, on: bool) -> str:
+        if self.searching:
+            return f"{base} (…)"
+        if not on:
+            return f"{base} (выкл)"
+        return f"{base} ({len(groups)})"
+
+    def _empty_text(self, on: bool) -> str:
+        if self.searching:
+            return "Идёт поиск…"
+        if not on:
+            return "Поиск не запускался. Нажмите «Найти» слева."
+        if self._was_cancelled:
+            return "Поиск прерван"
+        if self._too_many:
+            return "Слишком много совпадений при таком пороге — сдвиньте слайдер вправо"
+        return "Дубликатов не найдено"
+
+    def _on_tab_changed(self, _index: int):
+        self._rebuild_feed()
+
+    def set_thumb_size(self, key: str, px: int):
+        try:
+            self._grid.setCardSize(key)
+            self._grid_model.thumb_size = px
+            self._rebuild_feed()
+        except Exception:
+            logger.debug("swallowed exception", exc_info=True)
+            pass
+
+    def set_sort(self, key: str, desc: bool = False):
+        self._sort = key
+        self._sort_desc = desc
+        self._rebuild_feed()
+
+    def _on_group_selected(self, tree: QTreeWidget):
+        if tree is not self._active_groups_tree():
+            return
+        item = tree.currentItem()
+        paths = set(item.data(0, _ROLE_PATH)) if item is not None else set()
+        # отметки действуют только в выбранной группе: при смене группы
+        # всё отмеченное в других группах сбрасывается
+        if paths:
+            self._checked &= paths
+        self._rebuild_feed()
+
+    def _group_feed(
+        self, paths: list[str], similar: bool
+    ) -> tuple[list[dict], dict[int, dict]]:
+        ref = self._reference_of(list(paths), similar)
+
+        def sim_pct(p: str) -> float:
+            pct = self._pair_pct(ref, p) if similar else None
+            return 100.0 if pct is None else pct
+
+        def note_of(p: str) -> str:
+            if p == ref:
+                return "эталон"
+            if similar:
+                note = f"{sim_pct(p):.0f} %"
+                if self._is_feature_only(ref, p):
+                    note += " · по признакам"
+                return note
+            return ""
+
+        rows = []
+        for p in paths:
+            row = self._info.get(p, {})
+            rows.append({
+                "path": p,
+                "name": os.path.basename(p),
+                "folder": row.get("folder") or os.path.dirname(p),
+                "size": row.get("size", 0),
+                "mtime": row.get("mtime", 0),
+                "thumb": row.get("thumb"),
+                "width": row.get("width"),
+                "height": row.get("height"),
+                "exif_dt": row.get("exif_dt"),
+                "duration": row.get("duration"),
+                "note": note_of(p),
+            })
+        if self._sort == "name":
+            # по имени: эталон первым, его папка — первой группой, внутри папок — по имени
+            # (направление учитывается); порядок папок стабильный
+            ref_folder = self._info.get(ref, {}).get("folder") or os.path.dirname(ref)
+            rows.sort(key=lambda ph: ph["name"].lower(), reverse=self._sort_desc)
+            rows.sort(key=lambda ph: (0 if ph["folder"] == ref_folder else 1, ph["folder"].lower()))
+            rows.sort(key=lambda ph: 0 if ph["path"] == ref else 1)
+        else:
+            # по дате/размеру: строгий глобальный порядок, без закрепления эталона —
+            # самый большой (или новый) файл действительно оказывается первым
+            key = (lambda ph: ph["mtime"]) if self._sort == "date" else (lambda ph: ph["size"])
+            rows.sort(key=lambda ph: (key(ph), ph["path"]), reverse=self._sort_desc)
+        return rows, self._folder_sections(rows)
+
+    def _folder_sections(self, photos: list[dict]) -> dict[int, dict]:
+        """Заголовки папок там, где папка меняется (порядок списка не перестраивается)."""
+        folders = {ph["folder"] for ph in photos}
+        sections: dict[int, dict] = {}
+        if len(folders) <= 1:
+            return sections
+        counts = Counter(ph["folder"] for ph in photos)
+        prev = None
+        for i, ph in enumerate(photos):
+            if ph["folder"] != prev:
+                prev = ph["folder"]
+                sections[i] = {
+                    "path": ph["folder"],
+                    "name": os.path.basename(ph["folder"]) or ph["folder"],
+                    "count": counts[ph["folder"]],
+                }
+        return sections
+
+    def _rebuild_feed(self):
+        tree = self._active_groups_tree()
+        item = tree.currentItem()
+        paths = list(item.data(0, _ROLE_PATH)) if item is not None else []
+        similar = self._tabs.currentIndex() == 1
+        word = "похожи" if similar else "идентичны"
+        self._update_delete_btn()
+        if not paths:
+            self._grid.setVisible(False)
+            self._members_empty.setVisible(True)
+            if self.searching:
+                self._members_empty.setText(
+                    "Выполняется поиск дубликатов…\n"
+                    "Прогресс и управление задачей — в «Очереди задач»."
+                )
+            else:
+                self._members_empty.setText(
+                    self._empty_text(self._last_similar_on if similar else self._last_exact_on)
+                    if not tree.topLevelItemCount()
+                    else "Выберите группу слева"
+                )
+            self._group_lbl.setText("Файлы выбранной группы")
+            self._open_btn.setEnabled(False)
+            self._compare_btn.setEnabled(False)
+            self._selected_path = None
+            return
+        name = self._group_folder_label(paths, self._info)
+        ref = self._reference_of(paths, similar)
+        self._group_lbl.setText(
+            f"«{name}» — {len(paths)} {_plural_files(len(paths))} {word}"
+            f" · эталон: {os.path.basename(ref)}"
+        )
+        photos, sections = self._group_feed(paths, similar)
+        self._grid_model.setPhotos(photos)
+        self._grid_model.setSections(sections)
+        self._sync_grid_selection()
+        self._grid.setVisible(True)
+        self._members_empty.setVisible(False)
+        # фокус не переводим: стрелки ↑/↓ должны листать список групп, который
+        # пользователь только что выбрал (фокус в сетку — по клику или Tab)
+        current = self._grid.currentIndex()
+        is_photo = bool(current.isValid()) and current.data(PhotoListModel.RowKindRole) == ROW_PHOTO
+        self._open_btn.setEnabled(is_photo)
+        self._compare_btn.setEnabled(is_photo)
+
+    def _sync_grid_selection(self):
+        self._grid_syncing = True
+        try:
+            sel = self._grid.selectionModel()
+            sel.clearSelection()
+            for row in range(self._grid_model.rowCount()):
+                index = self._grid_model.index(row, 0)
+                if self._grid_model.data(index, PhotoListModel.RowKindRole) != ROW_PHOTO:
+                    continue
+                if self._grid_model.data(index, PhotoListModel.PathRole) in self._checked:
+                    sel.select(
+                        index,
+                        QItemSelectionModel.SelectionFlag.Select
+                        | QItemSelectionModel.SelectionFlag.Rows,
+                    )
+        finally:
+            self._grid_syncing = False
+
+    def _on_grid_selection_changed(self, _selected, _deselected):
+        if self._grid_syncing:
+            return
+        visible: set[str] = set()
+        marked: set[str] = set()
+        sel = self._grid.selectionModel()
+        for row in range(self._grid_model.rowCount()):
+            index = self._grid_model.index(row, 0)
+            if self._grid_model.data(index, PhotoListModel.RowKindRole) != ROW_PHOTO:
+                continue
+            path = self._grid_model.data(index, PhotoListModel.PathRole)
+            visible.add(path)
+            if sel.isSelected(index):
+                marked.add(path)
+        self._checked = (self._checked - visible) | marked
+        self._update_delete_btn()
+
+    def _on_grid_current_changed(self, current, _prev):
+        is_photo = (
+            current is not None
+            and current.isValid()
+            and current.data(PhotoListModel.RowKindRole) == ROW_PHOTO
+        )
+        self._open_btn.setEnabled(is_photo)
+        self._compare_btn.setEnabled(is_photo)
+
+    def _group_photo_paths(self) -> list[str]:
+        """Пути фото текущей группы в порядке сетки."""
+        paths: list[str] = []
+        for row in range(self._grid_model.rowCount()):
+            index = self._grid_model.index(row, 0)
+            if self._grid_model.data(index, PhotoListModel.RowKindRole) != ROW_PHOTO:
+                continue
+            p = self._grid_model.data(index, PhotoListModel.PathRole)
+            if p:
+                paths.append(p)
+        return paths
+
+    def _on_grid_open(self):
+        """Двойной клик / Enter: просмотр фото (←/→ — по фото группы)."""
+        index = self._grid.currentIndex()
+        if not index.isValid():
+            return
+        path = self._grid_model.data(index, PhotoListModel.PathRole)
+        if not path:
+            return
+        paths = self._group_photo_paths()
+        if path not in paths:
+            paths = [path]
+        self._viewer.show_photos(paths, paths.index(path))
+        self._stack.setCurrentIndex(1)
+        self._header_layout.setContentsMargins(0, 0, 0, 0)
+        for i in range(self._header_layout.count()):
+            item = self._header_layout.itemAt(i)
+            if item.widget():
+                item.widget().hide()
+        self._viewer.setFocus()
+
+    def _close_viewer(self):
+        self._stack.setCurrentIndex(0)
+        for i in range(self._header_layout.count()):
+            item = self._header_layout.itemAt(i)
+            if item.widget():
+                item.widget().show()
+        self._header_layout.setContentsMargins(0, 0, 0, 0)
+        self._grid.setFocus()
+
+    def _show_current_in_folder(self):
+        """Кнопка «Показать в папке»: выделить текущее фото в проводнике."""
+        index = self._grid.currentIndex()
+        if not index.isValid():
+            return
+        path = self._grid_model.data(index, PhotoListModel.PathRole)
+        if path:
+            self._selected_path = path
+            self._show_in_folder()
+
+    def _on_group_context_menu(self, tree, pos):
+        item = tree.itemAt(pos)
+        if item is None:
+            return
+        paths = item.data(0, _ROLE_PATH)
+        if not paths:
+            return
+        first = paths[0] if isinstance(paths, (tuple, list)) else paths
+        folder = os.path.dirname(os.path.normpath(first))
+        
+        menu = ContextMenuFactory.create_duplicates_group_menu(
+            self,
+            folder_path=folder,
+            on_open_in_explorer=lambda: _open_in_explorer(folder),
+            on_show_in_library=lambda: self._show_in_library(folder),
+        )
+        _safe_exec(menu, tree.viewport().mapToGlobal(pos))
+
+    def _show_in_library(self, folder: str):
+        """Переход к папке в основной библиотеке."""
+        self.backRequested.emit()
+        # The main window will handle folder selection via the tree
+        # This is a placeholder - the actual navigation would be handled by the main window
+
+    def _on_grid_context_menu(self, pos):
+        # Ensure selection on right-click
+        ensure_selection_on_right_click(
+            self._grid,
+            pos,
+            self._grid.indexAt,
+            self._grid.selectionModel(),
+        )
+        
+        index = self._grid.indexAt(pos)
+        if not index.isValid() or self._grid_model.kindAt(index.row()) != ROW_PHOTO:
+            return
+        
+        path = self._grid_model.data(index, PhotoListModel.PathRole)
+        if not path:
+            return
+        
+        menu = ContextMenuFactory.create_duplicates_grid_menu(
+            self,
+            file_path=path,
+            on_open=lambda: self._show_in_folder(),
+            on_show_in_explorer=lambda: _open_in_explorer(path),
+            on_compare=self._open_compare_dialog,
+            on_tags=lambda: self._open_tags_dialog(path),
+            on_move=self._move_selected_to_folder,
+            on_delete=lambda: self._delete_checked(),
+        )
+        _safe_exec(menu, self._grid.viewport().mapToGlobal(pos))
+
+    def _open_tags_dialog(self, path: str):
+        """Open tags dialog for a specific file."""
+        dlg = TagsDialog(self.catalog, [path], self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            dlg.apply()
+
+    def _open_compare_dialog(self):
+        index = self._grid.currentIndex()
+        if not index.isValid():
+            return
+        selected_path = self._grid_model.data(index, PhotoListModel.PathRole)
+        if not selected_path:
+            return
+
+        tree = self._active_groups_tree()
+        item = tree.currentItem()
+        paths = list(item.data(0, _ROLE_PATH)) if item is not None else []
+        if not paths:
+            return
+
+        ref_path = self._reference_of(paths)
+        similarity = self._pair_pct(ref_path, selected_path) if self._tabs.currentIndex() == 1 else None
+
+        inliers = None
+        dlg = ImageCompareDialog(
+            ref_path, selected_path, None, self, inliers=inliers, similarity=similarity
+        )
+        dlg.exec()
+
+    def _on_thumb_requested(self, path: str, existing: str, size: int):
+        info = self._info.get(path, {})
+        mtime = info.get("mtime", 0)
+        from app.imaging import is_video
+
+        preview_pct = None
+        if is_video(path):
+            # процент кадра видео берём из настроек (общий для всего приложения)
+            preview_pct = max(0, min(100, as_int(settings().value("video/preview_pct", 10), 10)))
+        dest = thumb_dest_for(self.thumbs_dir, path, mtime, size, preview_pct=preview_pct)
+        if existing == dest and os.path.exists(dest):
+            self._grid_model.setThumb(path, dest, 0, 0, "")
+            return
+        if existing and existing != dest and os.path.exists(existing):
+            pm = QPixmap(existing)
+            if not pm.isNull() and max(pm.width(), pm.height()) >= size:
+                self._grid_model.setThumb(path, existing, 0, 0, "")
+                return
+        # пул, а не поток на каждую миниатюру: группа из тысяч фото не должна
+        # порождать тысячи потоков
+        self._thumb_pool.submit(self._gen_thumb, path, mtime, dest, size, preview_pct)
+
+    def _gen_thumb(self, path: str, mtime: int, dest: str, size: int, preview_pct=None):
+        width = height = 0
+        exif_dt: str | None = ""
+        ok = False
+        try:
+            if not os.path.exists(dest):
+                os.makedirs(self.thumbs_dir, exist_ok=True)
+                from app.imaging import is_video
+
+                if is_video(path) and preview_pct is not None:
+                    from app.workers import Worker
+
+                    width, height, _duration = Worker._video_thumb(path, dest, size, preview_pct)
+                    exif_dt = ""
+                else:
+                    width, height, exif_dt = process_image(path, dest, size)
+            ok = os.path.exists(dest)
+        except Exception:
+            logger.debug("swallowed exception", exc_info=True)
+            ok = False
+        self._thumbReady.emit(path, dest if ok else "", width, height, exif_dt or "")
+
+    def _mark_all_in_group(self):
+        tree = self._active_groups_tree()
+        item = tree.currentItem()
+        if item is None:
+            return
+        paths = list(item.data(0, _ROLE_PATH))
+        ref = self._reference_of(paths)
+        # эталон не отмечаем: удалить сразу все копии почти никогда не нужно
+        self._checked.update(p for p in paths if p in self._info and p != ref)
+        self._sync_grid_selection()
+        self._update_delete_btn()
+
+    def _unmark_all(self):
+        self._checked.clear()
+        self._sync_grid_selection()
+        self._update_delete_btn()
+
+    def _update_delete_btn(self):
+        n = len(self._checked)
+        self._del_btn.setText(f"В Корзину ({n})")
+        self._del_btn.setEnabled(n > 0 and not self.searching)
+
+    def _current_group_paths(self) -> set[str]:
+        item = self._active_groups_tree().currentItem()
+        return set(item.data(0, _ROLE_PATH)) if item is not None else set()
+
+    def delete_marked(self):
+        """Клавиша Delete: то же, что кнопка «В Корзину» (с подтверждением)."""
+        if self._stack.currentIndex() == 0 and self._del_btn.isEnabled():
+            self._delete_checked()
+
+    def keyPressEvent(self, event):
+        # только Delete: Backspace рядом с клавишами навигации легко нажать случайно
+        if event.key() == Qt.Key.Key_Delete and self._del_btn.isEnabled():
+            self._delete_checked()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _delete_checked(self):
+        # страховка: удаляем только отмеченное в выбранной группе
+        paths = sorted(self._checked & self._current_group_paths())
+        if not paths:
+            return
+        answer = QMessageBox.question(
+            self, "Удаление дубликатов",
+            f"Отправить в Корзину {len(paths)} {_plural_files(len(paths))} "
+            f"из выбранной группы?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        succeeded, failed = move_to_recycle_bin(paths)
+        if succeeded:
+            try:
+                for thumb in self.catalog.remove_photos(succeeded):
+                    if thumb and os.path.exists(thumb):
+                        try:
+                            os.remove(thumb)
+                        except OSError:
+                            pass
+                self.catalog.drop_hash_cache(succeeded)
+            except Exception:
+                # Файлы уже в корзине, но запись в БД не удалась.
+                # Следующий скан очистит «призрачные» строки.
+                logger.debug("remove_photos/drop_hash_cache failed for %d files", len(succeeded), exc_info=True)
+            self.deleted_paths.extend(succeeded)
+            gone = set(succeeded)
+            for p in gone:
+                self._info.pop(p, None)
+            self._checked -= gone
+            self.exact_groups = self._filter_groups(self.exact_groups, gone)
+            # Мастер-список тоже чистим: иначе удалённые файлы «воскреснут»
+            # при следующей перекластеризации по ползунку.
+            self._all_similar = self._filter_groups(self._all_similar, gone)
+            self._recluster()
+            if self._searched_once:
+                # после удаления подпись области изменилась — пересчитываем
+                self._save_signature = None
+                self._save_cache()
+        if failed:
+            QMessageBox.warning(self, "Удаление дубликатов", f"Не удалось удалить: {len(failed)}")
+        self.photosDeleted.emit(list(succeeded or []))
+
+    def _move_selected_to_folder(self):
+        paths = sorted(self._checked & self._current_group_paths())
+        if not paths:
+            # если ничего не отмечено — пробуем текущий выбранный путь
+            if self._selected_path:
+                paths = [self._selected_path]
+        if not paths:
+            return
+        target = QFileDialog.getExistingDirectory(self, "Выберите папку назначения")
+        if not target:
+            return
+        moves = []
+        failed = 0
+        for src in paths:
+            src_p = Path(src)
+            if not src_p.exists() or not src_p.is_file():
+                continue
+            if os.path.normpath(str(src_p.parent)) == os.path.normpath(target):
+                continue
+            dest = Path(target) / src_p.name
+            if dest.exists():
+                stem, suffix = src_p.stem, src_p.suffix
+                n = 2
+                while dest.exists():
+                    dest = Path(target) / f"{stem} ({n}){suffix}"
+                    n += 1
+            try:
+                shutil.move(str(src_p), str(dest))
+                moves.append((str(src_p), str(dest)))
+            except OSError:
+                failed += 1
+        if failed:
+            QMessageBox.warning(self, "Перемещение", f"Не удалось переместить: {failed}")
+        if not moves:
+            return
+        try:
+            for _old, thumb in self.catalog.move_photos(moves):
+                if thumb and os.path.exists(thumb):
+                    try:
+                        os.remove(thumb)
+                    except OSError:
+                        pass
+        except Exception:
+            # Файлы уже перемещены на диск, но каталог не обновился.
+            # Следующий скан приведёт их в соответствие.
+            logger.debug("move_photos failed for %d moves", len(moves), exc_info=True)
+        gone = {s for s, _ in moves}
+        for p in gone:
+            self._info.pop(p, None)
+        self._checked -= gone
+        self.exact_groups = self._filter_groups(self.exact_groups, gone)
+        self.similar_groups = self._filter_groups(self.similar_groups, gone)
+        self._rebuild_groups()
+        self.photosDeleted.emit([d for _, d in moves])
+
+    @staticmethod
+    def _filter_groups(groups: list[list[str]], gone: set[str]) -> list[list[str]]:
+        out = []
+        for g in groups:
+            rest = [p for p in g if p not in gone]
+            if len(rest) >= 2:
+                out.append(rest)
+        return out
+
+    # ------------------------------------------------- дроп карточек на ленту
+    def _on_feed_drop(self, paths: list[str], target_folder: str):
+        """Дроп карточек на ленту: переместить файлы в папку секции.
+
+        Физический перенос на диске + обновление каталога + переписывание
+        путей во всех структурах страницы, после чего лента перерисовывается
+        и карточка «переезжает» в другую секцию-папку.
+        """
+        target = os.path.normpath(target_folder)
+        # тянем только файлы каталога (drag из ленты); внешние дропы игнорируем
+        wanted = [p for p in paths if p in self._info]
+        if not wanted:
+            return
+        moves: list[tuple[str, str]] = []
+        failed = 0
+        for src in wanted:
+            src_p = Path(src)
+            if not src_p.exists() or not src_p.is_file():
+                continue
+            if os.path.normpath(str(src_p.parent)) == target:
+                continue  # файл уже в этой папке/секции
+            dest = Path(target) / src_p.name
+            if dest.exists():
+                stem, suffix = src_p.stem, src_p.suffix
+                n = 2
+                while dest.exists():
+                    dest = Path(target) / f"{stem} ({n}){suffix}"
+                    n += 1
+            try:
+                shutil.move(str(src_p), str(dest))
+                moves.append((str(src_p), str(dest)))
+            except OSError:
+                failed += 1
+        if failed:
+            QMessageBox.warning(self, "Перемещение", f"Не удалось переместить: {failed}")
+        if not moves:
+            return
+        try:
+            for _old, thumb in self.catalog.move_photos(moves):
+                if thumb and os.path.exists(thumb):
+                    try:
+                        os.remove(thumb)
+                    except OSError:
+                        pass
+        except Exception:
+            # Файлы уже перемещены на диск, но каталог не обновился.
+            # Следующий скан приведёт их в соответствие.
+            logger.debug("move_photos failed for %d moves", len(moves), exc_info=True)
+        self._rewrite_group_paths(dict(moves))
+        if self._searched_once:
+            # подпись области изменилась (файлы переехали) — кэш пересчитаем
+            self._save_signature = None
+            self._save_cache()
+        self._rebuild_groups()
+        self.photosDeleted.emit([d for _, d in moves])
+
+    def _rewrite_group_paths(self, mapping: dict[str, str]) -> None:
+        """После перемещения файлов обновить пути во всех структурах страницы.
+
+        ``mapping`` — {старый_путь: новый_путь}. Дубликаты остаются дубликатами:
+        карточка не исчезает из групп, а меняет папку внутри секций ленты.
+        """
+        if not mapping:
+            return
+
+        def rw(groups: list[list[str]]) -> list[list[str]]:
+            return [[mapping.get(p, p) for p in g] for g in groups]
+
+        self.exact_groups = rw(self.exact_groups)
+        self._all_similar = rw(self._all_similar)
+        self.similar_groups = rw(self.similar_groups)
+        if self._cache_scores:
+            self._cache_scores = {
+                mapping.get(k, k): v for k, v in self._cache_scores.items()
+            }
+        self._checked = {mapping.get(p, p) for p in self._checked}
+        for old in mapping:
+            self._info.pop(old, None)
+        # метаданные по новым путям (folder — новая секция ленты)
+        self._ensure_info([list(mapping.values())])
+
+    # ------------------------------------------------------- перегруппировка
+    def _on_regroup(self, paths: list[str], target_paths: list[str]):
+        """Дроп карточки на группу в дереве «Похожие»: перенести файлы туда.
+
+        Работает по мастер-списку ``_all_similar``: из прочих групп файлы
+        убираются (группы из <2 файлов растворяются), в целевую добавляются.
+        """
+        moved = [p for p in paths if p in self._info]
+        if not moved or not target_paths:
+            return
+        moved_set = set(moved)
+        tset = frozenset(target_paths)
+        groups = [list(g) for g in self._all_similar]
+        target_idx = next(
+            (i for i, g in enumerate(groups) if frozenset(g) == tset), None
+        )
+        if target_idx is None:
+            # целевой группы нет в мастер-списке (перегруппировка не определена)
+            return
+        changed = False
+        for i, g in enumerate(groups):
+            if i == target_idx:
+                continue
+            rest = [p for p in g if p not in moved_set]
+            if len(rest) != len(g):
+                changed = True
+                groups[i] = rest if len(rest) >= 2 else []
+        if moved_set & set(groups[target_idx]):
+            pass  # уже в этой группе — добавление не изменит состав
+        else:
+            changed = True
+            groups[target_idx] = list(dict.fromkeys(list(groups[target_idx]) + moved))
+        if not changed:
+            return
+        self._all_similar = [g for g in groups if len(g) >= 2]
+        # проценты перемещённых файлов больше не относятся к новой группе
+        # (пара «эталон—файл» для неё не считалась) — сбрасываем
+        for p in moved:
+            self._cache_scores.pop(p, None)
+        self._recluster()
+        if self._searched_once:
+            self._save_cache()
+
+    def _show_in_folder(self):
+        if self._selected_path:
+            if os.name == "nt":
+                subprocess.Popen(
+                    ["explorer.exe", "/select,", os.path.normpath(self._selected_path)],
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            else:
+                subprocess.Popen(["xdg-open", os.path.dirname(os.path.normpath(self._selected_path))])
+
+    @staticmethod
+    def _show_folder_in_explorer(path: str):
+        if os.name == "nt":
+            subprocess.Popen(
+                ["explorer.exe", os.path.normpath(path)],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        else:
+            subprocess.Popen(["xdg-open", os.path.normpath(path)])

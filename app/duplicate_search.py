@@ -1,0 +1,789 @@
+"""Многоуровневый поиск дубликатов и похожих фото (3 этапа).
+
+Этап А — предварительная фильтрация: pHash + временные окна burst-серий.
+Этап Б — семантические эмбеддинги: косинусное сходство (> 85%).
+Этап В — геометрическая верификация: ORB + RANSAC + детекция лиц/объектов + IoU.
+
+Все тяжелые вычисления выполняются в фоновых задачах с поддержкой отмены.
+Результаты кэшируются в БД (таблица photo_semantic + duplicate_cache_groups).
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+from collections import defaultdict
+from dataclasses import dataclass, field
+
+from PySide6.QtCore import QObject, Signal
+
+from app.catalog import Catalog
+from app.features import FeatureStore
+from app.hashindex import format_dhash
+from app.hashing import dhash_file
+from app.perceptual import (
+    BURST_WINDOW_S,
+    burst_candidate_pairs,
+    compute_phash,
+    phash_candidate_pairs,
+)
+from app.semantic import (
+    EMBEDDING_VERSION,
+    FACE_IOU_THRESHOLD,
+    MAX_SEMANTIC_SIMILARITY,
+    compute_embedding,
+    cosine_similarity,
+    detect_faces,
+    detect_objects,
+    embedding_to_blob,
+    iou,
+)
+
+logger = logging.getLogger(__name__)
+
+# --------------------------------------------------------------------------- режимы поиска
+
+SEARCH_MODE_IDENTICAL = "identical"   # строгий pHash + точные дубли
+SEARCH_MODE_SIMILAR = "similar"       # семантические эмбеддинги + лица/объекты
+
+SEARCH_MODES = {
+    SEARCH_MODE_IDENTICAL: "Идентичные и почти идентичные",
+    SEARCH_MODE_SIMILAR: "Похожие кадры / Серии (разные позы)",
+}
+
+# Пороги
+IDENTICAL_PHASH_TOLERANCE = 3      # строгий pHash для режима "идентичные"
+SIMILAR_PHASH_TOLERANCE = 16     # мягкий pHash для режима "похожие" (был 12, увеличен для захвата пар типа d11/d12 с dist=14)
+SEMANTIC_COSINE_MIN = 0.85         # косинусное сходство для этапа Б
+ORB_MIN_INLIERS = 15               # минимум согласованных точек ORB
+FACE_PRIORITY_BOOST = 0.05         # бонус к сходству при совпадении лиц
+
+
+@dataclass
+class SearchConfig:
+    mode: str = SEARCH_MODE_SIMILAR
+    scope: str | None = None        # None = вся библиотека, иначе путь папки
+    use_faces: bool = True          # приоритет зон лиц
+    use_objects: bool = True        # детекция объектов как fallback
+    max_photos: int = 200000        # предел области поиска
+    # как часто (сек) сбрасывать найденные пары в БД, не дожидаясь конца поиска
+    checkpoint_interval: float = 15.0
+    rebuild: bool = False           # при True — форсировать пересчёт dHash даже если в кэше
+
+    # Этап А
+    phash_tolerance: int = SIMILAR_PHASH_TOLERANCE
+    burst_window_s: float = BURST_WINDOW_S
+
+    # Этап Б
+    semantic_threshold: float = SEMANTIC_COSINE_MIN
+
+    # Этап В
+    orb_min_inliers: int = ORB_MIN_INLIERS
+    face_iou_threshold: float = FACE_IOU_THRESHOLD
+
+
+@dataclass
+class SearchResult:
+    exact_groups: list[list[str]] = field(default_factory=list)
+    similar_groups: list[list[str]] = field(default_factory=list)
+    cancelled: bool = False
+    phase: str = ""
+    progress: tuple[int, int, str] = (0, 0, "")
+
+
+class DuplicateSearchController(QObject):
+    """Контроллер 3-этапного поиска дубликатов.
+
+    Сигналы испускаются из фонового потока, но Qt доставляет их в GUI-поток
+    через QueuedConnection, поэтому все слоты (обработчики в DuplicatesPage)
+    безопасно работают с виджетами.
+    """
+
+    phaseChanged = Signal(str)
+    progressChanged = Signal(int, int, str)
+    finished = Signal(bool)
+
+    def __init__(self, catalog: Catalog, thumbs_dir: str, parent=None):
+        super().__init__(parent)
+        self.catalog = catalog
+        self.thumbs_dir = thumbs_dir
+        self._cancel = threading.Event()
+        self._pause = threading.Event()
+        self._pause.set()  # not paused by default
+        self._thread: threading.Thread | None = None
+        self._searching = False
+
+        # Результаты
+        self.exact_groups: list[list[str]] = []
+        self.similar_groups: list[list[str]] = []
+        self._info: dict[str, dict] = {}
+        self.pair_pct: dict[tuple[str, str], float] = {}
+        self.phash_by_path: dict[str, str] = {}
+        # Время последнего чекпойнта и уже сохранённые пары: чекпойнт
+        # дописывает только новое и не переписывает таблицу целиком
+        self._last_checkpoint: float = 0.0
+        self._persisted_pairs: set[tuple[str, str]] = set()
+        self._checkpoint_interval: float = SearchConfig.checkpoint_interval
+
+    # ------------------------------------------------------------------ API
+
+    def start(self, config: SearchConfig):
+        """Запустить поиск в фоновом потоке."""
+        if self._searching:
+            return
+        self._cancel.clear()
+        self._pause.set()
+        self._searching = True
+        self._persisted_pairs.clear()
+        self._last_checkpoint = 0.0
+        try:
+            self._checkpoint_interval = max(1.0, float(config.checkpoint_interval))
+        except Exception:
+            self._checkpoint_interval = SearchConfig.checkpoint_interval
+        self._emit_phase("Подготовка…")
+        self._thread = threading.Thread(target=self._run, args=(config,), daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        """Запросить отмену поиска."""
+        self._cancel.set()
+        self._pause.set()  # ensure thread can exit if paused
+
+    def pause(self):
+        """Приостановить поиск."""
+        self._pause.clear()
+
+    def resume(self):
+        """Возобновить поиск."""
+        self._pause.set()
+
+    @property
+    def searching(self) -> bool:
+        return self._searching
+
+    @property
+    def is_paused(self) -> bool:
+        return not self._pause.is_set()
+
+    def is_running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def _emit_phase(self, text: str):
+        try:
+            self.phaseChanged.emit(text)
+        except Exception:
+            pass
+
+    def _emit_progress(self, done: int, total: int, name: str):
+        try:
+            self.progressChanged.emit(done, total, name)
+        except Exception:
+            pass
+
+    def _emit_finished(self, cancelled: bool):
+        try:
+            self.finished.emit(cancelled)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ конвейер
+
+    def _run(self, config: SearchConfig):
+        self._last_scope = config.scope
+        self._last_threshold = config.phash_tolerance
+        # Хвосты прерванных аварийных поисков этой области не должны
+        # смешиваться с новым результатом: чистим частичные группы.
+        try:
+            self.catalog.drop_partial_duplicate_cache(config.scope)
+        except Exception:
+            logger.debug("partial duplicate cache cleanup failed", exc_info=True)
+        self._persisted_pairs.clear()
+        try:
+            self._emit_phase("Этап А: индексация pHash и времени…")
+            # 1. Загружаем/пересчитываем семантические данные для области
+            semantic_items = self._load_or_compute_semantic(config.scope, rebuild=config.rebuild)
+            self._pause.wait()
+            if self._cancel.is_set():
+                return
+
+            # 2. Этап А: предварительные кандидаты (pHash + burst)
+            self._emit_phase("Этап А: предварительные кандидаты…")
+            candidate_pairs = self._stage_a_candidates(semantic_items, config)
+            self._pause.wait()
+            if self._cancel.is_set():
+                return
+            self._emit_progress(len(candidate_pairs), 0, f"{len(candidate_pairs)} пар")
+
+            # 3. Этап Б: семантические эмбеддинги
+            self._emit_phase("Этап Б: семантические эмбеддинги…")
+            semantic_pairs = self._stage_b_semantic(semantic_items, candidate_pairs, config)
+            self._pause.wait()
+            if self._cancel.is_set():
+                # Сохраняем уже найденные семантические пары перед выходом
+                self._replace_partial_pairs(semantic_pairs)
+                return
+
+            # 4. Этап В: геометрическая верификация (ORB + RANSAC + лица)
+            self._emit_phase("Этап В: геометрическая верификация…")
+            verified_pairs = self._stage_c_verify(semantic_pairs, config)
+            self._pause.wait()
+            if self._cancel.is_set():
+                # Сохраняем верифицированные пары перед выходом
+                self._replace_partial_pairs(verified_pairs)
+                return
+
+            # 5. Кластеризация в группы
+            self.phash_by_path = {r["path"]: r["phash"] for r in semantic_items if r.get("phash")}
+            groups = self._cluster(verified_pairs, semantic_items, config)
+            self.similar_groups = groups
+            self.exact_groups = [g for g in groups if self._is_exact_group(g)]
+
+            # Финальное сохранение всех найденных групп
+            self._partial_save(self.exact_groups, self.similar_groups, final=True)
+
+            self._emit_phase("Готово")
+            self._emit_finished(False)
+        except Exception:
+            logger.exception("duplicate search failed")
+            self._emit_finished(True)
+        finally:
+            self._searching = False
+
+    def _partial_save(
+        self,
+        exact_groups: list[list[str]],
+        similar_groups: list[list[str]],
+        final: bool = False,
+    ):
+        """Сохранить готовые группы в БД без удаления старых записей.
+
+        Вызывается в конце поиска: если приложение закроется раньше, чем
+        страница запишет полный кэш, найденные группы останутся в БД.
+        Промежуточные (ещё не сгруппированные) пары пишутся чекпойнтами
+        ``_checkpoint`` — поэтому вызов с ``final=False`` ничего не делает.
+        """
+        if not final:
+            return
+        # Готовые кластеры важнее чекпойнтов: если приложение закроется до
+        # полного сохранения кэша, восстановление покажет их, а не пары.
+        try:
+            self.catalog.drop_partial_duplicate_cache(getattr(self, "_last_scope", None))
+        except Exception:
+            logger.debug("partial duplicate cache cleanup failed", exc_info=True)
+        try:
+            self.catalog.save_partial_duplicate_cache(
+                getattr(self, "_last_scope", None),
+                int(getattr(self, "_last_threshold", 0)),
+                False,
+                exact_groups,
+                similar_groups,
+            )
+        except Exception:
+            logger.debug("partial save failed", exc_info=True)
+
+    def _save_partial_pairs(self, pairs, pending: bool = False) -> None:
+        """Дописать новые пары в частичный кэш (``features_on=0``).
+
+        Каждая пара — группа из двух файлов: при восстановлении после сбоя
+        группы собираются из пар как из рёбер. Уже сохранённые пары повторно
+        не пишем, иначе чекпойнты каждые несколько секунд раздували бы БД.
+
+        ``pending`` — пары ещё не прошли этап В: при обычной отмене они не
+        должны попасть в итоговый кэш, но при аварийном завершении их
+        показывают как найденное.
+        """
+        fresh: list[list[str]] = []
+        for a, b, *_rest in pairs:
+            key = (a, b) if a < b else (b, a)
+            if key in self._persisted_pairs:
+                continue
+            fresh.append([a, b])
+        if not fresh:
+            return
+        try:
+            self.catalog.save_partial_duplicate_cache(
+                getattr(self, "_last_scope", None),
+                int(getattr(self, "_last_threshold", 0)),
+                False,
+                [],
+                [] if pending else fresh,
+                fresh if pending else None,
+            )
+        except Exception:
+            logger.debug("partial duplicate save failed", exc_info=True)
+            return
+        for a, b in fresh:
+            self._persisted_pairs.add((a, b) if a < b else (b, a))
+
+    def _replace_partial_pairs(self, pairs) -> None:
+        """Переписать частичный кэш области парами (при отмене поиска).
+
+        Чекпойнты могли успеть сохранить часть пар как pending (до этапа В).
+        При отмене результат — всё, что найдено к этому моменту, поэтому
+        частичные строки заменяются целиком и уже как подтверждённые.
+        """
+        scope = getattr(self, "_last_scope", None)
+        try:
+            self.catalog.drop_partial_duplicate_cache(scope)
+        except Exception:
+            logger.debug("partial duplicate cache cleanup failed", exc_info=True)
+            return
+        self._persisted_pairs.clear()
+        self._last_checkpoint = 0.0
+        self._save_partial_pairs(pairs)
+
+    def _checkpoint(self, pairs, pending: bool = False) -> None:
+        """Периодически (не чаще ``checkpoint_interval``) сохранять пары.
+
+        Вызывается из циклов этапов Б, Б-2 и В: без этого аварийное
+        завершение приложения теряло всё найденное за часы работы.
+        """
+        now = time.monotonic()
+        if now - self._last_checkpoint < self._checkpoint_interval:
+            return
+        self._last_checkpoint = now
+        self._save_partial_pairs(pairs, pending=pending)
+
+    # --------------------------------------------------------------- Этап А
+
+    # Как часто записывать вычисленные pHash/эмбеддинги (этап А): без этого
+    # отмена или сбой заставляли пересчитывать сотни тысяч фото заново.
+    PARTIAL_SAVE_INTERVAL = 4.0
+
+    def _load_or_compute_semantic(self, scope: str | None, rebuild: bool = False) -> list[dict]:
+        """Загружает семантические записи из БД, вычисляя отсутствующие.
+
+        Возвращает список {path, phash, embedding, exif_dt, mtime}.
+        Вычисление выполняется только для файлов, у которых ещё нет строки
+        в photo_semantic, и для записей со старой версией алгоритма
+        эмбеддинга (emb_ver ниже текущей) — чтобы не повторять тяжёлые
+        cv2/PIL операции при каждом запуске поиска.
+        """
+        # Загружаем только пути с phash (без embedding — экономим память).
+        # Для ограниченной области — записи, чей путь входит в её поддерево
+        # (раньше здесь загружался пустой список и ВСЯ область пересчитывалась
+        # заново при каждом поиске).
+        existing_rows = (
+            self.catalog.get_all_semantic_paths() if scope is None
+            else self.catalog.get_semantic_paths_in_scope(scope)
+        )
+        existing_paths = {r["path"] for r in existing_rows}
+
+        # Если есть новые файлы без семантики — вычисляем
+        if scope:
+            rows = self.catalog.get_paths_in_scope(scope)
+        else:
+            rows = self.catalog.get_all_photo_paths()
+        all_photo_paths = {r["path"] for r in rows}
+
+        # missing: файлы без строки в photo_semantic + записи со СТАРОЙ
+        # версией алгоритма эмбеддинга — после изменения формата (например,
+        # исправления бага mask_ratio) старые векторы обязаны пересчитаться.
+        stale = {
+            r["path"] for r in existing_rows
+            if r.get("emb_ver", 0) < EMBEDDING_VERSION
+        }
+        missing = (all_photo_paths - existing_paths) | (all_photo_paths & stale)
+
+        if missing:
+            self._emit_phase(f"Этап А: вычисление pHash для {len(missing)} файлов…")
+            # Возобновляемость: missing = файлы БЕЗ строки в photo_semantic
+            # (после сбоя/отмены остаются только реально необработанные).
+            # Важно: НЕ проверяем здесь кэш file_hashes — dHash туда пишет
+            # фоновый HashService и для новых файлов он есть ДО вычисления
+            # эмбеддинга. Пропуск по dhash-кэшу навсегда лишал такие файлы
+            # эмбеддинга (невидимы для семантического поиска до rebuild).
+            new_rows = []
+            missing_list = sorted(missing)
+            batch = 0
+            last_save = time.monotonic()
+            for path in missing_list:
+                self._pause.wait()
+                if self._cancel.is_set():
+                    break
+                phash = compute_phash(path)
+                emb = compute_embedding(path)
+                exif_dt = _exif_dt(path)
+                try:
+                    mtime = int(os.path.getmtime(path))
+                except OSError:
+                    mtime = 0
+                emb_blob = embedding_to_blob(emb) if emb is not None else None
+                new_rows.append((path, phash, emb_blob, exif_dt, mtime))
+                # Записываем dHash в общий кэш file_hashes для совместимости
+                # со старым движком и тестами. При rebuild — всегда пересчитываем,
+                # иначе — пропускаем, если отпечаток уже в кэше.
+                try:
+                    need_dhash = rebuild
+                    if not need_dhash:
+                        cached = self.catalog.hash_cache_get(path)
+                        need_dhash = not (cached and cached.get("dhash"))
+                    if need_dhash:
+                        dhashes = dhash_file(path)
+                        if dhashes:
+                            try:
+                                size_int = int(os.path.getsize(path))
+                            except OSError:
+                                size_int = 0
+                            try:
+                                mtime_int = int(os.path.getmtime(path))
+                            except OSError:
+                                mtime_int = 0
+                            self.catalog.hash_cache_put(
+                                path, size_int, mtime_int,
+                                sha256=None, dhash=format_dhash(dhashes),
+                            )
+                except Exception:
+                    logger.debug("dhash cache put failed for %s", path, exc_info=True)
+                batch += 1
+                now = time.monotonic()
+                if batch % 50 == 0 or now - last_save >= self.PARTIAL_SAVE_INTERVAL:
+                    self.catalog.upsert_semantic(new_rows)
+                    new_rows = []
+                    last_save = now
+                    self._emit_progress(batch, len(missing_list), path)
+            # Сохраняем оставшиеся накопленные строки ВСЕГДА (даже при отмене),
+            # чтобы уже вычисленные pHash/embedding не терялись.
+            if new_rows:
+                self.catalog.upsert_semantic(new_rows)
+
+        # Перезагружаем все для области (с embedding — нужно для этапа Б)
+        if scope is not None:
+            rows = self.catalog.get_all_semantic()
+            sp = {r["path"] for r in self.catalog.get_paths_in_scope(scope)}
+            return [r for r in rows if r["path"] in sp]
+        return self.catalog.get_all_semantic()
+
+    def _stage_a_candidates(
+        self, items: list[dict], config: SearchConfig
+    ) -> set[tuple[str, str]]:
+        """Этап А: пары-кандидаты по pHash и временным окнам."""
+        candidates: set[tuple[str, str]] = set()
+
+        # pHash пары
+        phashes = {r["path"]: r["phash"] for r in items if r["phash"]}
+        phash_pairs: set[tuple[str, str]] = set()
+        if phashes:
+            tol = IDENTICAL_PHASH_TOLERANCE if config.mode == SEARCH_MODE_IDENTICAL else config.phash_tolerance
+            phash_pairs = phash_candidate_pairs(phashes, tolerance=tol)
+            candidates |= phash_pairs
+            self._emit_progress(len(candidates), 0, f"pHash: {len(phash_pairs)} пар")
+
+        # Временные окна (burst)
+        timed = [(r["path"], r["exif_dt"] or r["mtime"] or 0) for r in items]
+        burst_pairs = burst_candidate_pairs(timed, window_s=config.burst_window_s)
+        candidates |= burst_pairs
+        self._emit_progress(len(candidates), 0, f"+burst: {len(burst_pairs)} пар")
+
+        # раньше pHash-пары пересчитывались здесь заново только ради лога —
+        # на сотнях тысяч фото это лишние секунды и память
+        logger.info("Этап А: %d пар-кандидатов (pHash=%d, burst=%d)",
+                    len(candidates), len(phash_pairs), len(burst_pairs))
+        return candidates
+
+    # --------------------------------------------------------------- Этап Б
+
+    def _stage_b_semantic(
+        self, items: list[dict], candidate_pairs: set[tuple[str, str]], config: SearchConfig
+    ) -> list[tuple[str, str, float]]:
+        """Этап Б: семантическое сходство эмбеддингов через косинусное расстояние.
+
+        Возвращает список (path_a, path_b, similarity) для пар выше порога.
+        """
+        embeddings = {r["path"]: r["embedding"] for r in items if r["embedding"] is not None}
+        verified: list[tuple[str, str, float]] = []
+
+        pairs = list(candidate_pairs)
+        total = len(pairs)
+        done = 0
+        last_emit = time.monotonic()
+
+        for a, b in pairs:
+            self._pause.wait()
+            if self._cancel.is_set():
+                break
+            ea = embeddings.get(a)
+            eb = embeddings.get(b)
+            if ea is None or eb is None:
+                continue
+            sim = cosine_similarity(ea, eb)
+            if sim >= config.semantic_threshold:
+                verified.append((a, b, sim))
+                self.pair_pct[(a, b)] = sim
+                self.pair_pct[(b, a)] = sim
+            done += 1
+            if time.monotonic() - last_emit >= 0.5:
+                last_emit = time.monotonic()
+                self._emit_progress(done, total, f"семантика {sim:.0%}")
+                self._checkpoint(verified, pending=True)
+
+        self._emit_progress(done, total, f"семантика: {len(verified)} пар")
+        logger.info("Этап Б: %d/%d пар прошли семантический порог", len(verified), total)
+
+        # Этап Б-2: семантический фоллбэк для пар с эмбеддингами, не прошедших pHash
+        fallback_verified = self._stage_b_fallback_semantic(items, candidate_pairs, verified, config)
+        verified.extend(fallback_verified)
+        logger.info("Этап Б-2 (fallback): добавлено %d пар", len(fallback_verified))
+
+        return verified
+
+    def _stage_b_fallback_semantic(
+        self,
+        items: list[dict],
+        candidate_pairs: set[tuple[str, str]],
+        verified_pairs: list[tuple[str, str, float]],
+        config: SearchConfig,
+    ) -> list[tuple[str, str, float]]:
+        """Фоллбэк: семантическое сравнение для пар с эмбеддингами, не прошедших pHash.
+
+        pHash-бакетинг может терять пары с разными префиксами хешей, даже если
+        изображения семантически похожи (например, d(5) vs d(6)). Этап проверяет
+        все пары с эмбеддингами, не вошедшие в candidate_pairs, и добавляет
+        те, что проходят семантический порог.
+        """
+        embeddings = {r["path"]: r["embedding"] for r in items if r["embedding"] is not None}
+        if len(embeddings) < 2:
+            return []
+
+        # Уже проверенные пары (из этапа А)
+        checked = set()
+        for a, b, _ in verified_pairs:
+            checked.add((a, b) if a < b else (b, a))
+        for a, b in candidate_pairs:
+            checked.add((a, b) if a < b else (b, a))
+
+        paths = list(embeddings.keys())
+        fallback_verified: list[tuple[str, str, float]] = []
+        total = len(paths) * (len(paths) - 1) // 2 - len(checked)
+        if total <= 0:
+            return []
+
+        done = 0
+        last_emit = time.monotonic()
+        self._emit_phase("Этап Б-2: семантический фоллбэк…")
+
+        for i in range(len(paths)):
+            self._pause.wait()
+            if self._cancel.is_set():
+                break
+            a = paths[i]
+            ea = embeddings[a]
+            for j in range(i + 1, len(paths)):
+                self._pause.wait()
+                if self._cancel.is_set():
+                    break
+                b = paths[j]
+                pair = (a, b) if a < b else (b, a)
+                if pair in checked:
+                    continue
+                eb = embeddings[b]
+                sim = cosine_similarity(ea, eb)
+                if sim >= config.semantic_threshold:
+                    fallback_verified.append((a, b, sim))
+                    self.pair_pct[(a, b)] = sim
+                    self.pair_pct[(b, a)] = sim
+                done += 1
+                if time.monotonic() - last_emit >= 0.5:
+                    last_emit = time.monotonic()
+                    self._emit_progress(done, total, f"фоллбэк {done}/{total}")
+                    self._checkpoint(fallback_verified, pending=True)
+
+        logger.info("Этап Б-2 (fallback): добавлено %d пар", len(fallback_verified))
+        return fallback_verified
+
+    # --------------------------------------------------------------- Этап В
+
+    def _stage_c_verify(
+        self, semantic_pairs: list[tuple[str, str, float]], config: SearchConfig
+    ) -> list[tuple[str, str, float, dict]]:
+        """Этап В: геометрическая верификация (ORB + RANSAC) + детекция лиц/объектов.
+
+        Для каждой пары с высоким семантическим сходством:
+          1. Обнаруживаем лица (Haar) и объекты (контуры)
+          2. Проверяем IoU зон интереса — если лица/объекты не пересекаются, отбрасываем
+          3. ORB + RANSAC — подтверждаем геометрическое сходство
+          4. Бонус к сходству при совпадении лиц
+
+        Возвращает (path_a, path_b, final_score, meta).
+        """
+        verified: list[tuple[str, str, float, dict]] = []
+        total = len(semantic_pairs)
+        done = 0
+        last_emit = time.monotonic()
+
+        # Кэш детекций: path -> (faces, objects)
+        detect_cache: dict[str, tuple[list, list]] = {}
+
+        def get_detections(path: str):
+            if path not in detect_cache:
+                faces = detect_faces(path) if config.use_faces else []
+                objects = detect_objects(path) if config.use_objects else []
+                detect_cache[path] = (faces, objects)
+            return detect_cache[path]
+
+        from app.features import default_features_dir
+
+        store = FeatureStore(default_features_dir(self.catalog, self.thumbs_dir))
+
+        for a, b, sim in semantic_pairs:
+            self._pause.wait()
+            if self._cancel.is_set():
+                break
+
+            meta: dict = {"semantic": sim, "orb_inliers": 0, "face_iou": 0.0, "object_iou": 0.0}
+            final_score = sim
+
+            # Детекции
+            faces_a, objs_a = get_detections(a)
+            faces_b, objs_b = get_detections(b)
+
+            # IoU лиц
+            face_iou = 0.0
+            if faces_a and faces_b and config.use_faces:
+                best_face = 0.0
+                for fa in faces_a:
+                    for fb in faces_b:
+                        best_face = max(best_face, iou(fa, fb))
+                face_iou = best_face
+                meta["face_iou"] = face_iou
+                if face_iou >= config.face_iou_threshold:
+                    final_score = min(MAX_SEMANTIC_SIMILARITY, final_score + FACE_PRIORITY_BOOST)
+
+            # IoU объектов (fallback, если нет лиц)
+            obj_iou = 0.0
+            if objs_a and objs_b and config.use_objects and face_iou < config.face_iou_threshold:
+                best_obj = 0.0
+                for oa in objs_a:
+                    for ob in objs_b:
+                        best_obj = max(best_obj, iou(oa, ob))
+                obj_iou = best_obj
+                meta["object_iou"] = obj_iou
+                if obj_iou >= config.face_iou_threshold:
+                    final_score = min(MAX_SEMANTIC_SIMILARITY, final_score + FACE_PRIORITY_BOOST * 0.5)
+
+            # Если есть лица/объекты, но они не пересекаются — ложное срабатывание
+            has_faces_or_objects = bool(faces_a or faces_b or objs_a or objs_b)
+            if has_faces_or_objects and face_iou < config.face_iou_threshold and obj_iou < config.face_iou_threshold:
+                # Фон похож, но главные объекты разные — отбрасываем
+                done += 1
+                if time.monotonic() - last_emit >= 0.5:
+                    last_emit = time.monotonic()
+                    self._emit_progress(done, total, "отсеяно ложных срабатываний")
+                continue
+
+            # ORB + RANSAC верификация
+            try:
+                if not store.prepare(a, 0, 0) or not store.prepare(b, 0, 0):
+                    # Не удалось подготовить признаки — полагаемся на семантику + IoU
+                    if final_score >= config.semantic_threshold:
+                        verified.append((a, b, final_score, meta))
+                        # оценка обязательна: без неё пара не попадёт в
+                        # pair_pct, не сохранится в кэш и не будет
+                        # фильтроваться ползунком
+                        self.pair_pct[(a, b)] = final_score
+                        self.pair_pct[(b, a)] = final_score
+                    done += 1
+                    continue
+                inl = store.match_pair(a, b)
+                meta["orb_inliers"] = inl
+                if inl >= config.orb_min_inliers:
+                    verified.append((a, b, final_score, meta))
+                    self.pair_pct[(a, b)] = final_score
+                    self.pair_pct[(b, a)] = final_score
+                elif final_score >= 0.95 and (face_iou >= config.face_iou_threshold or obj_iou >= config.face_iou_threshold):
+                    # Очень высокая семантика + совпадение объектов — принимаем без ORB
+                    verified.append((a, b, final_score, meta))
+                    self.pair_pct[(a, b)] = final_score
+                    self.pair_pct[(b, a)] = final_score
+            except Exception:
+                logger.debug("ORB verification failed for %s, %s", a, b, exc_info=True)
+                if final_score >= config.semantic_threshold:
+                    verified.append((a, b, final_score, meta))
+                    self.pair_pct[(a, b)] = final_score
+                    self.pair_pct[(b, a)] = final_score
+
+            done += 1
+            if time.monotonic() - last_emit >= 0.5:
+                last_emit = time.monotonic()
+                self._emit_progress(done, total, f"верификация {len(verified)}")
+                self._checkpoint(verified)
+
+        self._emit_progress(done, total, f"верифицировано: {len(verified)}")
+        logger.info("Этап В: %d/%d пар прошли верификацию", len(verified), total)
+        return verified
+
+    # --------------------------------------------------------------- кластеризация
+
+    def _cluster(
+        self, verified_pairs: list[tuple[str, str, float, dict]], items: list[dict], config: SearchConfig
+    ) -> list[list[str]]:
+        """Кластеризация подтверждённых пар в группы вокруг эталона.
+
+        Использует алгоритм «звезда» (как digiKam): эталон — файл с наибольшим
+        числом связей; все прямо связанные с ним входят в группу.
+        """
+        adj: dict[str, dict[str, float]] = defaultdict(dict)
+        for a, b, score, _meta in verified_pairs:
+            adj[a][b] = score
+            adj[b][a] = score
+
+        groups: list[list[str]] = []
+        seen: set[str] = set()
+
+        # Сортируем вершины по степени (количеству связей)
+        vertices = sorted(adj.keys(), key=lambda v: len(adj[v]), reverse=True)
+
+        for start in vertices:
+            if start in seen:
+                continue
+            # BFS компонента
+            comp: list[str] = []
+            stack = [start]
+            seen.add(start)
+            while stack:
+                v = stack.pop()
+                comp.append(v)
+                for w in adj[v]:
+                    if w not in seen:
+                        seen.add(w)
+                        stack.append(w)
+
+            # Выбираем эталон: вершина с максимальной степенью в компоненте
+            center = max(comp, key=lambda v: len(adj[v]))
+            members = sorted(w for w in adj[center] if w in comp)
+            group = [center] + members
+            groups.append(group)
+
+        # Фильтруем группы с 1 участником (не дубликаты)
+        groups = [g for g in groups if len(g) >= 2]
+        # Сортируем по размеру группы (по убыванию)
+        groups.sort(key=len, reverse=True)
+        return groups
+
+    def _is_exact_group(self, group: list[str]) -> bool:
+        """Группа считается «точной» если все файлы имеют одинаковый pHash (растекторизация)."""
+        if len(group) < 2:
+            return False
+        first_ph = self.phash_by_path.get(group[0])
+        if not first_ph:
+            return False
+        return all(self.phash_by_path.get(p) == first_ph for p in group)
+
+# --------------------------------------------------------------------------- вспомогательные
+
+
+def _norm(path: str) -> str:
+    from app.paths import _norm as n
+    return n(path)
+
+
+def _like_prefix(path: str) -> str:
+    from app.paths import _like_prefix as lp
+    return lp(path)
+
+
+def _exif_dt(path: str) -> float:
+    from app.perceptual import _exif_dt as ed
+    return ed(path)

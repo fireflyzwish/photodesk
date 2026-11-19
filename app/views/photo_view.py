@@ -1,0 +1,338 @@
+import logging
+
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QImageReader, QPainter, QPen, QPixmap, QTransform
+from PySide6.QtWidgets import (
+    QGraphicsPixmapItem,
+    QGraphicsRectItem,
+    QGraphicsScene,
+    QGraphicsView,
+)
+
+from app import theme
+
+logger = logging.getLogger(__name__)
+
+CROP_PEN_WIDTH = 2.5
+# viewport pixels: a press+release within this distance counts as a click,
+# not a drag (a repeated click on the photo cancels the selection)
+CROP_CLICK_THRESHOLD = 5.0
+
+
+class PhotoGraphicsView(QGraphicsView):
+    navigateRequested = Signal(int)
+    closedRequested = Signal()
+    zoomChanged = Signal(float)
+    cropApplied = Signal(QRectF)
+    cropCancelled = Signal()
+    fullScreenRequested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._scene = QGraphicsScene(self)
+        self.setScene(self._scene)
+        self._item: QGraphicsPixmapItem | None = None
+        self._pixmap: QPixmap | None = None
+        self._orig: QPixmap | None = None
+        self._fit_mode = True
+        self._flip_h = False
+        self._flip_v = False
+        self._crop_mode = False
+        self._crop_rect_item: QGraphicsRectItem | None = None
+        self._crop_start_local: QPointF | None = None
+        self._crop_local_rect: QRectF | None = None
+        self._crop_full: QRectF | None = None
+        self._press_pos: QPointF | None = None
+        self._press_had_selection = False
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        self.setBackgroundBrush(theme.color("viewer_bg"))
+        self.setMouseTracking(True)
+
+    def load(self, path: str) -> bool:
+        reader = QImageReader(path)
+        reader.setAutoTransform(True)
+        image = reader.read()
+        self._scene.clear()
+        self._item = None
+        self._pixmap = None
+        self._orig = None
+        self._flip_h = False
+        self._flip_v = False
+        self._crop_mode = False
+        self._crop_rect_item = None
+        self._crop_start_local = None
+        self._crop_local_rect = None
+        self._crop_full = None
+        if image.isNull():
+            return False
+        self._pixmap = QPixmap.fromImage(image)
+        self._orig = self._pixmap
+        self._item = QGraphicsPixmapItem(self._pixmap)
+        self._item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        self._item.setTransformOriginPoint(self._item.boundingRect().center())
+        self._scene.addItem(self._item)
+        self._scene.setSceneRect(self._item.boundingRect())
+        self._fit_mode = True
+        self.fitInView(self._item, Qt.AspectRatioMode.KeepAspectRatio)
+        return True
+
+    def rotate90(self, steps: int = 1):
+        if self._item is None:
+            return
+        self._item.setRotation(self._item.rotation() + 90 * steps)
+        self._after_transform()
+
+    def setRotation(self, degrees: float):
+        if self._item is None:
+            return
+        self._item.setRotation(degrees)
+        self._after_transform()
+
+    def rotation(self) -> float:
+        return self._item.rotation() if self._item is not None else 0.0
+
+    def flipH(self):
+        if self._item is None:
+            return
+        self._flip_h = not self._flip_h
+        self._apply_flip()
+
+    def flipV(self):
+        if self._item is None:
+            return
+        self._flip_v = not self._flip_v
+        self._apply_flip()
+
+    def setFlip(self, h: bool, v: bool):
+        self._flip_h = h
+        self._flip_v = v
+        self._apply_flip()
+
+    def flips(self) -> tuple[bool, bool]:
+        return self._flip_h, self._flip_v
+
+    def _apply_flip(self):
+        if self._item is None:
+            return
+        t = QTransform()
+        if self._flip_h:
+            t.scale(-1, 1)
+        if self._flip_v:
+            t.scale(1, -1)
+        self._item.setTransform(t)
+        self._after_transform()
+
+    def enterCropMode(self):
+        if self._item is None or self._crop_mode:
+            return
+        self._crop_mode = True
+        self.setDragMode(QGraphicsView.DragMode.NoDrag)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self._crop_start_local = None
+        self._crop_local_rect = None
+        self._press_pos = None
+        self._press_had_selection = False
+
+    def exitCropMode(self):
+        self._crop_mode = False
+        self._crop_start_local = None
+        self._crop_local_rect = None
+        self._press_pos = None
+        self._press_had_selection = False
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        if self._crop_rect_item is not None:
+            self._scene.removeItem(self._crop_rect_item)
+            self._crop_rect_item = None
+
+    def inCropMode(self) -> bool:
+        return self._crop_mode
+
+    def cropRect(self) -> QRectF | None:
+        return self._crop_full
+
+    def setCropRect(self, rect: QRectF | None):
+        if self._item is None or self._orig is None:
+            return
+        if rect is None or rect.isEmpty():
+            self._crop_full = None
+        else:
+            self._crop_full = rect.intersected(QRectF(self._orig.rect()))
+        self._refresh_pixmap()
+
+    def resetCrop(self):
+        self.setCropRect(None)
+
+    def applyCrop(self):
+        local = self._crop_local_rect
+        self.exitCropMode()
+        if local is None or local.width() <= 2 or local.height() <= 2:
+            self.cropCancelled.emit()
+            return
+        origin = self._crop_full.topLeft() if self._crop_full is not None else QPointF(0, 0)
+        absolute = QRectF(
+            origin.x() + local.x(),
+            origin.y() + local.y(),
+            local.width(),
+            local.height(),
+        )
+        if self._orig is not None:
+            absolute = absolute.intersected(QRectF(self._orig.rect()))
+            if absolute.width() <= 2 or absolute.height() <= 2:
+                return
+        self._crop_full = absolute
+        self._refresh_pixmap()
+        self.cropApplied.emit(QRectF(absolute))
+
+    def cancelCrop(self):
+        self.exitCropMode()
+        self.cropCancelled.emit()
+
+    def _refresh_pixmap(self):
+        if self._item is None or self._orig is None:
+            return
+        if self._crop_full is None:
+            pm = self._orig
+        else:
+            pm = self._orig.copy(self._crop_full.toAlignedRect())
+        self._pixmap = pm
+        self._item.setPixmap(pm)
+        self._item.setTransformOriginPoint(self._item.boundingRect().center())
+        self._after_transform()
+
+    def mousePressEvent(self, event):
+        if self._crop_mode and event.button() == Qt.MouseButton.LeftButton:
+            if self._item is None:
+                return
+            pos = self.mapToScene(event.position().toPoint())
+            local = self._item.mapFromScene(pos)
+            if not self._item.boundingRect().contains(local):
+                return
+            self._press_pos = event.position()
+            self._press_had_selection = self._crop_local_rect is not None
+            self._crop_start_local = local
+            self._crop_local_rect = None
+            if self._crop_rect_item is not None:
+                self._scene.removeItem(self._crop_rect_item)
+            pen = QPen(QColor("black"), CROP_PEN_WIDTH, Qt.PenStyle.SolidLine)
+            pen.setCosmetic(True)
+            self._crop_rect_item = QGraphicsRectItem()
+            self._crop_rect_item.setPen(pen)
+            self._crop_rect_item.setZValue(10)
+            self._scene.addItem(self._crop_rect_item)
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if (
+            self._crop_mode
+            and self._crop_start_local is not None
+            and self._crop_rect_item is not None
+            and self._item is not None
+        ):
+            pos = self.mapToScene(event.position().toPoint())
+            local = self._item.mapFromScene(pos)
+            rect = QRectF(self._crop_start_local, local).normalized()
+            rect = rect.intersected(self._item.boundingRect())
+            self._crop_local_rect = rect
+            self._crop_rect_item.setRect(
+                self._item.mapToScene(rect).boundingRect()
+            )
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._crop_mode and event.button() == Qt.MouseButton.LeftButton:
+            press_pos = self._press_pos
+            had_selection = self._press_had_selection
+            self._press_pos = None
+            self._press_had_selection = False
+            self._crop_start_local = None
+            # a repeated click on the photo (no drag) cancels the selection
+            if (
+                had_selection
+                and press_pos is not None
+                and abs(event.position().x() - press_pos.x()) < CROP_CLICK_THRESHOLD
+                and abs(event.position().y() - press_pos.y()) < CROP_CLICK_THRESHOLD
+            ):
+                self.cancelCrop()
+                return
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if self._crop_mode:
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self.applyCrop()
+                return
+            if event.key() == Qt.Key.Key_Escape:
+                self.cancelCrop()
+                return
+        if event.key() == Qt.Key.Key_Left:
+            self.navigateRequested.emit(-1)
+            return
+        if event.key() == Qt.Key.Key_Right:
+            self.navigateRequested.emit(1)
+            return
+        if event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Backspace):
+            self.closedRequested.emit()
+            return
+        if event.key() == Qt.Key.Key_F:
+            self.toggleFit()
+            return
+        if event.key() == Qt.Key.Key_F11:
+            self.fullScreenRequested.emit()
+            return
+        if event.key() in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+            self.scale(1.25, 1.25)
+            self.zoomChanged.emit(self.transform().m11())
+            return
+        if event.key() == Qt.Key.Key_Minus:
+            self.scale(0.8, 0.8)
+            self.zoomChanged.emit(self.transform().m11())
+            return
+        super().keyPressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if not self._crop_mode:
+            self.toggleFit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._fit_mode and self._item is not None:
+            self.fitInView(self._item, Qt.AspectRatioMode.KeepAspectRatio)
+
+    def _after_transform(self):
+        if self._item is None:
+            return
+        self._scene.setSceneRect(self._item.sceneBoundingRect())
+        if self._fit_mode:
+            self.fitInView(self._item, Qt.AspectRatioMode.KeepAspectRatio)
+
+    def zoomFactor(self) -> float:
+        return self.transform().m11()
+
+    def toggleFit(self):
+        if self._item is None:
+            return
+        self._fit_mode = not self._fit_mode
+        if self._fit_mode:
+            self.fitInView(self._item, Qt.AspectRatioMode.KeepAspectRatio)
+        else:
+            self.resetTransform()
+            self.centerOn(self._item)
+        self.zoomChanged.emit(self.transform().m11())
+
+    def wheelEvent(self, event):
+        if self._item is None:
+            return
+        factor = 1.25 if event.angleDelta().y() > 0 else 0.8
+        scale = self.transform().m11() * factor
+        if scale > 20 or scale < 0.02:
+            return
+        self._fit_mode = False
+        self.scale(factor, factor)
+        self.zoomChanged.emit(self.transform().m11())

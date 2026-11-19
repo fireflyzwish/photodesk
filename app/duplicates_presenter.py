@@ -1,0 +1,69 @@
+"""Presenter для отрисовки групп дубликатов в DuplicatesPage."""
+
+import os
+
+from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem
+
+
+class DuplicatesPresenter:
+    def __init__(self, page):
+        self.page = page
+
+    def rebuild_groups(self):
+        page = self.page
+        page._checked &= set(page._info)
+        self.fill_groups(page._groups_exact, page.exact_groups, similar=False)
+        self.fill_groups(page._groups_similar, page.similar_groups, similar=True)
+        page._update_views()
+        page._rebuild_feed()
+        page._update_delete_btn()
+
+    def fill_groups(self, tree: QTreeWidget, groups: list[list[str]], similar: bool):
+        from app.views.duplicates import _ROLE_PATH, _ROLE_SORT, _GroupItem
+
+        page = self.page
+        # выбранная группа после удаления/перехеширования может состоять из
+        # других путей: ищем по наибольшему пересечению, а не по точному совпадению
+        keep: set[str] = set()
+        cur = tree.currentItem()
+        if cur is not None:
+            keep = set(cur.data(0, _ROLE_PATH) or ())
+        scroll = tree.verticalScrollBar().value()
+        tree.blockSignals(True)
+        tree.setSortingEnabled(False)
+        tree.clear()
+        scored: list[tuple[float, tuple[str, ...]]] = []
+        for group in groups:
+            paths = tuple(p for p in group if p in page._info or os.path.exists(p))
+            if len(paths) < 2:
+                continue
+            pct = page._group_similarity_pct(paths) if similar else 100.0
+            scored.append((pct, paths))
+        scored.sort(key=lambda t: (-t[0], -len(t[1])))
+        for pct, paths in scored:
+            label = page._group_folder_label(paths, page._info)
+            item = _GroupItem([label, str(len(paths)), f"{pct:.0f} %"])
+            item.setData(0, _ROLE_PATH, paths)
+            item.setData(0, _ROLE_SORT, label.lower())
+            item.setData(1, _ROLE_SORT, len(paths))
+            item.setData(2, _ROLE_SORT, float(pct))
+            folders = sorted({page._info.get(p, {}).get("folder") or os.path.dirname(p) for p in paths})
+            item.setToolTip(0, "\n".join(folders))
+            tree.addTopLevelItem(item)
+        tree.setSortingEnabled(True)
+        sel: QTreeWidgetItem | None = None
+        best = 0
+        if keep:
+            for i in range(tree.topLevelItemCount()):
+                cand = tree.topLevelItem(i)
+                if cand is None:
+                    continue
+                overlap = len(keep.intersection(cand.data(0, _ROLE_PATH) or ()))
+                if overlap > best:
+                    best, sel = overlap, cand
+        if sel is None:
+            sel = tree.topLevelItem(0)
+        if sel is not None:
+            tree.setCurrentItem(sel)
+        tree.verticalScrollBar().setValue(scroll)
+        tree.blockSignals(False)

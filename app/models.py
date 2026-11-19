@@ -1,0 +1,781 @@
+import logging
+import os
+from collections import OrderedDict
+
+from PySide6.QtCore import (
+    QAbstractListModel,
+    QMimeData,
+    QModelIndex,
+    Qt,
+    QUrl,
+    Signal,
+)
+from PySide6.QtGui import QPixmap
+
+from app.imaging import format_exif_dt, human_size, mtime_str
+
+logger = logging.getLogger(__name__)
+
+# Лимит памяти под кэш миниатюр в байтах (150 МБ)
+MAX_PIXMAP_MEMORY_BYTES = 150 * 1024 * 1024
+
+# сколько раз за сессию запрашивать эскиз одного файла (после стольких
+# неудач карточка остаётся без превью до перезагрузки папки)
+MAX_THUMB_ATTEMPTS = 3
+
+# Типы строк модели (лента Picasa): фото, полноширинный заголовок папки,
+# пустая строка-разделитель между секциями.
+ROW_PHOTO = "photo"
+ROW_HEADER = "header"
+ROW_SPACER = "spacer"
+
+
+class PhotoRef(tuple):
+    """Лёгкая ссылка на фото (кортеж), с dict-подобным доступом для совместимости."""
+
+    __slots__ = ()
+
+    def __new__(cls, path=None, folder=None, name=None, size=0, mtime=0):
+        return super().__new__(cls, (path, folder, name, size, mtime))
+
+    @property
+    def path(self):
+        return self[0]
+
+    @property
+    def folder(self):
+        return self[1]
+
+    @property
+    def name(self):
+        return self[2]
+
+    @property
+    def size(self):
+        return self[3] if len(self) > 3 else 0
+
+    @property
+    def mtime(self):
+        return self[4] if len(self) > 4 else 0
+
+    def __getitem__(self, key):
+        if isinstance(key, str):
+            mapping = {"path": 0, "folder": 1, "name": 2, "size": 3, "mtime": 4}
+            if key in mapping:
+                idx = mapping[key]
+                if idx < len(self):
+                    return self[idx]
+                return None
+        return super().__getitem__(key)
+
+    def get(self, key, default=None):
+        try:
+            val = self[key]
+        except Exception:
+            logger.debug("swallowed exception", exc_info=True)
+            return default
+        return default if val is None else val
+
+
+class PhotoListModel(QAbstractListModel):
+    PathRole = int(Qt.ItemDataRole.UserRole) + 1
+    MetaRole = int(Qt.ItemDataRole.UserRole) + 2
+    PixmapRole = int(Qt.ItemDataRole.UserRole) + 3
+    PhotoRole = int(Qt.ItemDataRole.UserRole) + 4
+    SectionRole = int(Qt.ItemDataRole.UserRole) + 5  # dict секции для header-строк
+    RowKindRole = int(Qt.ItemDataRole.UserRole) + 6  # ROW_PHOTO/HEADER/SPACER
+    SpecRole = int(Qt.ItemDataRole.UserRole) + 7  # «1920×1080  2,5 МБ»
+    DateRole = int(Qt.ItemDataRole.UserRole) + 8  # метка времени (EXIF или mtime)
+
+    thumbRequested = Signal(str, str, int)
+
+    def __init__(self, thumbs_dir: str, thumb_size: int = 256):
+        super().__init__()
+        self.thumbs_dir = thumbs_dir
+        self.thumb_size = thumb_size
+        # загруженная часть (страницы) — только то, что реально показано/буфер
+        self._photos: list[dict] = []
+        # раскладка строк: list[("photo", idx)] | [("header", dict)] | [("spacer",)]
+        self._layout: list[tuple] = []
+        # секции (заголовки папок) — полный набор
+        self._sections: dict[int, dict] = {}
+        # каталог для ленивого fetch метаданных (опционально)
+        self.catalog = None
+
+        # Источник данных для постраничной подгрузки (DB-backed / keyset).
+        # В режиме совместимости хранится готовый список (in-memory), но
+        # _all_photos больше не дублируется: источник — один.
+        self._source_list: list | None = None
+        self._source_fetch = None  # callable (offset, limit) -> list[dict]
+        self._source_count: int = 0
+        self._loaded: int = 0
+        self._page_size: int = 2000
+
+        # Кэш пиксельмапов: path -> (QPixmap, размер в байтах)
+        self._pixmaps: OrderedDict[str, tuple[QPixmap, int]] = OrderedDict()
+        self._current_memory_bytes = 0
+
+        self._pending: set[str] = set()
+        # path -> число попыток генерации эскиза (для ограничения повторов)
+        self._thumb_attempts: dict[str, int] = {}
+
+    # ------------------------------------------------------------------ строки
+    def rowCount(self, parent=None) -> int:
+        if parent is None:
+            parent = QModelIndex()
+        if parent.isValid():
+            return 0
+        return len(self._layout)
+
+    def _kind(self, row: int) -> str:
+        if 0 <= row < len(self._layout):
+            return self._layout[row][0]
+        return ROW_SPACER
+
+    def data(self, index: QModelIndex, role: int = int(Qt.ItemDataRole.DisplayRole)):
+        if not index.isValid() or not (0 <= index.row() < len(self._layout)):
+            return None
+        entry = self._layout[index.row()]
+        kind = entry[0]
+
+        if kind == ROW_SPACER:
+            if role == self.RowKindRole:
+                return ROW_SPACER
+            return None
+
+        if kind == ROW_HEADER:
+            section = entry[1]
+            if role == self.RowKindRole:
+                return ROW_HEADER
+            if role == self.SectionRole:
+                return section
+            if role == int(Qt.ItemDataRole.DisplayRole):
+                return section.get("name") or ""
+            return None
+
+        # фото
+        if entry[1] >= len(self._photos):
+            return None
+        photo = self._as_photo(self._photos[entry[1]])
+        if not isinstance(photo, dict):
+            return None
+        if role == self.RowKindRole:
+            return ROW_PHOTO
+        if role == int(Qt.ItemDataRole.DisplayRole):
+            return photo["name"]
+        if role == self.PathRole:
+            return photo["path"]
+        if role == self.PhotoRole:
+            return photo
+        if role == self.MetaRole:
+            parts = [human_size(photo["size"])]
+            if photo.get("width"):
+                parts.append(f"{photo['width']}×{photo['height']}")
+            date = format_exif_dt(photo.get("exif_dt")) or mtime_str(photo["mtime"])
+            if date:
+                parts.append(date)
+            return "  ".join(parts)
+        if role == self.SpecRole:
+            parts = []
+            if photo.get("note"):
+                parts.append(photo["note"])
+            if photo.get("width"):
+                parts.append(f"{photo['width']}×{photo['height']}  ·  {human_size(photo['size'])}")
+            else:
+                parts.append(human_size(photo["size"]))
+            if photo.get("duration"):
+                m, s = divmod(int(photo["duration"]), 60)
+                parts.append(f"{m}:{s:02d}")
+            return "  ".join(parts)
+        if role == self.DateRole:
+            return format_exif_dt(photo.get("exif_dt")) or mtime_str(photo["mtime"])
+        if role == self.PixmapRole:
+            item = self._pixmaps.get(photo["path"])
+            if item is not None:
+                pm, _ = item
+                self._pixmaps.move_to_end(photo["path"])
+                return pm
+            return None
+        return None
+
+    def flags(self, index: QModelIndex):
+        if not index.isValid():
+            return Qt.ItemFlag.ItemIsDropEnabled
+        kind = self._kind(index.row())
+        base = Qt.ItemFlag.ItemIsEnabled
+        if kind == ROW_PHOTO:
+            return base | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsDragEnabled
+        return base
+
+    # ----------------------------------------------------- перетаскивание (drag)
+    def mimeTypes(self) -> list[str]:
+        return ["text/uri-list"]
+
+    def mimeData(self, indexes: list[QModelIndex]) -> QMimeData:
+        md = QMimeData()
+        urls: list[QUrl] = []
+        seen: set[str] = set()
+        for index in indexes:
+            if not index.isValid():
+                continue
+            if self._kind(index.row()) != ROW_PHOTO:
+                continue
+            if index.row() >= len(self._layout):
+                continue
+            entry = self._layout[index.row()]
+            if entry[1] >= len(self._photos):
+                continue
+            photo = self._as_photo(self._photos[entry[1]])
+            path = photo["path"] if isinstance(photo, dict) else photo
+            if path not in seen:
+                seen.add(path)
+                urls.append(QUrl.fromLocalFile(path))
+        md.setUrls(urls)
+        return md
+
+    def supportedDragActions(self) -> Qt.DropAction:
+        return Qt.DropAction.CopyAction | Qt.DropAction.MoveAction
+
+    # ------------------------------------------------------ сборка раскладки
+    def _find_row(self, path: str) -> int | None:
+        """Линейный поиск строки фото по пути (без _photo_row_by_path)."""
+        for row, entry in enumerate(self._layout):
+            if entry[0] != ROW_PHOTO:
+                continue
+            if entry[1] >= len(self._photos):
+                continue
+            photo = self._as_photo(self._photos[entry[1]])
+            p = photo["path"] if isinstance(photo, dict) else (photo if isinstance(photo, str) else None)
+            if p == path:
+                return row
+        return None
+
+    @staticmethod
+    def _to_ref(photo) -> tuple:
+        if isinstance(photo, dict):
+            return PhotoRef(
+                photo.get("path"),
+                photo.get("folder"),
+                photo.get("name"),
+                photo.get("size", 0),
+                photo.get("mtime", 0),
+            )
+        if isinstance(photo, (tuple, list)):
+            vals = list(photo) + [None] * (5 - len(photo))
+            return PhotoRef(*vals[:5])
+        return PhotoRef(str(photo), None, None, 0, 0)
+
+    def _ref_to_photo(self, ref, catalog=None) -> dict:
+        path = ref[0] if isinstance(ref, (tuple, list)) else ref
+        if catalog is not None and hasattr(catalog, "get_photo"):
+            try:
+                got = catalog.get_photo(path)
+                if isinstance(got, dict):
+                    return dict(got)
+            except Exception:
+                logger.debug("swallowed exception", exc_info=True)
+                pass
+        if isinstance(ref, (tuple, list)):
+            return {
+                "path": ref[0],
+                "folder": ref[1],
+                "name": ref[2],
+                "size": ref[3] if len(ref) > 3 else 0,
+                "mtime": ref[4] if len(ref) > 4 else 0,
+                "width": None,
+                "height": None,
+                "thumb": None,
+                "exif_dt": None,
+                "duration": 0,
+            }
+        return {"path": str(ref), "folder": None, "name": None, "size": 0, "mtime": 0}
+
+    def _build_layout(self, photos: list, sections: dict) -> list[tuple]:
+        if not photos:
+            return []
+        marks = sorted(
+            (pos, s) for pos, s in (sections or {}).items() if 0 <= pos < len(photos)
+        )
+        if not marks:
+            return [(ROW_PHOTO, i) for i in range(len(photos))]
+        layout: list[tuple] = []
+        for i in range(marks[0][0]):
+            layout.append((ROW_PHOTO, i))
+        for idx, (pos, section) in enumerate(marks):
+            if layout:
+                layout.append((ROW_SPACER,))
+            layout.append((ROW_HEADER, section))
+            end = marks[idx + 1][0] if idx + 1 < len(marks) else len(photos)
+            for i in range(pos, end):
+                layout.append((ROW_PHOTO, i))
+        return layout
+
+    def _set_layout(self, layout: list[tuple], reset: bool = True):
+        if reset:
+            self.beginResetModel()
+        self._layout = layout
+        if reset:
+            self.endResetModel()
+
+    def _source_total(self) -> int:
+        return self._source_count
+
+    def _fetch_source_page(self, offset: int, limit: int) -> list:
+        if self._source_list is not None:
+            return list(self._source_list[offset:offset + limit])
+        if self._source_fetch is not None:
+            try:
+                return list(self._source_fetch(offset, limit))
+            except Exception:
+                logger.debug("source fetch failed", exc_info=True)
+                return []
+        return []
+
+    def setVirtualSource(self, fetch_page, count: int, page_size: int | None = None):
+        """Подключить внешний источник страниц (DB-backed / keyset-пагинация).
+
+        fetch_page(offset, limit) -> list[dict]. Оригинал в RAM не хранится.
+        """
+        self._source_list = None
+        self._source_fetch = fetch_page
+        self._source_count = int(count or 0)
+        if page_size:
+            self._page_size = page_size
+        self._reset_from_source()
+
+    def setPhotos(self, photos, force: bool = False, keep_pixmaps: bool = False):
+        # Совместимость: если передан callable — трактуем как источник страниц.
+        if callable(photos) and not isinstance(photos, (list, tuple)):
+            # photos(offset, limit) не даёт count — используем как есть с неизвестным размером
+            self._source_list = None
+            self._source_fetch = photos
+            self._source_count = 0
+            self._reset_from_source()
+            return
+        self._source_list = list(photos or [])
+        self._source_fetch = None
+        self._source_count = len(self._source_list)
+        self._reset_from_source(force=force, keep_pixmaps=keep_pixmaps, photos=photos)
+
+    def _reset_from_source(self, force: bool = False, keep_pixmaps: bool = False, photos=None):
+        total = self._source_count
+        page_size = self._page_size if self._page_size and self._page_size > 0 else (total or 1)
+        loaded = min(total, page_size) if total > 0 else (len(self._source_list or []) if self._source_list is not None else 0)
+        if self._source_list is not None:
+            page_items = self._source_list[:loaded]
+        elif self._source_fetch is not None:
+            page_items = self._fetch_source_page(0, loaded if loaded > 0 else page_size)
+            if not self._source_count:
+                self._source_count = len(page_items)
+                loaded = min(self._source_count, page_size)
+                page_items = page_items[:loaded]
+        else:
+            page_items = []
+        page_dicts = [dict(p) if isinstance(p, dict) else self._ref_to_photo(self._to_ref(p), self.catalog) for p in page_items]
+
+        if not force and self._same_identity(page_dicts):
+            self._photos = page_dicts
+            self._loaded = len(self._photos)
+            self._set_layout(self._build_layout(self._photos, self._sections), reset=False)
+            if self._photos:
+                self.dataChanged.emit(
+                    self.index(0, 0),
+                    self.index(len(self._photos) - 1, 0),
+                    [
+                        self.MetaRole,
+                        self.SpecRole,
+                        self.DateRole,
+                        self.PixmapRole,
+                        int(Qt.ItemDataRole.DisplayRole),
+                    ],
+                )
+            self._request_missing_thumbs(self._photos)
+            return
+
+        self._sections = {} if photos is not None else self._sections
+        if photos is not None:
+            self._sections = {}
+        self.beginResetModel()
+        self._photos = page_dicts
+        self._loaded = len(self._photos)
+        self._layout = [(ROW_PHOTO, i) for i in range(len(self._photos))]
+
+        if not keep_pixmaps:
+            self._pixmaps.clear()
+            self._current_memory_bytes = 0
+        else:
+            new_paths = {p["path"] for p in page_dicts}
+            for k in list(self._pixmaps.keys()):
+                if k not in new_paths:
+                    _, size_bytes = self._pixmaps.pop(k)
+                    self._current_memory_bytes -= size_bytes
+        self._pending.clear()
+        self._thumb_attempts.clear()
+
+        for photo in self._photos[:200]:
+            if photo["path"] in self._pixmaps:
+                continue
+            thumb = photo.get("thumb")
+            if thumb and os.path.exists(thumb):
+                pm = QPixmap(thumb)
+                if not pm.isNull():
+                    self._store_pixmap(photo["path"], pm)
+        self.endResetModel()
+        self._evict()
+        self._request_missing_thumbs(self._photos)
+
+    def setSections(self, sections: dict[int, dict]):
+        self._sections = dict(sections or {})
+        if not self._photos:
+            self._set_layout([])
+            return
+        layout = self._build_layout(self._photos, self._sections)
+        self._set_layout(layout)
+
+    def canFetchMore(self, parent=None) -> bool:
+        total = self._source_count if self._source_count > 0 else (len(self._source_list) if self._source_list is not None else len(self._photos))
+        return self._loaded < total
+
+    def fetchMore(self, parent=None):
+        if not self.canFetchMore():
+            return
+        total = self._source_count if self._source_count > 0 else (len(self._source_list) if self._source_list is not None else self._loaded)
+        page_size = self._page_size if self._page_size and self._page_size > 0 else (total - self._loaded)
+        start = self._loaded
+        new_items = self._fetch_source_page(start, page_size)
+        if not new_items:
+            # fallback: уже всё загружено
+            self._loaded = total
+            return
+        new_dicts = [dict(p) if isinstance(p, dict) else self._ref_to_photo(self._to_ref(p), self.catalog) for p in new_items]
+        old_row_count = len(self._layout)
+        self._photos.extend(new_dicts)
+        self._loaded = len(self._photos)
+        tail = self._layout_tail(start, self._loaded, has_prefix=old_row_count > 0)
+        if not tail:
+            self._request_missing_thumbs(new_dicts)
+            return
+        self.beginInsertRows(QModelIndex(), old_row_count, old_row_count + len(tail) - 1)
+        self._layout.extend(tail)
+        self.endInsertRows()
+        self._request_missing_thumbs(new_dicts)
+
+    def _layout_tail(self, start: int, end: int, has_prefix: bool) -> list[tuple]:
+        marks = sorted(
+            (pos, s) for pos, s in (self._sections or {}).items() if start <= pos < end
+        )
+        tail: list[tuple] = []
+        cur = start
+        nonempty = has_prefix
+        for pos, section in marks:
+            for i in range(cur, pos):
+                tail.append((ROW_PHOTO, i))
+            cur = pos
+            if nonempty:
+                tail.append((ROW_SPACER,))
+            tail.append((ROW_HEADER, section))
+            nonempty = True
+        for i in range(cur, end):
+            tail.append((ROW_PHOTO, i))
+        return tail
+
+    def _same_identity(self, photos: list[dict]) -> bool:
+        if len(photos) != len(self._photos):
+            return False
+        for a, b in zip(self._photos, photos, strict=False):
+            if (
+                a.get("path") != b.get("path")
+                or a.get("size") != b.get("size")
+                or a.get("mtime") != b.get("mtime")
+            ):
+                return False
+        return True
+
+    # ------------------------------------------------------------- миниатюры
+    def setThumb(self, path: str, thumb_file: str, width: int, height: int, exif_dt: str, duration: int = 0):
+        self._pending.discard(path)
+        self._thumb_attempts.pop(path, None)
+        pm = QPixmap(thumb_file)
+        if pm.isNull():
+            row = self._find_row(path)
+            if row is not None:
+                entry = self._layout[row]
+                if entry[1] < len(self._photos):
+                    self._photos[entry[1]]["thumb"] = None
+            return
+
+        self._store_pixmap(path, pm)
+        self._evict()
+
+        row = self._find_row(path)
+        if row is None:
+            return
+        entry = self._layout[row]
+        if entry[1] >= len(self._photos):
+            return
+        photo = self._photos[entry[1]]
+        if width:
+            photo["width"] = width
+            photo["height"] = height
+        if exif_dt:
+            photo["exif_dt"] = exif_dt
+        if duration:
+            photo["duration"] = duration
+        photo["thumb"] = thumb_file
+        idx = self.index(row, 0)
+        self.dataChanged.emit(
+            idx,
+            idx,
+            [
+                self.PixmapRole,
+                self.MetaRole,
+                self.SpecRole,
+                self.DateRole,
+                int(Qt.ItemDataRole.DisplayRole),
+            ],
+        )
+
+    def markThumbFailed(self, path: str):
+        self._pending.discard(path)
+
+    def markThumbCancelled(self, path: str):
+        self._pending.discard(path)
+        n = self._thumb_attempts.get(path, 0)
+        if n > 0:
+            self._thumb_attempts[path] = n - 1
+
+    def retryThumb(self, path: str) -> bool:
+        row = self._find_row(path)
+        if row is None or path in self._pixmaps:
+            return False
+        entry = self._layout[row]
+        if entry[1] >= len(self._photos):
+            return False
+        self._request_thumb(self._photos[entry[1]])
+        return path in self._pending
+
+    def ensureThumb(self, row: int):
+        if not (0 <= row < len(self._layout)):
+            return
+        entry = self._layout[row]
+        if entry[0] != ROW_PHOTO:
+            return
+        if entry[1] >= len(self._photos):
+            return
+        photo = self._photos[entry[1]]
+        if photo["path"] in self._pixmaps:
+            return
+        self._request_thumb(photo)
+
+    def fallbackToCachedThumb(self, path: str) -> bool:
+        row = self._find_row(path)
+        if row is None or path in self._pixmaps:
+            return False
+        entry = self._layout[row]
+        if entry[1] >= len(self._photos):
+            return False
+        photo = self._photos[entry[1]]
+        thumb = photo.get("thumb") or ""
+        if not thumb or not os.path.exists(thumb):
+            return False
+        pm = QPixmap(thumb)
+        if pm.isNull():
+            return False
+        self._pending.discard(path)
+
+        self._store_pixmap(path, pm)
+        self._evict()
+
+        idx = self.index(row, 0)
+        self.dataChanged.emit(idx, idx, [self.PixmapRole])
+        return True
+
+    def invalidatePhoto(self, path: str, size: int, mtime: int) -> str | None:
+        row = self._find_row(path)
+        if row is None:
+            return None
+        entry = self._layout[row]
+        if entry[1] >= len(self._photos):
+            return None
+        photo = self._photos[entry[1]]
+        old_thumb = photo.get("thumb")
+        photo["size"] = size
+        photo["mtime"] = mtime
+        photo["width"] = None
+        photo["height"] = None
+        photo["thumb"] = None
+
+        if path in self._pixmaps:
+            _, size_bytes = self._pixmaps.pop(path)
+            self._current_memory_bytes -= size_bytes
+
+        self._pending.discard(path)
+        self._thumb_attempts.pop(path, None)
+        idx = self.index(row, 0)
+        self.dataChanged.emit(
+            idx,
+            idx,
+            [
+                self.MetaRole,
+                self.SpecRole,
+                self.DateRole,
+                self.PixmapRole,
+                int(Qt.ItemDataRole.DisplayRole),
+            ],
+        )
+        self._request_thumb(photo)
+        return old_thumb
+
+    # ------------------------------------------------------------- доступ
+    def _as_photo(self, ref):
+        if isinstance(ref, dict):
+            return ref
+        fetched = self._fetch_photo_meta(ref)
+        if isinstance(fetched, dict):
+            return fetched
+        return ref
+
+    def photoAt(self, row: int) -> dict | None:
+        if not (0 <= row < len(self._layout)) or self._layout[row][0] != ROW_PHOTO:
+            return None
+        idx = self._layout[row][1]
+        if idx < len(self._photos):
+            return self._as_photo(self._photos[idx])
+        return None
+
+    def _fetch_photo_meta(self, ref):
+        if self.catalog is None:
+            return None
+        rowid = None
+        path = None
+        if isinstance(ref, int):
+            rowid = ref
+        elif isinstance(ref, str):
+            path = ref
+        elif isinstance(ref, (tuple, list)):
+            for item in ref:
+                if isinstance(item, int) and rowid is None:
+                    rowid = item
+                elif isinstance(item, str) and path is None:
+                    path = item
+        try:
+            if hasattr(self.catalog, "get_photo") and path is not None:
+                return self.catalog.get_photo(path)
+            conn = self.catalog._conn()
+            if path is not None:
+                row = conn.execute("SELECT * FROM photos WHERE path=?", (path,)).fetchone()
+            elif rowid is not None:
+                row = conn.execute("SELECT * FROM photos WHERE rowid=?", (rowid,)).fetchone()
+            else:
+                row = None
+            conn.close()
+            return dict(row) if row is not None else None
+        except Exception:
+            logger.debug("swallowed exception", exc_info=True)
+            return None
+
+    def photoMtime(self, path: str) -> int | None:
+        row = self._find_row(path)
+        if row is None:
+            return None
+        entry = self._layout[row]
+        if entry[1] >= len(self._photos):
+            return None
+        return int(self._photos[entry[1]].get("mtime") or 0)
+
+    def photoRows(self) -> list[int]:
+        return [r for r, e in enumerate(self._layout) if e[0] == ROW_PHOTO]
+
+    def indexOfPath(self, path: str) -> int:
+        if self._source_list is not None:
+            for pos, item in enumerate(self._source_list):
+                p = item.get("path") if isinstance(item, dict) else (item[0] if isinstance(item, (tuple, list)) else item)
+                if p == path:
+                    return pos
+        for pos, photo in enumerate(self._photos):
+            p = photo.get("path") if isinstance(photo, dict) else (photo[0] if isinstance(photo, (tuple, list)) else photo)
+            if p == path:
+                return pos
+        return -1
+
+    def sectionAt(self, row: int) -> dict | None:
+        if 0 <= row < len(self._layout) and self._layout[row][0] == ROW_HEADER:
+            return self._layout[row][1]
+        return None
+
+    def section_folder_for_row(self, row: int) -> str | None:
+        last = min(row, len(self._layout) - 1)
+        for r in range(last, -1, -1):
+            if self._layout[r][0] == ROW_HEADER:
+                section = self._layout[r][1]
+                return section.get("path")
+        return None
+
+    def sections(self) -> dict[int, dict]:
+        return {
+            r: e[1] for r, e in enumerate(self._layout) if e[0] == ROW_HEADER
+        }
+
+    def kindAt(self, row: int) -> str:
+        return self._kind(row)
+
+    def paths(self) -> list[str]:
+        return [p["path"] for p in self._photos if isinstance(p, dict)]
+
+    def photoCount(self) -> int:
+        return len(self._photos)
+
+    def photoList(self) -> list[dict]:
+        return self._photos
+
+    def thumbPixmap(self, path: str):
+        item = self._pixmaps.get(path)
+        if item is not None:
+            pm, _ = item
+            self._pixmaps.move_to_end(path)
+            return pm
+        return None
+
+    def _request_thumb(self, photo: dict):
+        path = photo["path"]
+        if path in self._pending:
+            return
+        if self._thumb_attempts.get(path, 0) >= MAX_THUMB_ATTEMPTS:
+            return
+        self._thumb_attempts[path] = self._thumb_attempts.get(path, 0) + 1
+        self._pending.add(path)
+        self.thumbRequested.emit(path, photo.get("thumb") or "", self.thumb_size)
+
+    def _request_missing_thumbs(self, photos: list[dict]):
+        limit = getattr(self, "thumb_cache_limit", 200)
+        if not limit or limit <= 0:
+            limit = 200
+        for photo in (photos or [])[:limit]:
+            if not isinstance(photo, dict):
+                continue
+            if photo["path"] not in self._pixmaps:
+                self._request_thumb(photo)
+
+    def request_thumbs(self, photos: list[dict]):
+        for photo in (photos or []):
+            if photo is None:
+                continue
+            if not isinstance(photo, dict):
+                continue
+            if photo["path"] not in self._pixmaps:
+                self._request_thumb(photo)
+
+    def _store_pixmap(self, path: str, pm: QPixmap):
+        size_bytes = pm.width() * pm.height() * 4
+        if path in self._pixmaps:
+            _, old_size = self._pixmaps.pop(path)
+            self._current_memory_bytes -= old_size
+
+        self._pixmaps[path] = (pm, size_bytes)
+        self._current_memory_bytes += size_bytes
+        self._pixmaps.move_to_end(path)
+
+    def _evict(self):
+        while self._current_memory_bytes > MAX_PIXMAP_MEMORY_BYTES and self._pixmaps:
+            _, (_, size_bytes) = self._pixmaps.popitem(last=False)
+            self._current_memory_bytes -= size_bytes
