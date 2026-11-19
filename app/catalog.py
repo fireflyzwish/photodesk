@@ -1,5 +1,6 @@
 import contextlib
 import functools
+import os
 import inspect
 import logging
 import sqlite3
@@ -143,6 +144,11 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
             CREATE INDEX IF NOT EXISTS idx_photos_folder_mtime ON photos(folder, mtime);
             CREATE INDEX IF NOT EXISTS idx_photos_path_nocase ON photos(path COLLATE NOCASE);
             CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent);
+            CREATE TABLE IF NOT EXISTS corrupted_files(
+                path TEXT PRIMARY KEY,
+                detected_at INTEGER NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0
+            );
             CREATE TABLE IF NOT EXISTS roots(
                 path TEXT PRIMARY KEY,
                 mode TEXT NOT NULL DEFAULT 'always'
@@ -171,7 +177,10 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
                 self.backup()
         except Exception:
             logger.warning("pre-migration backup failed", exc_info=True)
-        self._migrate(conn)
+        from app.migrations import Migration, MigrationRunner
+
+        runner = MigrationRunner(conn, self.db_path)
+        runner.apply(Migration(8, "v8_all", lambda c: self._migrate(c)))
         self._migrate_similarity(conn)
         self._ensure_fts(conn)
         conn.close()
@@ -189,12 +198,14 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
                     size INTEGER NOT NULL,
                     mtime INTEGER NOT NULL,
                     sha256 TEXT,
-                    dhash TEXT
+                    dhash TEXT,
+                    block_sha256 TEXT
                 );
                 CREATE TABLE IF NOT EXISTS photo_semantic(
                     path TEXT PRIMARY KEY,
                     phash TEXT,
                     embedding BLOB,
+                    clip_embedding BLOB,
                     exif_dt REAL,
                     mtime INTEGER,
                     emb_ver INTEGER NOT NULL DEFAULT 0
@@ -447,6 +458,44 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
         except Exception as exc:
             return f"error: {exc}"
 
+    def add_corrupted(self, path: str):
+        import time
+        conn = self._conn()
+        try:
+            conn.execute(
+                "INSERT INTO corrupted_files(path,detected_at,attempts) VALUES(?,?,0) "
+                "ON CONFLICT(path) DO UPDATE SET detected_at=excluded.detected_at",
+                (_norm(path), int(time.time())),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def list_corrupted(self) -> list[str]:
+        conn = self._conn()
+        try:
+            return [r[0] for r in conn.execute("SELECT path FROM corrupted_files")]
+        finally:
+            conn.close()
+
+    def remove_corrupted(self, path: str):
+        conn = self._conn()
+        try:
+            conn.execute("DELETE FROM corrupted_files WHERE path=?", (_norm(path),))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def increment_corrupted_attempt(self, path: str):
+        conn = self._conn()
+        try:
+            conn.execute(
+                "UPDATE corrupted_files SET attempts = attempts + 1 WHERE path=?", (_norm(path),)
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
     def _migrate(self, conn: sqlite3.Connection):
         """Миграции схемы по версиям (таблицы библиотеки в catalog.db).
 
@@ -517,6 +566,33 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
                 pass  # колонка уже есть — идемпотентно
             conn.execute("PRAGMA user_version=7")
             conn.commit()
+            ver = 7
+        if ver < 8:
+            conn.executescript(
+                "CREATE TABLE IF NOT EXISTS corrupted_files("
+                "path TEXT PRIMARY KEY, detected_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);"
+            )
+            conn.execute("PRAGMA user_version=8")
+            conn.commit()
+            ver = 8
+        if ver < 9:
+            try:
+                conn.execute("ALTER TABLE sim.file_hashes ADD COLUMN block_sha256 TEXT")
+                conn.commit()
+            except sqlite3.OperationalError:
+                pass
+            conn.execute("PRAGMA user_version=9")
+            conn.commit()
+            ver = 9
+        if ver < 10:
+            try:
+                conn.execute("ALTER TABLE sim.photo_semantic ADD COLUMN clip_embedding BLOB")
+                conn.commit()
+            except sqlite3.OperationalError:
+                pass
+            conn.execute("PRAGMA user_version=10")
+            conn.commit()
+            ver = 10
 
     @staticmethod
     def _normalize_rows(conn, table: str, cols: tuple[str, ...]):

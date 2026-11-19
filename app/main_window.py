@@ -56,12 +56,20 @@ from qfluentwidgets import setThemeColor as setFluentThemeColor
 
 from app import feed as feed_mod
 from app import imaging, scan_settings, theme
+from app.backup_service import BackupService
+from app.app_state import AppState
+from app.keymap import load_keymap, save_keymap
+from app.library_controller import LibraryController
+from app.presets import Preset, Preset as _Preset
+from app.library_loader import LibraryLoader
+from app.search_controller import SearchController
 from app.catalog import Catalog
 from app.config import as_int, settings
 from app.fsutil import move_to_recycle_bin, remove_empty_parents
 from app.hashservice import HashService
 from app.models import ROW_PHOTO, PhotoListModel
 from app.paths import _is_under
+from app.presets import Preset
 from app.qt_limits import clamp_int32
 from app.scan_controller import ScanController
 from app.ui.context_menus import ContextMenuFactory, _safe_exec, ensure_selection_on_right_click
@@ -611,6 +619,13 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("PhotoDesk")
         self.resize(1280, 800)
         self.setMinimumSize(900, 600)
+        # восстановление геометрии окна
+        try:
+            geo = self.settings.value("ui/geometry")
+            if geo:
+                self.restoreGeometry(geo)
+        except Exception:
+            logger.debug("restore geometry failed", exc_info=True)
 
         self.data_dir = data_dir
         self.settings = settings()
@@ -656,6 +671,26 @@ class MainWindow(QMainWindow):
         self.catalog.prune_outside_roots()
         self.thumbs_dir = str(data_dir / "thumbs")
 
+        # Сервис бэкапа БД (T4.1)
+        self._backup_service = BackupService(self.catalog, self)
+        self._backup_service.backupDone.connect(
+            lambda p: self.statusBar().showMessage(f"Бэкап создан: {p}", 8000)
+        )
+        self._backup_service.backupFailed.connect(
+            lambda m: self.statusBar().showMessage(f"Ошибка бэкапа: {m}", 8000)
+        )
+        self._backup_service.start()
+
+        # периодическая проверка давления памяти (T1.8)
+        self._mem_timer = QTimer(self)
+        self._mem_timer.setInterval(30_000)
+        self._mem_timer.timeout.connect(self._check_memory_pressure)
+        self._mem_timer.start()
+
+        self._loader = LibraryLoader(self.catalog, self)
+        self._loader_thread = None
+        self._search_cache = {}
+
         # Фоновая проверка целостности БД при старте (не блокирует UI)
         def _integrity_bg():
             try:
@@ -663,7 +698,11 @@ class MainWindow(QMainWindow):
                 if res and res.lower() not in ("ok",):
                     logger.warning("DB integrity check: %s", res)
                     try:
-                        self.statusBar().showMessage(f"Проверка БД: {res}", 10000)
+                        QMetaObject.invokeMethod(
+                            self, "_show_integrity_warning",
+                            Qt.ConnectionType.QueuedConnection,
+                            Q_ARG(str, res),
+                        )
                     except Exception:
                         pass
             except Exception:
@@ -687,8 +726,6 @@ class MainWindow(QMainWindow):
         self._worker.scanCancelled.connect(self._on_scan_cancelled)
         self._worker.thumbCancelled.connect(self._on_thumb_cancelled)
         self._worker.progress.connect(self._on_worker_progress)
-        # мягкий старт: фоновые сканы идут с пониженным приоритетом и не
-        # перетягивают диск у только что открытого окна
         self._thread.start(QThread.Priority.LowPriority)
         thread = self._thread
         self.destroyed.connect(
@@ -702,23 +739,23 @@ class MainWindow(QMainWindow):
         self._build_menu()
         self._build_ui()
         self._restore_state()
-        # тема из настроек применяется после построения меню (чекбоксы)
         saved_theme = self.settings.value("theme", "dark")
         if saved_theme in ("dark", "light"):
             self._set_theme(saved_theme)
-        # тяжёлый старт (чтение сотен тысяч строк из базы) не должен блокировать
-        # появление окна — откладываем загрузку ленты/тегов/папки на после show()
         QTimer.singleShot(100, self._startup_load)
-        # уборка файлов-сирот кэша миниатюр — разово, после мягкого старта
         QTimer.singleShot(20_000, self._cleanup_orphan_thumbs_background)
-        # кэш ORB-признаков ограничен по размеру/возрасту; уборка в фоне,
-        # чтобы не задерживать появление окна
         QTimer.singleShot(90_000, self._cleanup_features_background)
-        # после переноса таблиц кеша в similarity.db место в catalog.db
-        # освобождает VACUUM — тоже в фоне
         if self.catalog.vacuum_pending:
-            # разовая операция: даём стартовой загрузке окна закончиться
             QTimer.singleShot(45_000, self._vacuum_after_migration)
+
+    def _show_integrity_warning(self, result: str):
+        from PySide6.QtWidgets import QMessageBox
+        QMessageBox.warning(
+            self, "Проверка базы данных",
+            f"Обнаружена проблема целостности БД: {result}\n\n"
+            "Рекомендуется восстановить из бэкапа (Сервис → Инструменты).",
+            QMessageBox.StandardButton.Ok,
+        )
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1014,6 +1051,10 @@ class MainWindow(QMainWindow):
         settings_act.triggered.connect(self._open_settings)
         service_menu.addAction(settings_act)
 
+        keymap_act = QAction("Настройка шорткатов…", self)
+        keymap_act.triggered.connect(self._edit_keymap)
+        service_menu.addAction(keymap_act)
+
         # --- Инструменты ---
         tools_menu = service_menu.addMenu("Инструменты")
         self._dup_act = QAction("Поиск дубликатов", self)
@@ -1034,6 +1075,39 @@ class MainWindow(QMainWindow):
         )
         cleanup_act.triggered.connect(self._cleanup_empty_dirs)
         tools_menu.addAction(cleanup_act)
+
+        tools_menu.addSeparator()
+        cache_act = QAction("Очистить кэш миниатюр…", self)
+        cache_act.setStatusTip("Удалить старые миниатюры, если кэш превышает лимит")
+        cache_act.triggered.connect(self._enforce_thumb_cache_limit)
+        tools_menu.addAction(cache_act)
+
+        tools_menu.addSeparator()
+        compress_act = QAction("Сжать старые миниатюры (WebP)", self)
+        compress_act.triggered.connect(self._compress_old_thumbs)
+        tools_menu.addAction(compress_act)
+
+        tools_menu.addSeparator()
+        renamed_act = QAction("Найти переименованные папки…", self)
+        renamed_act.triggered.connect(self._detect_renamed_folders)
+        tools_menu.addAction(renamed_act)
+
+        tools_menu.addSeparator()
+        preset_act = QAction("Применить пресет к выбранным…", self)
+        preset_act.setStatusTip("Пакетное применение пресета правок")
+        preset_act.triggered.connect(self._apply_preset_batch)
+        tools_menu.addAction(preset_act)
+
+        tools_menu.addSeparator()
+        backup_act = QAction("Создать бэкап БД сейчас", self)
+        backup_act.setStatusTip("Создать резервную копию catalog.db и similarity.db")
+        backup_act.triggered.connect(self._backup_now)
+        tools_menu.addAction(backup_act)
+
+        restore_act = QAction("Восстановить из бэкапа…", self)
+        restore_act.setStatusTip("Восстановить БД из файла бэкапа (требуется перезапуск)")
+        restore_act.triggered.connect(self._restore_backup)
+        tools_menu.addAction(restore_act)
 
         # --- Менеджер папок ---
         fm_act = QAction("Менеджер папок…", self)
@@ -1119,6 +1193,7 @@ class MainWindow(QMainWindow):
         self.size_slider.setToolTip("Размер эскизов")
         toolbar_l.addWidget(self.size_slider)
         self.search = LineEdit()
+        self.search.setAccessibleName("Поиск фото")
         self.search.setPlaceholderText("Поиск по имени файла или папке…")
         self.search.setClearButtonEnabled(True)
         # поиск — с паузой после ввода: на большой базе каждый символ запускал бы
@@ -1174,6 +1249,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.pages)
         self.setStatusTip("Готово")
 
+        print("BUILD_UI_MODEL", flush=True)
         self.model = PhotoListModel(self.thumbs_dir)
         self.model.catalog = self.catalog
         self.model.thumb_cache_limit = self._thumb_cache_limit()
@@ -1181,6 +1257,16 @@ class MainWindow(QMainWindow):
         self.model.thumbRequested.connect(self._on_thumb_requested)
         self.model.modelAboutToBeReset.connect(self._on_model_about_to_reset)
         self.model.modelReset.connect(self._on_model_reset_restore)
+
+        self._lib_ctrl = LibraryController(self.catalog, self.model, self)
+        self._search_ctrl = SearchController(self.catalog, self.model, self)
+        self.app_state = AppState(self)
+        self._lib_ctrl.overviewReady.connect(lambda p, s: (self.model.setPhotos(p), self.model.setSections(s), self._update_stats_label()))
+        self._lib_ctrl.folderReady.connect(lambda path, p, s: (self.model.setPhotos(p), self.model.setSections(s), self._update_stats_label()))
+        self._lib_ctrl.tagReady.connect(lambda title, p: (self.model.setPhotos(p), self.model.setSections({}), self._update_stats_label()))
+        self._lib_ctrl.titleChanged.connect(lambda t: self._panel_title.setText(t))
+        self._search_ctrl.searchReady.connect(lambda text, p, s: (setattr(self, "_search_folders", self._search_ctrl.search_folders), setattr(self, "_search_match_counts", self._search_ctrl.search_match_counts), self.model.setPhotos(p), self.model.setSections(s), self._update_stats_label()))
+        self._search_ctrl.titleChanged.connect(lambda t: self._panel_title.setText(t))
         self.grid.setModel(self.model)
         self.grid.verticalScrollBar().valueChanged.connect(
             lambda _v: QTimer.singleShot(50, self._request_visible_thumbs)
@@ -1425,6 +1511,114 @@ class MainWindow(QMainWindow):
         else:
             QMessageBox.information(self, "Готово", "База данных оптимизирована")
 
+    def _apply_preset_batch(self):
+        from PySide6.QtWidgets import QInputDialog, QMessageBox
+        from pathlib import Path
+        preset_dir = Path.home() / ".photodesk" / "presets"
+        presets = Preset.list_presets(preset_dir)
+        if not presets:
+            QMessageBox.information(self, "Пресеты", "Нет сохранённых пресетов.")
+            return
+        names = [p.name for p in presets]
+        name, ok = QInputDialog.getItem(self, "Пресет", "Выберите пресет:", names, 0, False)
+        if not ok or not name:
+            return
+        preset = next(p for p in presets if p.name == name)
+        paths = self._selected_photo_paths()
+        if not paths:
+            QMessageBox.information(self, "Пресеты", "Выделите фото.")
+            return
+
+        def worker():
+            from app.imaging import export_edits
+            done = 0
+            for p in paths:
+                try:
+                    export_edits(p, preset.rotation, preset.flip_h, preset.flip_v, preset.crop)
+                    done += 1
+                except Exception:
+                    logger.debug("preset apply failed: %s", p, exc_info=True)
+            try:
+                self.statusBar().showMessage(f"Пресет применён: {done}/{len(paths)}", 8000)
+            except Exception:
+                pass
+
+        import threading
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _check_memory_pressure(self):
+        try:
+            if self.model.thumb_cache.check_memory_pressure(1500.0):
+                self.statusBar().showMessage("Кэш миниатюр очищен (давление памяти)", 5000)
+        except Exception:
+            logger.debug("memory pressure check failed", exc_info=True)
+
+    def _detect_renamed_folders(self):
+        from PySide6.QtWidgets import QMessageBox
+        root = self._current_folder or (self.catalog.list_roots()[0]["path"] if self.catalog.list_roots() else None)
+        if not root:
+            QMessageBox.information(self, "Переименование", "Нет корня для проверки.")
+            return
+        cands = self.catalog.detect_renamed_folders(root)
+        if not cands:
+            QMessageBox.information(self, "Переименование", "Кандидатов не найдено.")
+            return
+        msg = "\n".join(f"{a} → {b}" for a, b in cands[:20])
+        QMessageBox.information(self, "Кандидаты на переименование", msg)
+
+    def _compress_old_thumbs(self):
+        from app.imaging import compress_old_thumbs
+        n = compress_old_thumbs(self.thumbs_dir, days=30)
+        self.statusBar().showMessage(f"Сжато миниатюр: {n}", 5000)
+
+    def _edit_keymap(self):
+        from PySide6.QtWidgets import QInputDialog
+        km = load_keymap(self.settings)
+        for k in km:
+            val, ok = QInputDialog.getText(self, "Шорткат", f"{k}:", text=km[k])
+            if ok:
+                km[k] = val
+        save_keymap(self.settings, km)
+        self.statusBar().showMessage("Шорткаты сохранены", 5000)
+
+    def _backup_now(self):
+        self._backup_service.backup_now()
+        self.statusBar().showMessage("Бэкап запущен…", 3000)
+
+    def _restore_backup(self):
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Выбрать файл бэкапа БД", str(Path.home()), "SQLite DB (*.db)"
+        )
+        if not path:
+            return
+        reply = QMessageBox.question(
+            self, "Восстановление",
+            "Восстановить БД из выбранного файла? Приложение будет закрыто. "
+            "Текущая БД будет перезаписана.",
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        # создаём резервную копию текущей БД перед восстановлением
+        try:
+            self.catalog.backup()
+        except Exception:
+            logger.debug("pre-restore backup failed", exc_info=True)
+        # заменяем файлы
+        import shutil
+        data_dir = self.data_dir
+        try:
+            shutil.copy2(path, data_dir / "catalog.db")
+            # similarity: попробовать рядом
+            sim_src = Path(path).with_name(Path(path).stem.replace("catalog", "similarity") + ".db")
+            if sim_src.exists():
+                shutil.copy2(sim_src, data_dir / "similarity" / "similarity.db")
+        except Exception as exc:
+            QMessageBox.critical(self, "Ошибка", f"Не удалось восстановить: {exc}")
+            return
+        QMessageBox.information(self, "Готово", "БД восстановлена. Приложение закроется.")
+        self.close()
+
     def _cleanup_empty_dirs(self):
         # collect roots
         roots = self.catalog.list_roots()
@@ -1532,16 +1726,11 @@ class MainWindow(QMainWindow):
         self._all_tags_view = False
         self._clear_tree_selection()
         self.tag_panel.selectTagSilently("")
-        # Load all photos from catalog, grouped into Picasa-style sections
-        photos = self.catalog.get_all_photos(self._sort, self._sort_desc, limit=SEARCH_MAX_RESULTS)
-        photos, sections = feed_mod.group_photos(photos, self.catalog)
-        self.model.setPhotos(photos)
-        self.model.setSections(sections)
+        self._panel_title.setText("Все фото")
         self.stack.setCurrentWidget(self.grid)
         self.stats_bar.show()
-        self._update_stats_label()
-        self._panel_title.setText("Все фото")
         self._update_scan_indicator()
+        self._lib_ctrl.load_overview(self._sort, self._sort_desc)
 
     def _back_to_all_folders(self):
         """Вернуться из папки/тега/поиска к обзору «Все папки»."""
@@ -1586,15 +1775,23 @@ class MainWindow(QMainWindow):
         self._all_tags_view = False
         self.tag_panel.selectTagSilently("")
         # Get photos for this folder (including subfolders for Picasa-style sections)
-        photos = self.catalog.get_photos_subtree(path, self._sort, self._sort_desc)
-        # Build sections for Picasa-style folder headers
+        self._panel_title.setText(os.path.basename(path) or path)
+        self.stack.setCurrentWidget(self.grid)
+        self.stats_bar.show()
+        self._lib_ctrl.on_folder_selected(path, self._sort, self._sort_desc, self._build_folder_sections)
+
+    def _on_folder_loaded(self, kind, payload, extra, path):
+        if kind != "folder" or payload is None:
+            return
+        photos = payload
         sections = self._build_folder_sections(path)
         self.model.setPhotos(photos)
         self.model.setSections(sections)
-        self.stack.setCurrentWidget(self.grid)
-        self.stats_bar.show()
         self._update_stats_label()
-        self._panel_title.setText(os.path.basename(path) or path)
+        try:
+            self._hash_svc.set_priority_paths([p["path"] for p in photos if isinstance(p, dict)])
+        except Exception:
+            pass
 
     def _load_folder(self, path: str, scan: bool = True):
         """Показать папку из базы и (по умолчанию) обновить её быстрым сканом."""
@@ -1618,19 +1815,23 @@ class MainWindow(QMainWindow):
             self.search.blockSignals(False)
         if tag:
             self._all_tags_view = False
-            photos = self.catalog.photos_with_tag(tag, self._sort, self._sort_desc)
             title = f"Тег: {tag}"
             self.statusBar().showMessage(f"Тег: {tag}", 5000)
         else:
-            # «Все теги» — только фото, у которых есть хотя бы один тег
             self._all_tags_view = True
-            photos = self.catalog.photos_with_any_tag(self._sort, self._sort_desc)
             title = "Все теги"
             self.statusBar().showMessage("Все теги: только помеченные фото", 5000)
-        self.model.setPhotos(photos)
-        self.model.setSections({})
+        self._panel_title.setText(title)
         self.stack.setCurrentWidget(self.grid)
         self.stats_bar.show()
+        self._lib_ctrl.on_tag_selected(tag, self._sort, self._sort_desc, self._all_tags_view)
+
+    def _on_tag_loaded(self, kind, payload, extra, title):
+        if kind != "tag" or payload is None:
+            return
+        photos = payload
+        self.model.setPhotos(photos)
+        self.model.setSections({})
         self._update_stats_label()
         self._panel_title.setText(title)
 
@@ -1774,12 +1975,8 @@ class MainWindow(QMainWindow):
         path = self._current_folder
         if not path:
             return
-        photos = self.catalog.get_photos_subtree(path, self._sort, self._sort_desc)
-        sections = self._build_folder_sections(path)
-        self.model.setPhotos(photos)
-        self.model.setSections(sections)
-        self._update_stats_label()
         self._panel_title.setText(os.path.basename(path) or path)
+        self._lib_ctrl.on_folder_selected(path, self._sort, self._sort_desc, self._build_folder_sections)
 
     def _on_root_folders_scanned(self, root: str):
         self._scanning_roots.discard(root)
@@ -1874,6 +2071,10 @@ class MainWindow(QMainWindow):
             self._task_queue.update_task("scan", done, total, msg)
 
     def _request_visible_thumbs(self):
+        try:
+            self.model.prefetch_next()
+        except Exception:
+            pass
         viewport_rect = self.grid.viewport().rect()
         if viewport_rect.isEmpty():
             return
@@ -2101,34 +2302,40 @@ class MainWindow(QMainWindow):
             self._search_timer.start()
 
     def _flush_search(self):
-        self._on_search(self._search_text)
-
-    def _on_search(self, text: str):
-        """Поиск по имени файла/папки с группировкой результатов по папкам."""
-        text = (text or "").strip()
-        self._search_text = text
+        text = self._search_text.strip()
         if not text:
             self._load_overview()
             return
-        results = self.catalog.search_photos(text, limit=SEARCH_MAX_RESULTS)
         self._current_folder = None
         self._current_tag = ""
         self._all_tags_view = False
         self.tag_panel.selectTagSilently("")
         self._clear_tree_selection()
-        self._search_folders = set()
-        self._search_match_counts.clear()
-        for r in results:
-            folder = os.path.dirname(r["path"])
-            self._search_folders.add(folder)
-            self._search_match_counts[folder] = self._search_match_counts.get(folder, 0) + 1
+        self._panel_title.setText(f"Поиск: {text}")
+        self.stack.setCurrentWidget(self.grid)
+        self.stats_bar.show()
+        self._search_ctrl.schedule(text)
+
+    def _on_search(self, text: str):
+        """Совместимость: делегирует в контроллер."""
+        self._search_text = (text or "").strip()
+        self._flush_search()
+
+    def _on_search_loaded(self, kind, payload, extra, text):
+        if kind != "search" or payload is None:
+            return
+        results = payload
+        self._search_cache[text] = results
+        self._search_folders = self._search_ctrl.search_folders
+        self._search_match_counts = self._search_ctrl.search_match_counts
         photos, sections = feed_mod.group_photos(results, self.catalog)
         self.model.setPhotos(photos)
         self.model.setSections(sections)
-        self.stack.setCurrentWidget(self.grid)
-        self.stats_bar.show()
         self._update_stats_label()
-        self._panel_title.setText(f"Поиск: {text}")
+        if len(results) >= SEARCH_MAX_RESULTS:
+            self.statusBar().showMessage(
+                f"Показаны первые {SEARCH_MAX_RESULTS} результатов (всего больше)", 8000
+            )
 
     def _on_size_slider(self, value: int):
         keys = ("small", "medium", "large", "huge")
@@ -2151,7 +2358,7 @@ class MainWindow(QMainWindow):
         self.size_slider.setValue(("small", "medium", "large", "huge").index(key))
         self.size_slider.blockSignals(False)
         if refresh:
-            self.model._pixmaps.clear()
+            self.model.thumb_cache.clear()
             self.model._current_memory_bytes = 0
             self._request_visible_thumbs()
 
@@ -2981,7 +3188,7 @@ class MainWindow(QMainWindow):
                 shutil.rmtree(thumbs_path)
                 thumbs_path.mkdir(parents=True)
             self.catalog.clear_all_thumbs()
-            self.model._pixmaps.clear()
+            self.model.thumb_cache.clear()
             self.model._current_memory_bytes = 0
             self._update_cache_info_label()
             self._request_visible_thumbs()
@@ -3027,7 +3234,7 @@ class MainWindow(QMainWindow):
 
     def _after_regen_video_previews(self, done: int, cancelled: bool = False):
         """UI-часть после фонового сброса: сбросить кэш миниатюр в памяти."""
-        self.model._pixmaps.clear()
+        self.model.thumb_cache.clear()
         self.model._current_memory_bytes = 0
         self._request_visible_thumbs()
         text = (
@@ -3190,6 +3397,46 @@ class MainWindow(QMainWindow):
 
     def _on_orphan_thumbs_removed(self, count: int):
         self.statusBar().showMessage(f"Удалено сиротских миниатюр: {count}", 5000)
+
+    def _enforce_thumb_cache_limit(self) -> int:
+        """Удалить самые старые миниатюры, если кэш превышает лимит (LRU)."""
+        thumbs = self.thumbs_dir
+        if not os.path.isdir(thumbs):
+            return 0
+        max_mb = as_int(self.settings.value("thumbs/cache_max_mb", 500), 500)
+        max_bytes = max_mb * 1024 * 1024
+        used = {os.path.basename(t) for t in self.catalog.referenced_thumbs() if t}
+        files = []
+        total = 0
+        try:
+            for name in os.listdir(thumbs):
+                fp = os.path.join(thumbs, name)
+                if not os.path.isfile(fp):
+                    continue
+                st = os.stat(fp)
+                files.append((fp, st.st_size, st.st_mtime, name in used))
+                total += st.st_size
+        except OSError:
+            return 0
+        if total <= max_bytes:
+            self.statusBar().showMessage(f"Кэш миниатюр: {total // (1024*1024)} МБ (лимит {max_mb} МБ)", 5000)
+            return 0
+        # сортируем по mtime (старые первыми), не трогаем referenced
+        files.sort(key=lambda x: x[2])
+        removed = 0
+        for fp, size, mtime, is_used in files:
+            if total <= max_bytes:
+                break
+            if is_used:
+                continue
+            try:
+                os.remove(fp)
+                total -= size
+                removed += 1
+            except OSError:
+                continue
+        self.statusBar().showMessage(f"Удалено {removed} файлов кэша. Осталось {total // (1024*1024)} МБ", 5000)
+        return removed
 
     def _cleanup_orphan_thumbs(self) -> int:
         """Удалить файлы кэша миниатюр, на которые не ссылается база.

@@ -165,6 +165,36 @@ class PhotoRepositoryMixin(CatalogBase):
         conn.close()
         return len(stale)
 
+    def detect_renamed_folders(self, root: str) -> list[tuple[str, str]]:
+        """Найти кандидатов на переименование папок под root."""
+        root_n = _norm(root)
+        like = _like_prefix(root_n)
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT path, photo_count FROM folders WHERE path=? OR path LIKE ? ESCAPE '!'",
+                (root_n, like),
+            ).fetchall()
+        finally:
+            conn.close()
+        from collections import defaultdict
+        import os
+        by_count = defaultdict(list)
+        for r in rows:
+            by_count[r["photo_count"]].append(r["path"])
+        candidates = []
+        for cnt, paths in by_count.items():
+            if cnt == 0 or len(paths) < 2:
+                continue
+            for p1 in paths:
+                if os.path.isdir(p1):
+                    continue
+                for p2 in paths:
+                    if p1 == p2 or not os.path.isdir(p2):
+                        continue
+                    candidates.append((p1, p2))
+        return candidates
+
     def drop_folders(self, paths: list[str]) -> int:
         """Удалить строки папок (и их фото) по точным путям.
 

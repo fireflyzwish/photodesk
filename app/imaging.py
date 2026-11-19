@@ -17,6 +17,7 @@ warnings.filterwarnings("ignore", module="PIL.TiffImagePlugin")
 warnings.filterwarnings("ignore", message=".*Corrupt EXIF data.*")
 warnings.filterwarnings("ignore", message=".*Tag data larger than file.*")
 from pathlib import Path
+import xml.etree.ElementTree as ET
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
 VIDEO_EXTS = {".mp4", ".avi", ".mkv", ".mov", ".wmv", ".flv"}
@@ -112,9 +113,16 @@ def process_image(path: str, dest: str, max_side: int = 256) -> tuple[int, int, 
         # атомарная запись: сбой посередине не оставит битый файл кэша,
         # из-за которого карточка навсегда осталась бы без превью
         os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+        ext = os.path.splitext(dest)[1].lower()
+        if ext == ".webp":
+            fmt = "WEBP"
+            save_kw = {"quality": 80, "method": 4}
+        else:
+            fmt = "JPEG"
+            save_kw = {"quality": 86, "optimize": True}
         tmp = f"{dest}.part.{os.getpid()}.{threading.get_ident()}"
         try:
-            im.save(tmp, "JPEG", quality=86, optimize=True)
+            im.save(tmp, fmt, **save_kw)
             os.replace(tmp, dest)
         finally:
             if os.path.exists(tmp):
@@ -210,11 +218,19 @@ def export_edits(
     flip_v: bool = False,
     crop: tuple[float, float, float, float] | None = None,
     output_path: str | None = None,
+    progress_callback=None,
+    cancel_check=None,
 ) -> tuple[int, int, str]:
     """Non-destructive экспорт правок в НОВЫЙ файл (оригинал не трогается).
 
+    progress_callback(pct) — опциональный колбэк прогресса.
+    cancel_check() -> bool — если True, отмена (бросает RuntimeError).
     Возвращает (width, height, output_path).
     """
+    if progress_callback:
+        progress_callback(10)
+    if cancel_check and cancel_check():
+        raise RuntimeError("cancelled")
     im, fmt, src, save_kwargs = _render_edits(path, rotation, flip_h, flip_v, crop)
 
     if output_path is None:
@@ -223,12 +239,20 @@ def export_edits(
     out = Path(output_path)
     tmp = out.with_name(out.name + ".pdtmp")
     try:
+        if progress_callback:
+            progress_callback(40)
+        if cancel_check and cancel_check():
+            raise RuntimeError("cancelled")
         try:
             im.save(tmp, fmt, **save_kwargs)
         except Exception:
             logger.debug("save with exif failed, retrying plain", exc_info=True)
             im.save(tmp, fmt)
+        if cancel_check and cancel_check():
+            raise RuntimeError("cancelled")
         os.replace(tmp, out)
+        if progress_callback:
+            progress_callback(100)
     finally:
         if tmp.exists():
             try:
@@ -273,3 +297,66 @@ def apply_edits(
         return im.size[0], im.size[1], str(src)
 
     return export_edits(path, rotation, flip_h, flip_v, crop, output_path=output_path)
+
+
+def compress_old_thumbs(thumbs_dir: str, days: int = 30) -> int:
+    """Сжать старые JPEG-миниатюры в WebP (T4.9). Возвращает число конвертированных."""
+    import time
+    from pathlib import Path
+    d = Path(thumbs_dir)
+    if not d.is_dir():
+        return 0
+    cutoff = time.time() - days * 24 * 3600
+    count = 0
+    for fp in d.glob("*.jpg"):
+        try:
+            if fp.stat().st_mtime >= cutoff:
+                continue
+            with Image.open(fp) as im:
+                im.convert("RGB").save(fp.with_suffix(".webp"), "WEBP", quality=80, method=4)
+            fp.unlink()
+            count += 1
+        except Exception:
+            logger.debug("compress failed: %s", fp, exc_info=True)
+    return count
+
+def write_xmp_sidecar(
+    path: str,
+    rotation: float = 0.0,
+    flip_h: bool = False,
+    flip_v: bool = False,
+    crop: tuple[float, float, float, float] | None = None,
+) -> str:
+    """Записать XMP sidecar рядом с файлом (совместимость с Lightroom/darktable)."""
+    src = Path(path)
+    sidecar = src.with_suffix(src.suffix + ".xmp")
+    rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+    xmp = "http://ns.adobe.com/xap/1.0/"
+    tiff = "http://ns.adobe.com/tiff/1.0/"
+    root = ET.Element(f"{{{rdf}}}RDF")
+    desc = ET.SubElement(root, f"{{{rdf}}}Description")
+    desc.set(f"{{{rdf}}}about", "")
+    if rotation:
+        desc.set(f"{{{tiff}}}Orientation", str(int(rotation) % 360))
+    if flip_h:
+        desc.set("flipH", "true")
+    if flip_v:
+        desc.set("flipV", "true")
+    if crop is not None:
+        cx, cy, cw, ch = crop
+        desc.set("crop", f"{cx},{cy},{cw},{ch}")
+    tree = ET.ElementTree(root)
+    ET.register_namespace("rdf", rdf)
+    ET.register_namespace("xmp", xmp)
+    ET.register_namespace("tiff", tiff)
+    tmp = sidecar.with_name(sidecar.name + ".pdtmp")
+    try:
+        tree.write(tmp, encoding="utf-8", xml_declaration=True)
+        os.replace(tmp, sidecar)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    return str(sidecar)

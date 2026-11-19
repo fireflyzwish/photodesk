@@ -423,12 +423,16 @@ class Worker(QObject):
         im = Image.fromarray(frame)
         im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
         os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+        ext = os.path.splitext(dest)[1].lower()
+        if ext == ".webp":
+            fmt = "WEBP"; kw = {"quality": 80, "method": 4}
+        else:
+            fmt = "JPEG"; kw = {"quality": 86, "optimize": True}
         tmp = f"{dest}.part.{os.getpid()}.{threading.get_ident()}"
         try:
-            im.save(tmp, "JPEG", quality=86, optimize=True)
+            im.save(tmp, fmt, **kw)
             os.replace(tmp, dest)
         finally:
-            # сбой записи не должен оставлять .part-файлы в кэше
             if os.path.exists(tmp):
                 try:
                     os.remove(tmp)
@@ -452,9 +456,14 @@ class Worker(QObject):
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
         draw.text(((max_side - tw) / 2, (max_side - th) / 2), text, fill=(80, 80, 80), font=font)
         os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+        ext = os.path.splitext(dest)[1].lower()
+        if ext == ".webp":
+            fmt = "WEBP"; kw = {"quality": 80, "method": 4}
+        else:
+            fmt = "JPEG"; kw = {"quality": 86, "optimize": True}
         tmp = f"{dest}.part.{os.getpid()}.{threading.get_ident()}"
         try:
-            im.save(tmp, "JPEG", quality=86, optimize=True)
+            im.save(tmp, fmt, **kw)
             os.replace(tmp, dest)
         finally:
             if os.path.exists(tmp):
@@ -463,6 +472,20 @@ class Worker(QObject):
                 except OSError:
                     pass
         return max_side, max_side
+
+    @staticmethod
+    @Slot(str, str)
+    def makeSprite(self, src: str, dest: str):
+        try:
+            from app.video_sprites import generate_sprite
+
+            ok = generate_sprite(src, dest)
+            if ok:
+                self.progress.emit(f"Sprite готов: {src}")
+            else:
+                self.progress.emit(f"Sprite не создан: {src}")
+        except Exception:
+            logger.warning("sprite failed: %s", src, exc_info=True)
 
     @staticmethod
     def _safe_emit(signal, *args):
@@ -479,4 +502,4 @@ def thumb_dest_for(thumbs_dir: str, path: str, mtime: int, max_side: int = 256, 
         key = hashlib.sha1(f"{path}|{mtime}|{max_side}".encode("utf-8", "ignore")).hexdigest()[:24]
     else:
         key = hashlib.sha1(f"{path}|{mtime}|{max_side}|vp{preview_pct}".encode("utf-8", "ignore")).hexdigest()[:24]
-    return os.path.join(thumbs_dir, f"{key}.jpg")
+    return os.path.join(thumbs_dir, f"{key}.webp")

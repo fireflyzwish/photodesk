@@ -24,20 +24,27 @@ class HashRepositoryMixin(CatalogBase):
         return {r["path"]: dict(r) for r in rows}
 
     def hash_cache_put_many(
-        self, items: list[tuple[str, int, int, str | None, str | None]]
+        self, items: list[tuple]
     ):
-        """Кешировать хеши пачкой: [(path, size, mtime, sha256, dhash)].
+        """Кешировать хеши пачкой: [(path, size, mtime, sha256, dhash, block_sha256?)].
 
         Если size/mtime файла не менялись — старые значения полей
         сохраняются (разные проходы дополняют кеш), иначе сбрасываются.
         """
         if not items:
             return
+        norm_items = []
+        for it in items:
+            path, size, mtime = it[0], it[1], it[2]
+            sha256 = it[3] if len(it) > 3 else None
+            dhash = it[4] if len(it) > 4 else None
+            block = it[5] if len(it) > 5 else None
+            norm_items.append((_norm(path), size, mtime, sha256, dhash, block))
         conn = self._conn()
         try:
             conn.executemany(
-                "INSERT INTO sim.file_hashes(path,size,mtime,sha256,dhash) "
-                "VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET "
+                "INSERT INTO sim.file_hashes(path,size,mtime,sha256,dhash,block_sha256) "
+                "VALUES(?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET "
                 "size=excluded.size, mtime=excluded.mtime, "
                 "sha256=CASE WHEN excluded.size != sim.file_hashes.size "
                 "OR excluded.mtime != sim.file_hashes.mtime "
@@ -46,8 +53,9 @@ class HashRepositoryMixin(CatalogBase):
                 "dhash=CASE WHEN excluded.size != sim.file_hashes.size "
                 "OR excluded.mtime != sim.file_hashes.mtime "
                 "THEN excluded.dhash "
-                "ELSE COALESCE(excluded.dhash, sim.file_hashes.dhash) END",
-                [(_norm(path), size, mtime, sha256, dhash) for path, size, mtime, sha256, dhash in items],
+                "ELSE COALESCE(excluded.dhash, sim.file_hashes.dhash) END, "
+                "block_sha256=COALESCE(excluded.block_sha256, sim.file_hashes.block_sha256)",
+                norm_items,
             )
             conn.commit()
         finally:
@@ -81,6 +89,39 @@ class HashRepositoryMixin(CatalogBase):
                 f"WHERE p.rowid > ? AND {self._hash_pending_where()} "
                 "ORDER BY p.rowid LIMIT ?",
                 (after_rowid, limit),
+            ).fetchall()
+        finally:
+            conn.close()
+        out = []
+        for r in rows:
+            stale = bool(r["stale"])
+            out.append(
+                {
+                    "rid": r["rid"],
+                    "path": r["path"],
+                    "size": r["size"],
+                    "mtime": r["mtime"],
+                    "need_dhash": stale or r["dhash"] is None,
+                    "need_sha": bool(r["twin"]) and (stale or r["sha"] is None),
+                }
+            )
+        return out
+
+    def hash_queue_for_paths(self, paths: list[str], limit: int) -> list[dict]:
+        """Пачка хеширования для указанных путей (приоритетные)."""
+        if not paths:
+            return []
+        conn = self._conn()
+        try:
+            marks = ",".join("?" * len(paths))
+            rows = conn.execute(
+                "SELECT p.rowid AS rid, p.path, p.size, p.mtime, "
+                f"{self._HASH_STALE} AS stale, h.dhash AS dhash, h.sha256 AS sha, "
+                f"{self._HASH_TWIN} AS twin "
+                "FROM photos p LEFT JOIN sim.file_hashes h ON h.path = p.path "
+                f"WHERE p.path IN ({marks}) AND {self._hash_pending_where()} "
+                "LIMIT ?",
+                list(paths) + [limit],
             ).fetchall()
         finally:
             conn.close()

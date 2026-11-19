@@ -1,6 +1,6 @@
 import logging
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QThread, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -24,7 +24,13 @@ from PySide6.QtWidgets import (
 from qfluentwidgets import CaptionLabel, PushButton
 
 from app import theme
-from app.imaging import export_edits, format_exif_dt, human_size, mtime_str
+from app.commands import CropCommand, FlipCommand, RotateCommand, UndoStack
+import hashlib
+import os
+import tempfile
+
+from app.imaging import export_edits, format_exif_dt, human_size, mtime_str, write_xmp_sidecar
+from app.imaging import process_image as _process_image
 from app.models import PhotoListModel
 from app.qt_limits import clamp_int32
 from app.views.photo_view import PhotoGraphicsView
@@ -198,6 +204,45 @@ class CollapsibleSplitter(QSplitter):
             self._toggle_left()
 
 
+class _ExportThread(QThread):
+    progress = Signal(int)
+    done = Signal(str, int, int)  # path, w, h
+    failed = Signal(str)
+    cancelled = Signal()
+
+    def __init__(self, path, rotation, flip_h, flip_v, crop_tuple):
+        super().__init__()
+        self.path = path
+        self.rotation = rotation
+        self.flip_h = flip_h
+        self.flip_v = flip_v
+        self.crop_tuple = crop_tuple
+        self._cancel = False
+
+    def cancel(self):
+        self._cancel = True
+
+    def run(self):
+        try:
+            from app.imaging import export_edits
+            w, h, out = export_edits(
+                self.path, self.rotation, self.flip_h, self.flip_v, self.crop_tuple,
+                progress_callback=lambda p: self.progress.emit(p),
+                cancel_check=lambda: self._cancel,
+            )
+            if self._cancel:
+                self.cancelled.emit()
+                return
+            self.done.emit(out, w, h)
+        except RuntimeError as e:
+            if "cancelled" in str(e):
+                self.cancelled.emit()
+            else:
+                self.failed.emit(str(e))
+        except Exception as e:
+            self.failed.emit(str(e))
+
+
 class PhotoPage(QWidget):
     backRequested = Signal()
     currentIndexChanged = Signal(int)
@@ -213,6 +258,11 @@ class PhotoPage(QWidget):
         self._rot_fines: dict[str, float] = {}
         self._flips: dict[str, tuple[bool, bool]] = {}
         self._crops: dict[str, QRectF] = {}
+        self._undo_stacks: dict[str, UndoStack] = {}
+        self._proxy_path: str | None = None
+        self._proxy_scale: float = 1.0
+        self._compare_view = None
+        self._undo_stack: UndoStack | None = None
         self._suppress_angle = False
         self._strip_positions: list[int] = []
 
@@ -393,6 +443,10 @@ class PhotoPage(QWidget):
         self.discard_btn = PushButton("Сбросить")
         self.discard_btn.clicked.connect(self._discard_changes)
         panel_l.addWidget(self.discard_btn)
+        self.compare_btn = PushButton("До/После")
+        self.compare_btn.setCheckable(True)
+        self.compare_btn.toggled.connect(self._toggle_compare)
+        panel_l.addWidget(self.compare_btn)
 
         # кнопки панели редактирования: по ширине панели, не выходят за пределы
         for b in (
@@ -500,7 +554,40 @@ class PhotoPage(QWidget):
         self.model.modelReset.connect(self._on_model_reset)
         self.model.dataChanged.connect(self._on_model_data_changed)
 
+        from PySide6.QtGui import QKeySequence, QShortcut
+        QShortcut(QKeySequence("Ctrl+Z"), self).activated.connect(self._undo)
+        QShortcut(QKeySequence("Ctrl+Y"), self).activated.connect(self._redo)
+        QShortcut(QKeySequence("Ctrl+Shift+Z"), self).activated.connect(self._redo)
+
     # --- Seek slider mouse event overrides for click-to-seek ---
+    def _undo(self):
+        if self._undo_stack is not None and self._undo_stack.undo():
+            self._sync_from_undo_stack()
+
+    def _redo(self):
+        if self._undo_stack is not None and self._undo_stack.redo():
+            self._sync_from_undo_stack()
+
+    def _sync_from_undo_stack(self):
+        if self._undo_stack is None:
+            return
+        photo = self._current_photo()
+        if photo is None:
+            return
+        path = photo["path"]
+        st = self._undo_stack.state
+        self._rotations[path] = st["rotation"]
+        self._rot_bases[path] = st["rotation"]
+        self._rot_fines[path] = 0.0
+        self._flips[path] = (st["flip_h"], st["flip_v"])
+        self._crops[path] = st["crop"]
+        self.view.setRotation(st["rotation"])
+        self.view.setFlip(st["flip_h"], st["flip_v"])
+        self.view.setCropRect(st["crop"])
+        self._suppress_angle = True
+        self.angle_spin.setValue(0.0)
+        self._suppress_angle = False
+
     def _seek_mouse_press(self, event):
         """Handle mouse press on seek slider - click to seek."""
         if event.button() == Qt.MouseButton.LeftButton:
@@ -665,9 +752,40 @@ class PhotoPage(QWidget):
         else:
             self._view_stack.setCurrentWidget(self.view)
             self.video_player.stop()
-            ok = self.view.load(path)
+            # Proxy-пайплайн (T2.4): для больших фото создаём уменьшенную копию
+            # для предпросмотра, чтобы не декодировать оригинал при каждом кадре.
+            view_path = path
+            self._proxy_path = None
+            self._proxy_scale = 1.0
+            try:
+                from PIL import Image
+                with Image.open(path) as im:
+                    w0, h0 = im.size
+                if max(w0, h0) > 2048:
+                    proxy_dir = os.path.join(tempfile.gettempdir(), "photodesk_proxy")
+                    os.makedirs(proxy_dir, exist_ok=True)
+                    key = hashlib.sha1((path + str(os.path.getmtime(path))).encode()).hexdigest()[:16]
+                    proxy_path = os.path.join(proxy_dir, f"{key}.jpg")
+                    if not os.path.exists(proxy_path):
+                        with Image.open(path) as im:
+                            im.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+                            im.convert("RGB").save(proxy_path, "JPEG", quality=85)
+                    self._proxy_path = proxy_path
+                    self._proxy_scale = max(w0, h0) / 2048.0
+                    view_path = proxy_path
+            except Exception:
+                logger.debug("proxy creation failed", exc_info=True)
+                view_path = path
+                self._proxy_scale = 1.0
+
+            ok = self.view.load(view_path)
             if ok:
-                self.view.setCropRect(self._crops.get(path))
+                # crop в координатах оригинала → масштабируем для proxy
+                crop = self._crops.get(path)
+                if crop is not None and self._proxy_scale != 1.0:
+                    s = 1.0 / self._proxy_scale
+                    crop = QRectF(crop.x() * s, crop.y() * s, crop.width() * s, crop.height() * s)
+                self.view.setCropRect(crop)
                 base = self._rot_bases.get(path, 0.0)
                 fine = self._rot_fines.get(path, 0.0)
                 rot = (base + fine) % 360
@@ -675,6 +793,13 @@ class PhotoPage(QWidget):
                 self.view.setRotation(rot)
                 fh, fv = self._flips.get(path, (False, False))
                 self.view.setFlip(fh, fv)
+                # Undo/Redo стек для этого фото
+                stack = self._undo_stacks.setdefault(path, UndoStack())
+                self._undo_stack = stack
+                stack.state["rotation"] = (base + fine) % 360
+                stack.state["flip_h"] = fh
+                stack.state["flip_v"] = fv
+                stack.state["crop"] = self._crops.get(path)
                 self._suppress_angle = True
                 self.angle_spin.setValue(fine)
                 self._suppress_angle = False
@@ -764,6 +889,17 @@ class PhotoPage(QWidget):
         if photo is None:
             return
         path = photo["path"]
+        if self._undo_stack is not None:
+            self._undo_stack.push(RotateCommand(90 * steps))
+            rot = self._undo_stack.state["rotation"]
+            self._rotations[path] = rot
+            self._rot_bases[path] = rot
+            self._rot_fines[path] = 0.0
+            self.view.setRotation(rot)
+            self._suppress_angle = True
+            self.angle_spin.setValue(0.0)
+            self._suppress_angle = False
+            return
         base = (self._rot_bases.get(path, 0.0) + 90 * steps) % 360
         self._rot_bases[path] = base
         fine = self._rot_fines.get(path, 0.0)
@@ -793,6 +929,13 @@ class PhotoPage(QWidget):
         if photo is None:
             return
         path = photo["path"]
+        if self._undo_stack is not None:
+            self._undo_stack.push(FlipCommand("h"))
+            fh = self._undo_stack.state["flip_h"]
+            fv = self._undo_stack.state["flip_v"]
+            self._flips[path] = (fh, fv)
+            self.view.setFlip(fh, fv)
+            return
         fh, fv = self._flips.get(path, (False, False))
         fh = not fh
         self._flips[path] = (fh, fv)
@@ -803,6 +946,13 @@ class PhotoPage(QWidget):
         if photo is None:
             return
         path = photo["path"]
+        if self._undo_stack is not None:
+            self._undo_stack.push(FlipCommand("v"))
+            fh = self._undo_stack.state["flip_h"]
+            fv = self._undo_stack.state["flip_v"]
+            self._flips[path] = (fh, fv)
+            self.view.setFlip(fh, fv)
+            return
         fh, fv = self._flips.get(path, (False, False))
         fv = not fv
         self._flips[path] = (fh, fv)
@@ -818,7 +968,15 @@ class PhotoPage(QWidget):
     def _on_crop_applied(self, rect: QRectF):
         photo = self._current_photo()
         if photo is not None:
-            self._crops[photo["path"]] = rect
+            # масштабируем из proxy-координат в оригинальные
+            if self._proxy_scale and self._proxy_scale != 1.0:
+                rect = QRectF(rect.x() * self._proxy_scale, rect.y() * self._proxy_scale,
+                              rect.width() * self._proxy_scale, rect.height() * self._proxy_scale)
+            if self._undo_stack is not None:
+                self._undo_stack.push(CropCommand(rect))
+                self._crops[photo["path"]] = self._undo_stack.state["crop"]
+            else:
+                self._crops[photo["path"]] = rect
         self._update_crop_buttons(False)
 
     def _on_crop_cancelled(self):
@@ -847,22 +1005,65 @@ class PhotoPage(QWidget):
             if crop is not None
             else None
         )
+        if self._proxy_path and os.path.exists(self._proxy_path):
+            try:
+                os.remove(self._proxy_path)
+            except OSError:
+                pass
+            self._proxy_path = None
+
         try:
-            # Non-destructive: экспорт в новый файл, оригинал не трогается
-            _w, _h, new_path = export_edits(path, rotation, flip_h, flip_v, crop_tuple)
+            from app.imaging import write_xmp_sidecar
+            write_xmp_sidecar(path, rotation, flip_h, flip_v, crop_tuple)
         except Exception:
-            logger.debug("swallowed exception", exc_info=True)
-            return
-        self._rotations.pop(path, None)
-        self._rot_bases.pop(path, None)
-        self._rot_fines.pop(path, None)
-        self._flips.pop(path, None)
-        self._crops.pop(path, None)
+            logger.debug("xmp sidecar failed", exc_info=True)
+        self.apply_btn.setEnabled(False)
+        self._export_thread = _ExportThread(path, rotation, flip_h, flip_v, crop_tuple)
+        self._export_thread.done.connect(self._on_export_done)
+        self._export_thread.failed.connect(self._on_export_failed)
+        self._export_thread.cancelled.connect(self._on_export_cancelled)
+        self._export_thread.start()
+
+    def _on_export_done(self, new_path, w, h):
+        path = self._current_photo()["path"] if self._current_photo() else None
+        if path:
+            self._rotations.pop(path, None)
+            self._rot_bases.pop(path, None)
+            self._rot_fines.pop(path, None)
+            self._flips.pop(path, None)
+            self._crops.pop(path, None)
+            self._undo_stacks.pop(path, None)
+            self._undo_stack = None
         self._suppress_angle = True
         self.angle_spin.setValue(0.0)
         self._suppress_angle = False
+        self.apply_btn.setEnabled(True)
         self.view.load(new_path)
         self.photoEdited.emit(new_path)
+
+    def _on_export_failed(self, msg):
+        self.apply_btn.setEnabled(True)
+        logger.debug("export failed: %s", msg)
+
+    def _on_export_cancelled(self):
+        self.apply_btn.setEnabled(True)
+
+    def _toggle_compare(self, checked: bool):
+        if checked:
+            photo = self._current_photo()
+            if photo is None:
+                self.compare_btn.setChecked(False)
+                return
+            path = photo["path"]
+            if self._compare_view is None:
+                from app.views.photo_view import PhotoGraphicsView
+                self._compare_view = PhotoGraphicsView()
+                self._compare_view.load(path)
+            # показать рядом: добавить в стек? Просто скрыть/показать
+            self._compare_view.show()
+        else:
+            if self._compare_view is not None:
+                self._compare_view.hide()
 
     def _discard_changes(self):
         photo = self._current_photo()
@@ -874,6 +1075,8 @@ class PhotoPage(QWidget):
         self._rot_fines.pop(path, None)
         self._flips.pop(path, None)
         self._crops.pop(path, None)
+        self._undo_stacks.pop(path, None)
+        self._undo_stack = None
         self._suppress_angle = True
         self.angle_spin.setValue(0.0)
         self._suppress_angle = False

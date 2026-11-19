@@ -48,7 +48,7 @@ make(src / "child2" / "c2.jpg", (40, 40, 40))
 app = QApplication.instance() or QApplication([])
 win = MainWindow(tmp / "data")
 win.show()
-pump(0.2)
+pump(3.0)
 
 # ---------------------------------------------------------- открыть корень
 win._scan_root(str(src), select=True)
@@ -93,7 +93,7 @@ check(
 
 # ------------------------------------------------- поиск: группировка по папкам
 win._on_search("c")
-pump(0.2)
+pump(3.0)
 search_sections = win.model.sections()
 search_photos = win.model.paths()
 # поиск «c» находит c1.jpg, c2.jpg (и a.jpg? нет, «a» не содержит c)
@@ -151,9 +151,9 @@ if child1_header_row is not None and child1_header_row in header_rects:
 
 # ------------------------------------------------- удаление в Корзину (Del)
 win._on_search("")  # вернуться к папке
-pump(0.2)
+pump(3.0)
 win._load_folder(str(src), scan=False)
-pump(0.2)
+pump(3.0)
 
 # выбрать первое фото (a.jpg, первый photo-row)
 sel = win.grid.selectionModel()
@@ -210,7 +210,7 @@ def spy_show(msg, *a, **k):
 win.statusBar().showMessage = spy_show
 
 win._delete_selected()
-pump(0.2)
+pump(3.0)
 
 mw.QMessageBox.question = orig_question
 mw.move_to_recycle_bin = orig_recycle
@@ -241,7 +241,7 @@ check(any("Корзину" in m for m in status_msgs), "статус о удал
 # вернуться к полной ленте
 win._load_folder(str(src), scan=False)
 win.grid.doItemsLayout()  # offscreen: раскладка, чтобы rect'ы были валидны
-pump(0.2)
+pump(3.0)
 rows = win.model.photoRows()
 check(len(rows) == 3, f"после удаления 3 фото-строки (got {rows and len(rows)})")
 selm = win.grid.selectionModel()

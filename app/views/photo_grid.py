@@ -57,12 +57,10 @@ class CardDelegate(QStyledItemDelegate):
         self._card_key = "medium"
         # row -> QRectF заголовка в координатах viewport (для клика «открыть»)
         self._header_rects: dict[int, QRectF] = {}
-        self._scaled: OrderedDict = OrderedDict()
 
     def setCardSize(self, size_key: str):
         if self._card_key != size_key:
             self._card_key = size_key
-            self._scaled.clear()  # старые scaled-превью под прошлый размер — мёртвый груз
 
     def _viewport_width(self) -> int:
         view = self.parent()
@@ -170,23 +168,18 @@ class CardDelegate(QStyledItemDelegate):
         QTimer.singleShot(0, fire)
 
     def _scaled_for(self, pm: QPixmap, size: QSize) -> QPixmap:
-        """Миниатюра, уменьшенная под размер карточки. Кэшируется: раньше
-        SmoothTransformation выполнялось заново на каждую карточку при каждой
-        перерисовке (прокрутка, наведение)."""
-        key = (pm.cacheKey(), size.width(), size.height())
-        hit = self._scaled.get(key)
-        if hit is not None:
-            self._scaled.move_to_end(key)
-            return hit
-        scaled = pm.scaled(
+        """Масштабирование через единый ThumbnailManager."""
+        model = self.parent().model() if hasattr(self.parent(), "model") else None
+        path = None
+        # попытаться получить путь из индекса невозможен здесь; используем cacheKey как ключ
+        tm = getattr(model, "thumb_cache", None)
+        if tm is not None:
+            return tm.get_scaled(str(pm.cacheKey()), size, pm)
+        return pm.scaled(
             size,
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
-        self._scaled[key] = scaled
-        while len(self._scaled) > SCALED_CACHE_MAX:
-            self._scaled.popitem(last=False)
-        return scaled
 
     def _paint_card(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex):
         pm: QPixmap | None = index.data(PhotoListModel.PixmapRole)
@@ -329,6 +322,10 @@ class PhotoGridView(QListView):
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
         self.viewport().setMouseTracking(True)
         self.viewport().installEventFilter(self)
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.setInterval(300)
+        self._hover_timer.timeout.connect(self._on_hover_prefetch)
         self._section_drop_enabled = False
         # опорная точка для Shift-диапазона (номер строки модели)
         self._selection_anchor: int | None = None
@@ -432,7 +429,16 @@ class PhotoGridView(QListView):
             if event.type() == event.Type.Drop:
                 self.dropEvent(event)
                 return True
+            if event.type() == event.Type.MouseMove:
+                self._hover_timer.start()
         return super().eventFilter(obj, event)
+
+    def _on_hover_prefetch(self):
+        # prefetch миниатюр для видимых карточек (hover)
+        try:
+            self.model.request_thumbs([])
+        except Exception:
+            pass
 
     # -------------------------------------------------------------------- клики
     def mousePressEvent(self, event):

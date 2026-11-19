@@ -76,7 +76,9 @@ def test_search_is_debounced_but_clearing_is_immediate(tmp_path):
     win = MainWindow(tmp_path / "data")
     try:
         calls = []
-        win._on_search = lambda text: calls.append(text)  # type: ignore[method-assign]
+        win._search_ctrl.schedule = lambda text: calls.append(text)  # type: ignore[method-assign]
+        orig_load = win._load_overview
+        win._load_overview = lambda: calls.append("")  # type: ignore[method-assign]
         win.search.setText("abc")
         assert calls == []  # пауза после ввода
         win._flush_search()
@@ -84,6 +86,7 @@ def test_search_is_debounced_but_clearing_is_immediate(tmp_path):
         calls.clear()
         win.search.setText("")
         assert calls == [""]  # очистка применяется сразу
+        win._load_overview = orig_load
     finally:
         win.close()
 

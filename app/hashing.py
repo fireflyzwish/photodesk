@@ -3,6 +3,7 @@
 
 import hashlib
 import logging
+import os
 from collections.abc import Iterable
 
 from PIL import Image
@@ -31,6 +32,28 @@ def sha256_file(path: str, chunk_size: int = 65536) -> str | None:
                 if not chunk:
                     break
                 h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def block_hash_file(path: str, head_size: int = 65536, tail_size: int = 65536) -> str | None:
+    """Быстрый блочный хэш: размер файла + SHA-256 первых/последних блоков.
+
+    Используется для отсева кандидатов в точные дубликаты без полного SHA-256.
+    """
+    try:
+        st = os.stat(path)
+        size = st.st_size
+        h = hashlib.sha256()
+        h.update(str(size).encode())
+        with open(path, "rb") as f:
+            head = f.read(min(head_size, size))
+            h.update(head)
+            if size > head_size:
+                f.seek(max(0, size - tail_size))
+                tail = f.read(tail_size)
+                h.update(tail)
         return h.hexdigest()
     except OSError:
         return None

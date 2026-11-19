@@ -3,6 +3,7 @@
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -25,6 +26,14 @@ def check(cond, name):
 
 
 app = QApplication.instance() or QApplication([])
+
+
+def pump(seconds: float):
+    app.processEvents()
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
 tmp = Path(tempfile.mkdtemp(prefix="pd_bar_"))
 
 
@@ -57,6 +66,7 @@ w.catalog.replace_root_scan(
 
 # --- обзор «Все папки» -----------------------------------------------------
 w._load_overview()
+pump(3.0)
 check(w.stack.currentWidget() is w.grid, "обзор: показана сетка")
 check(not w.stats_bar.isHidden(), "обзор: полоса статистики видна")
 label = w.stats_label.text()
@@ -71,6 +81,7 @@ check(w.tree.currentItem() is None, "в обзоре в дереве нет вы
 
 # --- переход в папку -------------------------------------------------------
 w._on_folder_selected(str(f1))
+pump(3.0)
 check(not w.stats_bar.isHidden(), "в папке полоса видна")
 label = w.stats_label.text()
 check(label.startswith("Показано 3 фото в 1 папке"), f"итог папки: {label!r}")
@@ -79,6 +90,7 @@ check(w.model.rowCount() == 3, "в папке только её фото")
 
 # --- кнопка «Назад ко всем папкам» ----------------------------------------
 w._back_to_all_folders()
+pump(3.0)
 label = w.stats_label.text()
 check(label.startswith("Показано 5 фото в 2 папках"), "после «Назад» снова обзор")
 check(w._current_folder is None, "в обзоре выделение папки снято")
@@ -87,26 +99,31 @@ check(w.tree.currentItem() is None, "дерево без выделения по
 # --- поиск обновляет полосу; очистка возвращает в обзор --------------------
 w.search.setText("img_1")
 w._flush_search()  # поиск с паузой: выполнить сразу
+pump(3.0)
 label = w.stats_label.text()
 check(label.startswith("Показано 2 фото в 2 папках"), f"итог поиска: {label!r}")
 w.search.setText("")
 w._flush_search()  # поиск с паузой: выполнить сразу
+pump(3.0)
 label = w.stats_label.text()
 check(label.startswith("Показано 5 фото в 2 папках"), "очистка поиска → обзор")
 
 # --- поиск по ИМЕНИ ПАПКИ (а не только файла) -----------------------------
 w.search.setText("Alpha")
 w._flush_search()  # поиск с паузой: выполнить сразу
+pump(3.0)
 label = w.stats_label.text()
 check(label.startswith("Показано 3 фото в 1 папке"),
       f"поиск по имени папки: {label!r}")
 w.search.setText("Sub")
 w._flush_search()  # поиск с паузой: выполнить сразу
+pump(3.0)
 label = w.stats_label.text()
 check(label.startswith("Показано 2 фото в 1 папке"),
       f"поиск по вложенной папке: {label!r}")
 w.search.setText("")
 w._flush_search()  # поиск с паузой: выполнить сразу
+pump(3.0)
 
 # --- слайдер размера эскизов ↔ меню «Вид» ---------------------------------
 check(w.size_slider.value() == 1, "слайдер стартует на среднем")

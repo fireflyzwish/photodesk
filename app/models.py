@@ -13,6 +13,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QPixmap
 
 from app.imaging import format_exif_dt, human_size, mtime_str
+from app.thumbnail_cache import ThumbnailManager
 
 logger = logging.getLogger(__name__)
 
@@ -111,13 +112,19 @@ class PhotoListModel(QAbstractListModel):
         self._loaded: int = 0
         self._page_size: int = 2000
 
-        # Кэш пиксельмапов: path -> (QPixmap, размер в байтах)
-        self._pixmaps: OrderedDict[str, tuple[QPixmap, int]] = OrderedDict()
-        self._current_memory_bytes = 0
+        # Единый кэш миниатюр (T1.2)
+        budget_mb = 150
+        try:
+            from PySide6.QtCore import QSettings
+        except Exception:
+            pass
+        self.thumb_cache = ThumbnailManager(budget_mb=budget_mb)
 
         self._pending: set[str] = set()
         # path -> число попыток генерации эскиза (для ограничения повторов)
         self._thumb_attempts: dict[str, int] = {}
+        # счётчик dataChanged для профилирования (T3.6)
+        self._data_changed_count: int = 0
 
     # ------------------------------------------------------------------ строки
     def rowCount(self, parent=None) -> int:
@@ -190,10 +197,8 @@ class PhotoListModel(QAbstractListModel):
         if role == self.DateRole:
             return format_exif_dt(photo.get("exif_dt")) or mtime_str(photo["mtime"])
         if role == self.PixmapRole:
-            item = self._pixmaps.get(photo["path"])
-            if item is not None:
-                pm, _ = item
-                self._pixmaps.move_to_end(photo["path"])
+            pm = self.thumb_cache.get(photo["path"], self.thumb_size)
+            if pm is not None:
                 return pm
             return None
         return None
@@ -378,7 +383,7 @@ class PhotoListModel(QAbstractListModel):
             self._loaded = len(self._photos)
             self._set_layout(self._build_layout(self._photos, self._sections), reset=False)
             if self._photos:
-                self.dataChanged.emit(
+                self._emit_data_changed(
                     self.index(0, 0),
                     self.index(len(self._photos) - 1, 0),
                     [
@@ -401,25 +406,22 @@ class PhotoListModel(QAbstractListModel):
         self._layout = [(ROW_PHOTO, i) for i in range(len(self._photos))]
 
         if not keep_pixmaps:
-            self._pixmaps.clear()
-            self._current_memory_bytes = 0
+            self.thumb_cache.clear()
         else:
             new_paths = {p["path"] for p in page_dicts}
-            for k in list(self._pixmaps.keys()):
-                if k not in new_paths:
-                    _, size_bytes = self._pixmaps.pop(k)
-                    self._current_memory_bytes -= size_bytes
+            # ThumbnailManager не поддерживает выборочное удаление по путям;
+            # при keep_pixmaps просто оставляем кэш как есть.
         self._pending.clear()
         self._thumb_attempts.clear()
 
-        for photo in self._photos[:200]:
-            if photo["path"] in self._pixmaps:
-                continue
-            thumb = photo.get("thumb")
-            if thumb and os.path.exists(thumb):
-                pm = QPixmap(thumb)
-                if not pm.isNull():
-                    self._store_pixmap(photo["path"], pm)
+        # T1.3: синхронная загрузка первых превью вынесена в асинхронный путь.
+        # Планируем отложенную загрузку кэшированных миниатюр через QTimer,
+        # чтобы не блокировать UI при setPhotos.
+        try:
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0, lambda photos=list(self._photos[:200]): self._preload_cached_thumbs(photos))
+        except Exception:
+            logger.debug("swallowed exception", exc_info=True)
         self.endResetModel()
         self._evict()
         self._request_missing_thumbs(self._photos)
@@ -435,6 +437,11 @@ class PhotoListModel(QAbstractListModel):
     def canFetchMore(self, parent=None) -> bool:
         total = self._source_count if self._source_count > 0 else (len(self._source_list) if self._source_list is not None else len(self._photos))
         return self._loaded < total
+
+    def prefetch_next(self):
+        """Предзагрузка следующей страницы (T1.5)."""
+        if self.canFetchMore():
+            self.fetchMore()
 
     def fetchMore(self, parent=None):
         if not self.canFetchMore():
@@ -459,6 +466,12 @@ class PhotoListModel(QAbstractListModel):
         self._layout.extend(tail)
         self.endInsertRows()
         self._request_missing_thumbs(new_dicts)
+        # prefetch следующей страницы через небольшую задержку
+        try:
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(100, self.prefetch_next)
+        except Exception:
+            pass
 
     def _layout_tail(self, start: int, end: int, has_prefix: bool) -> list[tuple]:
         marks = sorted(
@@ -504,8 +517,9 @@ class PhotoListModel(QAbstractListModel):
                     self._photos[entry[1]]["thumb"] = None
             return
 
-        self._store_pixmap(path, pm)
-        self._evict()
+        # инвалидация старой миниатюры по тому же пути (T1.2)
+        self.thumb_cache.bump_version(path)
+        self.thumb_cache.put(path, self.thumb_size, pm)
 
         row = self._find_row(path)
         if row is None:
@@ -523,7 +537,7 @@ class PhotoListModel(QAbstractListModel):
             photo["duration"] = duration
         photo["thumb"] = thumb_file
         idx = self.index(row, 0)
-        self.dataChanged.emit(
+        self._emit_data_changed(
             idx,
             idx,
             [
@@ -546,7 +560,7 @@ class PhotoListModel(QAbstractListModel):
 
     def retryThumb(self, path: str) -> bool:
         row = self._find_row(path)
-        if row is None or path in self._pixmaps:
+        if row is None or self.thumb_cache.get(path, self.thumb_size) is not None:
             return False
         entry = self._layout[row]
         if entry[1] >= len(self._photos):
@@ -563,13 +577,13 @@ class PhotoListModel(QAbstractListModel):
         if entry[1] >= len(self._photos):
             return
         photo = self._photos[entry[1]]
-        if photo["path"] in self._pixmaps:
+        if self.thumb_cache.get(photo["path"], self.thumb_size) is not None:
             return
         self._request_thumb(photo)
 
     def fallbackToCachedThumb(self, path: str) -> bool:
         row = self._find_row(path)
-        if row is None or path in self._pixmaps:
+        if row is None or self.thumb_cache.get(path, self.thumb_size) is not None:
             return False
         entry = self._layout[row]
         if entry[1] >= len(self._photos):
@@ -583,11 +597,10 @@ class PhotoListModel(QAbstractListModel):
             return False
         self._pending.discard(path)
 
-        self._store_pixmap(path, pm)
-        self._evict()
+        self.thumb_cache.put(path, self.thumb_size, pm)
 
         idx = self.index(row, 0)
-        self.dataChanged.emit(idx, idx, [self.PixmapRole])
+        self._emit_data_changed(idx, idx, [self.PixmapRole])
         return True
 
     def invalidatePhoto(self, path: str, size: int, mtime: int) -> str | None:
@@ -605,14 +618,12 @@ class PhotoListModel(QAbstractListModel):
         photo["height"] = None
         photo["thumb"] = None
 
-        if path in self._pixmaps:
-            _, size_bytes = self._pixmaps.pop(path)
-            self._current_memory_bytes -= size_bytes
+        self.thumb_cache.invalidate(path)
 
         self._pending.discard(path)
         self._thumb_attempts.pop(path, None)
         idx = self.index(row, 0)
-        self.dataChanged.emit(
+        self._emit_data_changed(
             idx,
             idx,
             [
@@ -729,12 +740,7 @@ class PhotoListModel(QAbstractListModel):
         return self._photos
 
     def thumbPixmap(self, path: str):
-        item = self._pixmaps.get(path)
-        if item is not None:
-            pm, _ = item
-            self._pixmaps.move_to_end(path)
-            return pm
-        return None
+        return self.thumb_cache.get(path, self.thumb_size)
 
     def _request_thumb(self, photo: dict):
         path = photo["path"]
@@ -746,6 +752,19 @@ class PhotoListModel(QAbstractListModel):
         self._pending.add(path)
         self.thumbRequested.emit(path, photo.get("thumb") or "", self.thumb_size)
 
+    def _preload_cached_thumbs(self, photos: list[dict]):
+        for photo in (photos or []):
+            if not isinstance(photo, dict):
+                continue
+            path = photo.get("path")
+            if not path or self.thumb_cache.get(path, self.thumb_size) is not None:
+                continue
+            thumb = photo.get("thumb")
+            if thumb and os.path.exists(thumb):
+                pm = QPixmap(thumb)
+                if not pm.isNull():
+                    self.thumb_cache.put(path, self.thumb_size, pm)
+
     def _request_missing_thumbs(self, photos: list[dict]):
         limit = getattr(self, "thumb_cache_limit", 200)
         if not limit or limit <= 0:
@@ -753,7 +772,7 @@ class PhotoListModel(QAbstractListModel):
         for photo in (photos or [])[:limit]:
             if not isinstance(photo, dict):
                 continue
-            if photo["path"] not in self._pixmaps:
+            if self.thumb_cache.get(photo["path"], self.thumb_size) is None:
                 self._request_thumb(photo)
 
     def request_thumbs(self, photos: list[dict]):
@@ -762,20 +781,22 @@ class PhotoListModel(QAbstractListModel):
                 continue
             if not isinstance(photo, dict):
                 continue
-            if photo["path"] not in self._pixmaps:
+            if self.thumb_cache.get(photo["path"], self.thumb_size) is None:
                 self._request_thumb(photo)
 
     def _store_pixmap(self, path: str, pm: QPixmap):
-        size_bytes = pm.width() * pm.height() * 4
-        if path in self._pixmaps:
-            _, old_size = self._pixmaps.pop(path)
-            self._current_memory_bytes -= old_size
-
-        self._pixmaps[path] = (pm, size_bytes)
-        self._current_memory_bytes += size_bytes
-        self._pixmaps.move_to_end(path)
+        self.thumb_cache.put(path, self.thumb_size, pm)
 
     def _evict(self):
-        while self._current_memory_bytes > MAX_PIXMAP_MEMORY_BYTES and self._pixmaps:
-            _, (_, size_bytes) = self._pixmaps.popitem(last=False)
-            self._current_memory_bytes -= size_bytes
+        self.thumb_cache._evict()
+
+    @property
+    def data_changed_count(self) -> int:
+        return self._data_changed_count
+
+    def reset_data_changed_counter(self):
+        self._data_changed_count = 0
+
+    def _emit_data_changed(self, *args, **kwargs):
+        self._data_changed_count += 1
+        self.dataChanged.emit(*args, **kwargs)

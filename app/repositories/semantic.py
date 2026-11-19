@@ -108,6 +108,18 @@ class SemanticRepositoryMixin(CatalogBase):
             })
         return out
 
+    def get_stale_semantic_paths(self) -> list[str]:
+        """Пути записей с устаревшей версией эмбеддинга (emb_ver < EMBEDDING_VERSION)."""
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT path FROM sim.photo_semantic WHERE emb_ver < ?",
+                (EMBEDDING_VERSION,),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [r[0] for r in rows]
+
     def get_all_semantic_paths(self) -> list[dict]:
         """Все семантические записи без embedding (только path, phash, exif_dt, mtime).
 

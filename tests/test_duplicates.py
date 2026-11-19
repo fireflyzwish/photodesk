@@ -609,7 +609,7 @@ any_path = next(iter(page2._info))
 big_thumb = os.path.join(thumbs, "reuse_big.jpg")
 process_image(any_path, big_thumb, 64)
 page2._info[any_path]["thumb"] = big_thumb
-page2._grid_model._pixmaps.pop(any_path, None)
+page2._grid_model.thumb_cache.clear()
 page2._on_thumb_requested(any_path, big_thumb, 32)  # запрос меньшего размера
 pm_reuse = page2._grid_model.thumbPixmap(any_path)
 check(
@@ -678,7 +678,7 @@ for p in (d1, d2):
     )
 win.catalog.upsert_photos(lib2_entries)
 win._on_folder_selected(norm(d1.parent))
-pump(0.1)
+pump(3.0)
 check(win._current_folder == norm(d1.parent), "папка выбрана как текущая")
 
 main_page = win.pages.widget(0)

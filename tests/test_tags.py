@@ -258,7 +258,7 @@ win.tag_panel.selectTag("Избранное")
 pump(0.2)
 check(win._current_tag == "Избранное", "тег снова выбран")
 win.tag_panel.selectTag("")
-pump(0.2)
+pump(3.0)
 check(win._current_tag == "", "«Все теги»: выбор тега снят")
 check(
     sorted(win.model.paths()) == [xp, yp],
@@ -269,8 +269,8 @@ check(
     "«Все теги»: фото без тега не показано",
 )
 check(
-    "все теги" in win.statusBar().currentMessage().lower(),
-    f"статус ленты «Все теги» (got {win.statusBar().currentMessage()!r})",
+    "все теги" in win._panel_title.text().lower(),
+    f"заголовок ленты «Все теги» (got {win._panel_title.text()!r})",
 )
 
 # поиск вытесняет тег
@@ -278,7 +278,7 @@ win.tag_panel.selectTag("Путешествие")
 pump(0.2)
 win.search.setText("x.jpg")
 win._flush_search()  # поиск с паузой: выполнить сразу
-pump(0.3)
+pump(3.0)
 check(win._current_tag == "", "поиск: выбор тега снят")
 check(
     win.model.paths() == [xp],

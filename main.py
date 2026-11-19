@@ -42,9 +42,12 @@ def _install_exception_logging():
 # На некоторых Wayland-сессиях (особенно под XWayland) окно не появляется;
 # принудительно используем XCB-платформу, которая стабильно показывает окно.
 os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
+# Попытка включить аппаратное декодирование видео (если бэкенд FFmpeg поддерживает)
+os.environ.setdefault("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "cuda;vaapi;dxva;d3d11va;videotoolbox")
 
 from PySide6.QtCore import Qt  # noqa: I001
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPixmap
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from qfluentwidgets import setTheme, setThemeColor, Theme
@@ -94,6 +97,8 @@ def make_app_icon() -> QPixmap:
 
 def main():
     _install_exception_logging()
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_EnableHighDpiScaling, True)
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_UseHighDpiPixmaps, True)
     app = QApplication(sys.argv)
     # OpenCV/Qt несут по копии FFmpeg: гасим сырые stderr-логи libav,
     # чтобы битые/недокачанные видео не засыпали консоль.

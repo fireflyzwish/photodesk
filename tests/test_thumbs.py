@@ -64,22 +64,22 @@ check(win.model.rowCount() == 1, "модель содержит фото")
 photo = win.model.photoAt(0)
 photo["width"], photo["height"] = 1234, 567
 photo["exif_dt"] = "2024:01:01 10:00:00"
-win.model._pixmaps.pop(str(img), None)
+win.model.thumb_cache.clear()
 win.model.setThumb(str(img), dest, 0, 0, "")
 check(win.model.photoAt(0)["width"] == 1234, "setThumb(width=0) сохранил ширину")
 check(win.model.photoAt(0)["height"] == 567, "setThumb сохранил высоту")
 check(win.model.photoAt(0)["exif_dt"] == "2024:01:01 10:00:00", "exif_dt сохранён")
-check(str(img) in win.model._pixmaps, "setThumb сохранил pixmap")
+check(win.model.thumb_cache.get(str(img), win.model.thumb_size) is not None, "setThumb сохранил pixmap")
 
 # --- модель: битый файл кэша в setThumb ----------------------------------
 bad = str(thumbs / "bad.jpg")
 with open(bad, "wb") as f:
     f.write(b"junk")
 win.model.photoAt(0)["thumb"] = bad
-win.model._pixmaps.pop(str(img), None)
+win.model.thumb_cache.clear()
 win.model.setThumb(str(img), bad, 64, 48, "")
 check(win.model.photoAt(0)["thumb"] is None, "битый кэш сбрасывает thumb в None")
-check(str(img) not in win.model._pixmaps, "битый кэш не попал в pixmap-кэш")
+check(win.model.thumb_cache.get(str(img), win.model.thumb_size) is None, "битый кэш не попал в pixmap-кэш")
 
 # --- лимит попыток и retryThumb ------------------------------------------
 ghost = str(src / "ghost.jpg")
@@ -114,7 +114,7 @@ check(ghost in m2._pending, "повторная загрузка дозапро�
 check(len(reqs2) == 2, "отправлен повторный запрос")
 
 # --- сбой записи в базу не оставляет карточку без превью ------------------
-win.model._pixmaps.pop(str(img), None)
+win.model.thumb_cache.clear()
 win.model.photoAt(0)["thumb"] = None
 
 
@@ -128,7 +128,7 @@ try:
     win._on_thumb_ready(str(img), dest, 64, 48, "")
 finally:
     win.catalog.update_photo_meta = orig_meta
-check(str(img) in win.model._pixmaps, "превью показано даже при сбое базы")
+check(win.model.thumb_cache.get(str(img), win.model.thumb_size) is not None, "превью показано даже при сбое базы")
 check(win.model.photoAt(0)["width"] == 64, "метаданные обновлены в модели")
 check(win.model.photoAt(0)["thumb"] == dest, "путь кэша обновлён")
 
@@ -177,7 +177,7 @@ check(not os.path.exists(z_dest64), "миниатюра 64px не генерир
 # кэш мельче запрошенного — только регенерация из оригинала
 small32 = str(thumbs / "z_small32.jpg")
 imaging.process_image(str(z), small32, 32)
-win.model._pixmaps.pop(str(z), None)
+win.model.thumb_cache.clear()
 win._on_thumb_requested(str(z), small32, 96)
 z_dest96 = thumb_dest_for(win.thumbs_dir, str(z), int(z.stat().st_mtime), 96)
 deadline = time.time() + 8
@@ -228,8 +228,8 @@ m3.setPhotos([{"path": str(y), "folder": str(src), "name": "y.jpg",
                "size": y.stat().st_size, "mtime": int(y.stat().st_mtime),
                "thumb": None}])
 m3.setThumb(str(y), y_dest, 40, 60, "")
-check(str(y) in m3._pixmaps, "эскиз закеширован")
-m3._pixmaps.pop(str(y), None)  # имитация вытеснения по лимиту кеша
+check(m3.thumb_cache.get(str(y), m3.thumb_size) is not None, "эскиз закеширован")
+m3.thumb_cache.clear()  # имитация вытеснения по лимиту кеша
 n_before = len(reqs3)
 m3.ensureThumb(0)
 check(len(reqs3) == n_before + 1, "ensureThumb дозапросил вытесненный эскиз")
@@ -272,9 +272,9 @@ m5.setPhotos([
 ])
 m5.setThumb(str(p1), d1, 0, 0, "")
 m5.setThumb(str(p2), d2, 0, 0, "")
-check(list(m5._pixmaps) == [str(p1), str(p2)], "порядок кеша по записи")
+check([k[0] for k in m5.thumb_cache._cache.keys()] == [str(p1), str(p2)], "порядок кеша по записи")
 m5.data(m5.index(0, 0), PhotoListModel.PixmapRole)  # видна карточка p1
-check(list(m5._pixmaps)[-1] == str(p1), "доступ перенёс pixmap в конец LRU")
+check([k[0] for k in m5.thumb_cache._cache.keys()][-1] == str(p1), "доступ перенёс pixmap в конец LRU")
 
 win.close()
 print("ALL OK" if ok else "FAILURES", flush=True)

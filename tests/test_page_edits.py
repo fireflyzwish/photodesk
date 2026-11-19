@@ -1,6 +1,7 @@
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -25,6 +26,14 @@ def check(cond, name):
 
 
 app = QApplication.instance() or QApplication([])
+
+
+def pump(seconds: float):
+    app.processEvents()
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
 tmp = Path(tempfile.mkdtemp(prefix="pd_page_"))
 
 img = Image.new("RGB", (100, 80), (255, 0, 0))
@@ -109,6 +118,7 @@ check(page.crop_btn.text() == "Выделить область", "crop button te
 # --- apply exports non-destructively to a new file
 size_before = (tmp / "a.jpg").stat().st_size
 page._apply_changes()
+pump(2.0)
 edited_path = str(tmp / "a_edited.jpg")
 check(len(edited) == 1 and edited[0] == edited_path, "photoEdited emitted (new file)")
 path_a = str(tmp / "a.jpg")

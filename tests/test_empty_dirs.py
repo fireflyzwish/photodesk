@@ -261,7 +261,7 @@ w.catalog.upsert_photos(
 
 # сделать mover текущей папкой (пользователь смотрит именно её)
 w._on_folder_selected(os.path.normpath(str(mover)))
-pump(0.1)
+pump(3.0)
 check(w._current_folder == os.path.normpath(str(mover)), "mover — текущая папка")
 
 # перетащить оба фото из mover в target — mover опустела

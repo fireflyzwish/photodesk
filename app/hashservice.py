@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QObject, Signal
 
-from app.hashing import dhash_file, sha256_file
+from app.hashing import block_hash_file, dhash_file, sha256_file
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +57,9 @@ class HashService(QObject):
         # этот замок, чтобы избежать гонки данных между потоком хеширования
         # и главным потоком приложения.
         self._pause_lock = threading.Lock()
+        self._priority_paths: list[str] = []
+        self._current_scope: str | None = None
+        self._priority_lock = threading.Lock()
 
     @property
     def running(self) -> bool:
@@ -145,6 +148,15 @@ class HashService(QObject):
 
     # ------------------------------------------------------------------ поток
 
+    def _next_batch(self, last_rowid: int) -> list[dict]:
+        with self._priority_lock:
+            prio = list(self._priority_paths)
+        if prio:
+            rows = self._catalog.hash_queue_for_paths(prio, BATCH)
+            if rows:
+                return rows
+        return self._catalog.hash_queue(last_rowid, BATCH)
+
     def _run(self) -> bool:
         """Один проход хеширования. False — были ошибки (проход прерван)."""
         _lower_priority()
@@ -178,7 +190,7 @@ class HashService(QObject):
                         self.stateChanged.emit("running")
                         # время паузы не в счёт: иначе скорость и «осталось» занижаются
                         t0 += time.monotonic() - paused_at
-                    rows = self._catalog.hash_queue(last_rowid, BATCH)
+                    rows = self._next_batch(last_rowid)
                     if not rows:
                         break
                     last_rowid = rows[-1]["rid"]
@@ -202,6 +214,14 @@ class HashService(QObject):
         return self._hash_one(row)
 
     # ------------------------------------------------------------------ пауза
+
+    def set_priority_paths(self, paths: list[str]):
+        with self._priority_lock:
+            self._priority_paths = list(paths or [])
+
+    def set_current_scope(self, scope: str | None):
+        with self._priority_lock:
+            self._current_scope = scope
 
     def update_pause_state(self, paused: bool):
         """Обновить состояние паузы из главного потока (БЕЗ гонки данных).
@@ -240,6 +260,8 @@ class HashService(QObject):
         sha = None
         if row["need_sha"]:
             sha = sha256_file(path)
-        if dh is None and sha is None:
+        # блочный хэш — дешёвый отсев для точных дубликатов
+        bh = block_hash_file(path)
+        if dh is None and sha is None and bh is None:
             return None
-        return (path, row["size"], row["mtime"], sha, dh)
+        return (path, row["size"], row["mtime"], sha, dh, bh)

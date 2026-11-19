@@ -110,12 +110,14 @@ class CorruptedPhotosPage(QWidget):
         self._pause_btn = QPushButton("Пауза")
         self._stop_btn = QPushButton("Стоп")
         self._del_btn = QPushButton("Удалить выбранные")
+        self._retry_btn = QPushButton("Повторить проверку выбранных")
         self._pause_btn.setEnabled(False)
         self._stop_btn.setEnabled(False)
         row.addWidget(self._scan_btn)
         row.addWidget(self._pause_btn)
         row.addWidget(self._stop_btn)
         row.addWidget(self._del_btn)
+        row.addWidget(self._retry_btn)
         row.addStretch(1)
         root.addLayout(row)
 
@@ -124,6 +126,7 @@ class CorruptedPhotosPage(QWidget):
         self._pause_btn.clicked.connect(self._toggle_pause)
         self._stop_btn.clicked.connect(self._stop_scan)
         self._del_btn.clicked.connect(self._delete_selected)
+        self._retry_btn.clicked.connect(self._retry_selected)
 
         # только изображения: видео и документы PIL не открывает, и они дали бы
         # ложные «испорченные»; сами пути читаются потоково в фоне, не списком
@@ -255,6 +258,10 @@ class CorruptedPhotosPage(QWidget):
 
     def _on_found(self, path):
         self._list.addItem(QListWidgetItem(path))
+        try:
+            self.catalog.add_corrupted(path)
+        except Exception:
+            logger.debug("swallowed exception", exc_info=True)
 
     def _on_finished(self):
         self._thread = None
@@ -264,6 +271,32 @@ class CorruptedPhotosPage(QWidget):
         else:
             self._status.setText(f"Готово. Найдено испорченных: {self._list.count()}")
         self._stopped = False
+
+    def _retry_selected(self):
+        from PIL import Image
+        items = self._list.selectedItems()
+        paths = [it.text() for it in items]
+        if not paths:
+            return
+        fixed = []
+        for path in paths:
+            bad = False
+            try:
+                with Image.open(path) as im:
+                    im.load()
+            except Exception:
+                bad = True
+            if not bad:
+                fixed.append(path)
+                try:
+                    self.catalog.remove_corrupted(path)
+                except Exception:
+                    logger.debug("swallowed exception", exc_info=True)
+        for path in fixed:
+            for i in range(self._list.count() - 1, -1, -1):
+                if self._list.item(i).text() == path:
+                    self._list.takeItem(i)
+        self._status.setText(f"Повторная проверка: исправлено {len(fixed)} из {len(paths)}")
 
     def _delete_selected(self):
         items = self._list.selectedItems()

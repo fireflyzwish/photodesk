@@ -2,6 +2,7 @@ import os
 import sys
 import tempfile
 import time
+import time
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -24,6 +25,14 @@ def check(cond, name):
 
 
 app = QApplication.instance() or QApplication([])
+
+
+def pump(seconds: float):
+    app.processEvents()
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
 tmp = Path(tempfile.mkdtemp(prefix="pd_mw_"))
 src_dir = tmp / "photos"
 src_dir.mkdir()
@@ -54,6 +63,7 @@ page.open(0)
 page._rotate(1)
 size_before = p.stat().st_size
 page._apply_changes()
+pump(2.0)
 
 new_p = src_dir / "x_edited.jpg"
 check(new_p.exists(), "exported file created")
