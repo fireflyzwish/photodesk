@@ -70,6 +70,7 @@ from app.presets import Preset
 from app.qt_limits import clamp_int32
 from app.scan_controller import ScanController
 from app.search_controller import SearchController
+from app.thumbnail_cache import MAX_BUDGET_MB, MIN_BUDGET_MB
 from app.ui.context_menus import ContextMenuFactory, _safe_exec, ensure_selection_on_right_click
 from app.views.file_types import ALL_FILE_EXTS, FILE_TYPE_GROUPS
 from app.views.folder_tree import FolderTree, list_icon, tag_icon, tree_icon
@@ -1295,7 +1296,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.pages)
         self.setStatusTip("Готово")
 
-        self.model = PhotoListModel(self.thumbs_dir)
+        self.model = PhotoListModel(self.thumbs_dir, budget_mb=self._thumb_ram_budget())
         self.model.catalog = self.catalog
         self.model.thumb_cache_limit = self._thumb_cache_limit()
         self.model._page_size = as_int(self.settings.value("view/prefetch_count", 2000), 2000)
@@ -2971,6 +2972,21 @@ class MainWindow(QMainWindow):
         prefetch_row.addStretch(1)
         cache_layout.addLayout(prefetch_row)
 
+        # RAM-бюджет единого кэша миниатюр (T4.5)
+        ram_row = QHBoxLayout()
+        ram_row.setSpacing(8)
+        ram_label = QLabel("Бюджет миниатюр в RAM (МБ):")
+        ram_label.setFixedWidth(200)
+        ram_row.addWidget(ram_label)
+        ram_spin = QSpinBox()
+        ram_spin.setObjectName("thumbRamBudget")
+        ram_spin.setRange(MIN_BUDGET_MB, MAX_BUDGET_MB)
+        ram_spin.setValue(self._thumb_ram_budget())
+        ram_spin.setFixedWidth(120)
+        ram_row.addWidget(ram_spin)
+        ram_row.addStretch(1)
+        cache_layout.addLayout(ram_row)
+
         # Video preview percentage - fixed width
         video_pct_row = QHBoxLayout()
         video_pct_row.setSpacing(8)
@@ -3093,6 +3109,9 @@ class MainWindow(QMainWindow):
             self.settings.setValue("thumbs/cache_mode", mode)
             self.settings.setValue("thumbs/cache_count", count_spin.value())
             self.settings.setValue("view/prefetch_count", prefetch_spin.value())
+            self.settings.setValue("thumbs/ram_budget_mb", ram_spin.value())
+            self.model.thumb_cache.set_budget(ram_spin.value())
+            self._update_cache_info_label()
             self.settings.setValue("video/preview_pct", video_pct_spin.value())
             self.settings.setValue("cache/video", self._cache_video_cb.isChecked())
             self.settings.setValue("cache/images", self._cache_images_cb.isChecked())
@@ -3170,7 +3189,10 @@ class MainWindow(QMainWindow):
                     size_str = f"{size_gb:.2f} ГБ"
                 else:
                     size_str = f"{size_mb:.1f} МБ"
-                self._cache_info_label.setText(f"Текущий размер кэша: {size_str}")
+                ram_mb = self.model.thumb_cache.budget_bytes // (1024 * 1024)
+                self._cache_info_label.setText(
+                    f"Текущий размер кэша: {size_str}  ·  в RAM: {ram_mb} МБ"
+                )
             else:
                 self._cache_info_label.setText("Кэш не создан")
         except Exception:
@@ -3403,6 +3425,12 @@ class MainWindow(QMainWindow):
             else f"Пересчитано превью: {done} видео"
         )
         self.statusBar().showMessage(text, 8000)
+
+    def _thumb_ram_budget(self) -> int:
+        """Бюджет RAM под кэш миниатюр (T4.5)."""
+        return as_int(
+            self.settings.value("thumbs/ram_budget_mb", 150), 150
+        )
 
     def _thumb_cache_limit(self) -> int:
         mode = str(self.settings.value("thumbs/cache_mode", "custom"))

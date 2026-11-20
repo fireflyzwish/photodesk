@@ -15,7 +15,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QPixmap
 
 from app.imaging import format_exif_dt, human_size, mtime_str
-from app.thumbnail_cache import ThumbnailManager
+from app.thumbnail_cache import DEFAULT_BUDGET_MB, ThumbnailManager
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +116,7 @@ class PhotoListModel(QAbstractListModel):
 
     thumbRequested = Signal(str, str, int)
 
-    def __init__(self, thumbs_dir: str, thumb_size: int = 256):
+    def __init__(self, thumbs_dir: str, thumb_size: int = 256, budget_mb: int | None = None):
         super().__init__()
         self.thumbs_dir = thumbs_dir
         self.thumb_size = thumb_size
@@ -148,8 +148,9 @@ class PhotoListModel(QAbstractListModel):
         self._pool = QThreadPool.globalInstance()
 
         # Единый кэш миниатюр (T1.2)
-        budget_mb = 150
-        self.thumb_cache = ThumbnailManager(budget_mb=budget_mb)
+        self.thumb_cache = ThumbnailManager(
+            budget_mb=DEFAULT_BUDGET_MB if budget_mb is None else budget_mb
+        )
 
         self._pending: set[str] = set()
         # path -> число попыток генерации эскиза (для ограничения повторов)
