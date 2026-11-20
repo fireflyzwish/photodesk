@@ -235,6 +235,8 @@ class CorruptedPhotosPage(QWidget):
                 except Exception:
                     logger.debug("swallowed exception", exc_info=True)
                     pass
+                # иначе главное окно не обновит дерево/счётчики после удаления
+                self.photosDeleted.emit(succeeded)
         elif chosen is remove_act:
             try:
                 thumbs = self.catalog.remove_photos([path])

@@ -59,6 +59,8 @@ SIMILAR_PHASH_TOLERANCE = 16     # мягкий pHash для режима "по�
 SEMANTIC_COSINE_MIN = 0.85         # косинусное сходство для этапа Б
 ORB_MIN_INLIERS = 15               # минимум согласованных точек ORB
 FACE_PRIORITY_BOOST = 0.05         # бонус к сходству при совпадении лиц
+# предел полного перебора пар в семантическом фоллбэке (O(n²)); выше — ANN/LSH
+MAX_SEMANTIC_FALLBACK = 3000
 
 
 @dataclass
@@ -546,6 +548,17 @@ class DuplicateSearchController(QObject):
         embeddings = {r["path"]: r["embedding"] for r in items if r["embedding"] is not None}
         if len(embeddings) < 2:
             return []
+        # Полный перебор даёт n·(n-1)/2 сравнений: при 200k эмбеддингов это
+        # 2·10^10 вызовов — поиск никогда не завершится. Пока ANN/LSH не
+        # подключён, жёстко ограничиваем область и честно пишем в лог.
+        if len(embeddings) > MAX_SEMANTIC_FALLBACK:
+            logger.warning(
+                "Семантический фоллбэк пропущен: %d эмбеддингов > лимита %d "
+                "(нужен ANN/LSH индекс)",
+                len(embeddings),
+                MAX_SEMANTIC_FALLBACK,
+            )
+            return []
 
         # Уже проверенные пары (из этапа А)
         checked = set()
@@ -721,8 +734,10 @@ class DuplicateSearchController(QObject):
     ) -> list[list[str]]:
         """Кластеризация подтверждённых пар в группы вокруг эталона.
 
-        Использует алгоритм «звезда» (как digiKam): эталон — файл с наибольшим
-        числом связей; все прямо связанные с ним входят в группу.
+        Группа — вся связная компонента. Эталон (вершина с максимальной
+        степенью) используется только для порядка. Раньше в группу брались
+        лишь прямые соседи эталона: в цепочке A–B–C–D с центром B участник D
+        молча терялся и больше не попадал в результаты.
         """
         adj: dict[str, dict[str, float]] = defaultdict(dict)
         for a, b, score, _meta in verified_pairs:
@@ -752,8 +767,7 @@ class DuplicateSearchController(QObject):
 
             # Выбираем эталон: вершина с максимальной степенью в компоненте
             center = max(comp, key=lambda v: len(adj[v]))
-            members = sorted(w for w in adj[center] if w in comp)
-            group = [center] + members
+            group = [center] + sorted(w for w in comp if w != center)
             groups.append(group)
 
         # Фильтруем группы с 1 участником (не дубликаты)

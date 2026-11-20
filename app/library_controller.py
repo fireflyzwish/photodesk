@@ -39,6 +39,8 @@ class LibraryController(QObject):
         self.search_text = ""
         self.titleChanged.emit("Все фото")
         thread = self.loader.load_overview(sort, desc)
+        if thread is None:  # загрузчик закрыт (выход из приложения)
+            return None
         thread.result.connect(lambda k, p, e, token=token: self._on_overview_loaded(k, p, e, token))
         thread.start()
         return thread
@@ -60,6 +62,8 @@ class LibraryController(QObject):
         self._sort, self._sort_desc = sort, desc
         self.titleChanged.emit(os.path.basename(os.path.normpath(path)) or path)
         thread = self.loader.load_folder(path, sort, desc, self.page_size)
+        if thread is None:  # загрузчик закрыт (выход из приложения)
+            return None
         thread.result.connect(
             lambda k, p, e, path=path, token=token, sort=sort, desc=desc:
             self._on_folder_loaded(k, p, e, path, token, sort, desc)
@@ -92,6 +96,8 @@ class LibraryController(QObject):
         title = f"Тег: {tag}" if tag else "Все теги"
         self.titleChanged.emit(title)
         thread = self.loader.load_tag(tag, sort, desc, all_tags)
+        if thread is None:  # загрузчик закрыт (выход из приложения)
+            return None
         thread.result.connect(
             lambda k, p, e, title=title, token=token: self._on_tag_loaded(k, p, e, title, token)
         )

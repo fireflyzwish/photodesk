@@ -343,7 +343,11 @@ def write_xmp_sidecar(
     desc = ET.SubElement(root, f"{{{rdf}}}Description")
     desc.set(f"{{{rdf}}}about", "")
     if rotation:
-        desc.set(f"{{{tiff}}}Orientation", str(int(rotation) % 360))
+        # tiff:Orientation — перечисление 1..8, а не градусы. Запись
+        # «90» вместо «6» не понимается Lightroom/darktable.
+        orientation = {0: 1, 90: 6, 180: 3, 270: 8}.get(int(rotation) % 360)
+        if orientation is not None:
+            desc.set(f"{{{tiff}}}Orientation", str(orientation))
     if flip_h:
         desc.set("flipH", "true")
     if flip_v:

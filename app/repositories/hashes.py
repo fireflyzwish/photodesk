@@ -54,7 +54,13 @@ class HashRepositoryMixin(CatalogBase):
                 "OR excluded.mtime != sim.file_hashes.mtime "
                 "THEN excluded.dhash "
                 "ELSE COALESCE(excluded.dhash, sim.file_hashes.dhash) END, "
-                "block_sha256=COALESCE(excluded.block_sha256, sim.file_hashes.block_sha256)",
+                # блочный хеш обязан инвалидироваться при смене файла так же,
+                # как sha256/dhash: иначе после правки файла остаётся старый
+                # block_sha256 и блочное сравнение даёт ложные совпадения
+                "block_sha256=CASE WHEN excluded.size != sim.file_hashes.size "
+                "OR excluded.mtime != sim.file_hashes.mtime "
+                "THEN excluded.block_sha256 "
+                "ELSE COALESCE(excluded.block_sha256, sim.file_hashes.block_sha256) END",
                 norm_items,
             )
             conn.commit()

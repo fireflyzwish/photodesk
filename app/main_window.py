@@ -823,8 +823,12 @@ class MainWindow(QMainWindow):
             self.photo_page.shutdown(5.0)
         except Exception:
             logger.debug("photo page shutdown failed", exc_info=True)
-        self._lib_ctrl.loader.wait(3000)
-        self._search_ctrl.loader.wait(3000)
+        # 8 с > PRAGMA busy_timeout=5000: поток, ожидавший SQLite-лок,
+        # успеет выйти до уничтожения QWidget/интерпретатора
+        if not self._lib_ctrl.loader.wait(8000):
+            logger.error("загрузки библиотеки не завершились при закрытии")
+        if not self._search_ctrl.loader.wait(8000):
+            logger.error("загрузки поиска не завершились при закрытии")
         if not self._hash_svc.stop_and_wait(10.0):
             logger.error("hash thread still running at close — data may be written after exit")
         self._stop_worker()
@@ -837,7 +841,7 @@ class MainWindow(QMainWindow):
             getattr(self, "_optimize_thread", None), 10.0, "optimize"
         )
         if self._dup_page is not None:
-            self._dup_page._stop_search()
+            self._dup_page.shutdown()
             QCoreApplication.processEvents()
         self._wait_background_thread(
             getattr(self, "_preset_thread", None), 10.0, "preset"
@@ -1179,7 +1183,11 @@ class MainWindow(QMainWindow):
 
         panel = QFrame()
         panel.setObjectName("panel")
-        panel.setFixedWidth(260)
+        # fixed width делал разделитель мёртвым и обесценивал
+        # splitter.saveState()/restoreState(): пользователь не мог изменить
+        # ширину панели, а сохранённое состояние игнорировалось
+        panel.setMinimumWidth(200)
+        panel.setMaximumWidth(480)
         panel_l = QVBoxLayout(panel)
         panel_l.setContentsMargins(8, 8, 8, 8)
         panel_l.setSpacing(6)
@@ -1283,6 +1291,7 @@ class MainWindow(QMainWindow):
 
         self.splitter.addWidget(panel)
         self.splitter.addWidget(right)
+        self.splitter.setSizes([260, 900])  # сохраняем прежнюю стартовую ширину
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
 
@@ -1793,7 +1802,11 @@ class MainWindow(QMainWindow):
         CleanupReportDialog(removed, failed, self).exec()
 
     def _startup_load(self):
-        if self._startup_done:
+        # таймер старта мог сработать уже во время закрытия: внутри closeEvent
+        # есть processEvents(), который доставляет отложенные таймеры. Повторная
+        # загрузка дерева/папки после stop()/wait() оставляет работающий QThread
+        # и роняет процесс на выходе (подтверждено регрессом test_tree_empty).
+        if self._closing or self._startup_done:
             return
         self._startup_done = True
         # восстановить дерево папок
@@ -1819,6 +1832,8 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(5000, self._maybe_start_hashing)
 
     def _rebuild_tree(self):
+        if self._closing:
+            return
         folders = self._visible_folders()
         if folders:
             self.tree.rebuild(folders, self._folder_sort, self._folder_sort_desc)
@@ -1846,6 +1861,8 @@ class MainWindow(QMainWindow):
                 self.tree.select_path(self._current_folder)
 
     def _load_overview(self):
+        if self._closing:
+            return
         self._current_folder = None
         self._current_tag = ""
         self._all_tags_view = False
@@ -1901,6 +1918,8 @@ class MainWindow(QMainWindow):
         self._update_stats_label()
 
     def _on_folder_selected(self, path: str):
+        if self._closing:
+            return
         self._current_folder = path
         self._current_tag = ""
         self._all_tags_view = False
@@ -1955,6 +1974,8 @@ class MainWindow(QMainWindow):
         self._scan_root(path, full=False, select=False)
 
     def _on_tag_selected(self, tag: str):
+        if self._closing:
+            return
         self._current_tag = tag
         self._current_folder = None
         self._search_text = ""
@@ -2038,6 +2059,8 @@ class MainWindow(QMainWindow):
         self._scan_ctrl.auto_scan()
 
     def _scan_all(self, full: bool):
+        if self._closing:
+            return
         roots = self.catalog.list_roots()
         if not roots:
             return
@@ -2076,7 +2099,7 @@ class MainWindow(QMainWindow):
 
     def _reload_current_folder(self):
         """Перечитать фото открытой папки, сохранив состояние поиска/тегов."""
-        if not self._current_folder:
+        if self._closing or not self._current_folder:
             return
         self._lib_ctrl.reload_current_folder(self._sort, self._sort_desc)
 
@@ -2563,6 +2586,8 @@ class MainWindow(QMainWindow):
             self._task_queue.remove_task("hash")
 
     def _maybe_start_hashing(self):
+        if self._closing:
+            return
         if self._hash_svc.running or not self._hash_enabled() or self._hash_cancel_requested:
             return
         self._hash_svc.start()
@@ -2815,7 +2840,7 @@ class MainWindow(QMainWindow):
         delay_row = QHBoxLayout()
         delay_row.addWidget(QLabel("Задержка старта (с):"))
         delay_spin = QSpinBox()
-        delay_spin.setRange(0, 300)
+        delay_spin.setRange(0, 3600)  # те же пределы, что в менеджере папок
         delay_spin.setValue(int(cfg["scan/startup_delay_s"]))
         delay_row.addWidget(delay_spin)
         db_layout.addLayout(delay_row)
@@ -2825,7 +2850,7 @@ class MainWindow(QMainWindow):
         interval_row = QHBoxLayout()
         interval_row.addWidget(QLabel("Интервал (мин):"))
         interval_spin = QSpinBox()
-        interval_spin.setRange(1, 120)
+        interval_spin.setRange(1, 1440)  # те же пределы, что в менеджере папок
         interval_spin.setValue(int(cfg["scan/interval_min"]))
         interval_row.addWidget(interval_spin)
         db_layout.addLayout(interval_row)
@@ -3548,9 +3573,11 @@ class MainWindow(QMainWindow):
 
     def _tags_or_tag_manager(self):
         if self._current_tag:
-            # если выбран тег — открыть диалог тегов
-            dlg = TagsDialog(self.catalog, self._current_tag, self)
-            dlg.exec()
+            # Диалог тегов принимает список ПУТЕЙ фото. Раньше сюда
+            # передавалось имя тега (строка), и TagsDialog разбивал её
+            # на отдельные символы — в диалоге было «фото» по числу букв,
+            # а по OK теги писались на мусорные пути.
+            self._open_tags_dialog(self._selected_photo_paths() or self.model.paths())
         else:
             # иначе — менеджер тегов
             dlg = TagManagerDialog(self.catalog, self)

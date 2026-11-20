@@ -173,11 +173,13 @@ class CollapsibleSplitter(QSplitter):
         self._left_collapsed = False
         self._left_widget = None
         self._left_size = 320
+        self._left_min = 0
 
     def addWidget(self, widget):
         if self.count() == 0:
             self._left_widget = widget
-            self._left_size = widget.minimumWidth() if widget.minimumWidth() > 0 else 320
+            self._left_min = widget.minimumWidth()
+            self._left_size = self._left_min or 320
         super().addWidget(widget)
 
     def createHandle(self):
@@ -189,9 +191,16 @@ class CollapsibleSplitter(QSplitter):
         if self._left_widget is None:
             return
         if self._left_collapsed:
+            # вернуть минимальную ширину ДО setSizes, иначе размер
+            # останется нулевым и панель не откроется обратно
+            if self._left_widget is not None:
+                self._left_widget.setMinimumWidth(self._left_min)
             self.setSizes([self._left_size, self.width() - self._left_size])
         else:
-            self._left_size = self.sizes()[0]
+            if self.sizes()[0] > 0:
+                self._left_size = self.sizes()[0]
+            if self._left_widget is not None:
+                self._left_widget.setMinimumWidth(0)
             self.setSizes([0, self.width()])
         self._left_collapsed = not self._left_collapsed
         # Update handle icon
@@ -268,6 +277,9 @@ class PhotoPage(QWidget):
 
         # --- TOP BAR ---
         top = QWidget()
+        # ссылка нужна _toggle_fullscreen (F11): раньше top был локальной
+        # переменной и полноэкранный режим падал с AttributeError
+        self.top = top
         top.setObjectName("editTop")
         top_l = QHBoxLayout(top)
         top_l.setContentsMargins(12, 8, 12, 8)
@@ -475,6 +487,7 @@ class PhotoPage(QWidget):
 
         # --- BODY: Collapsible splitter ---
         panel_scroll = QScrollArea()
+        self.panel_scroll = panel_scroll  # используется _toggle_fullscreen (F11)
         panel_scroll.setWidgetResizable(True)
         panel_scroll.setFrameShape(QFrame.Shape.NoFrame)
         panel_scroll.setHorizontalScrollBarPolicy(
@@ -489,8 +502,11 @@ class PhotoPage(QWidget):
         body.addWidget(self._view_stack)
         body.setStretchFactor(0, 0)
         body.setStretchFactor(1, 1)
-        body.setCollapsible(0, False)
-        body.setChildrenCollapsible(False)
+        # только левая панель схлопывается кнопкой; правая всегда видна.
+        # setChildrenCollapsible(False) запрещал обе панели, из-за чего
+        # кнопка сворачивания меняла иконку, но не размеры
+        body.setCollapsible(0, True)
+        body.setCollapsible(1, False)
         body.setSizes([320, 800])
 
         layout = QVBoxLayout(self)
@@ -1096,6 +1112,7 @@ class PhotoPage(QWidget):
     def _on_export_done(self, src_path, new_path, w, h):
         # состояние правок сбрасываем у ИСХОДНОГО файла: пользователь мог
         # уйти на другое фото, пока шёл экспорт
+        current = self._current_photo()
         if src_path:
             self._rotations.pop(src_path, None)
             self._rot_bases.pop(src_path, None)
@@ -1103,10 +1120,12 @@ class PhotoPage(QWidget):
             self._flips.pop(src_path, None)
             self._crops.pop(src_path, None)
             self._undo_stacks.pop(src_path, None)
-            if self._undo_stack is not None:
+            # _undo_stack относится к ТЕКУЩЕМУ фото, а не к экспортированному.
+            # Без этой проверки чужой экспорт обнулял стек правок того фото,
+            # на которое пользователь перешёл во время ожидания.
+            if current is not None and current.get("path") == src_path:
                 self._undo_stack = None
         self.apply_btn.setEnabled(True)
-        current = self._current_photo()
         if current is not None and current.get("path") == src_path:
             self._suppress_angle = True
             self.angle_spin.setValue(0.0)

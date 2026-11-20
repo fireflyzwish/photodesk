@@ -68,6 +68,8 @@ class SearchController(QObject):
             return
         self.titleChanged.emit(f"Поиск: {text}")
         thread = self.loader.search(text, self._sort, self._desc, None)
+        if thread is None:  # загрузчик закрыт (выход из приложения)
+            return
         thread.result.connect(
             lambda k, p, e, text=text, key=key, token=token: self._on_loaded(k, p, e, text, key, token)
         )

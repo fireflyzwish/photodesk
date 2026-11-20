@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import logging
-import resource
+import os
 import sys
 from collections import OrderedDict
 
@@ -31,6 +31,8 @@ class ThumbnailManager:
         self.hits: int = 0
         self.misses: int = 0
         self.evictions: int = 0
+        # чтобы не чистить кэш каждые 30 с после одного пика RSS
+        self._pressure_active = False
 
     @staticmethod
     def _clamp_budget(mb: int) -> int:
@@ -104,17 +106,67 @@ class ThumbnailManager:
         self._cache.clear()
         self._current_bytes = 0
 
-    def process_rss_mb(self) -> float:
-        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    @staticmethod
+    def process_rss_mb() -> float:
+        """ТЕКУЩАЯ RSS процесса в МБ, без внешних зависимостей.
+
+        resource.ru_maxrss — это *.пик* за всё время жизни процесса: он не
+        уменьшается после освобождения памяти. Использование пика приводило
+        к бесконечной очистке кэша каждые 30 с после первого же большого
+        пика (hit rate ~0, постоянная перегенерация миниатюр).
+        """
+        if sys.platform == "linux":
+            try:
+                with open("/proc/self/statm", encoding="ascii") as f:
+                    resident_pages = int(f.read().split()[1])
+                return resident_pages * os.sysconf("SC_PAGE_SIZE") / (1024 * 1024)
+            except (OSError, ValueError, IndexError):
+                pass
         if sys.platform == "darwin":
-            return rss / (1024 * 1024)
-        return rss / 1024
+            import resource  # нет /proc; лучшее из доступного без зависимостей
+            return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024 * 1024)
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+
+            class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD),
+                    ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            counters = PROCESS_MEMORY_COUNTERS()
+            counters.cb = ctypes.sizeof(counters)
+            if ctypes.windll.kernel32.GetProcessMemoryInfo(
+                ctypes.windll.kernel32.GetCurrentProcess(),
+                ctypes.byref(counters),
+                counters.cb,
+            ):
+                return counters.WorkingSetSize / (1024 * 1024)
+        return 0.0
 
     def check_memory_pressure(self, threshold_mb: float = 1500.0) -> bool:
         """При превышении порога RSS очищает кэш. Возвращает True, если сработало."""
         rss = self.process_rss_mb()
-        if rss > threshold_mb:
-            logger.warning("Memory pressure: RSS %.1f MB > %.1f MB — clearing thumbnail cache", rss, threshold_mb)
+        # гистерезис: после очистки не трогать кэш, пока RSS не упадёт
+        # заметно ниже порога — иначе каждые 30 с кэш очищается заново
+        if rss < threshold_mb * 0.9:
+            self._pressure_active = False
+        if rss > threshold_mb and not self._pressure_active:
+            self._pressure_active = True
+            logger.warning(
+                "Memory pressure: RSS %.1f MB > %.1f MB — clearing thumbnail cache",
+                rss,
+                threshold_mb,
+            )
             self.clear()
             return True
         return False

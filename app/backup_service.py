@@ -34,8 +34,16 @@ class BackupService(QObject):
     def stop(self):
         self._timer.stop()
         self._running = False
+        # закрытие: не оставлять незавершённый бэкап висящим в фоне
+        self.wait()
 
     def backup_now(self):
+        # если предыдущий бэкап ещё идёт, новый тик/кнопка не должны
+        # плодить потоки и перезаписывать тот же файл с секундным stamp'ом
+        current = getattr(self, "_thread", None)
+        if current is not None and current.is_alive():
+            logger.info("бэкап уже выполняется — тик пропущен")
+            return
         self._thread = threading.Thread(target=self._worker, daemon=True)
         self._thread.start()
 

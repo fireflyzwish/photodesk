@@ -38,6 +38,9 @@ class Worker(QObject):
         self.db_path = db_path
         self.similarity_path = similarity_path
         self._catalog = None
+        # _catalog_obj вызывается и из QThread скана, и из 4 потоков пула:
+        # без лока возможно параллельное создание Catalog(...) для одной БД
+        self._catalog_lock = threading.Lock()
         self._cancel_scan: set[str] = set()
         self._active_scans: set[str] = set()
         self._shutdown = False
@@ -89,14 +92,16 @@ class Worker(QObject):
         # ленивое создание: Catalog открывает соединение на каждый вызов,
         # поэтому безопасно использовать из потока воркера
         if self._catalog is None and self.db_path:
-            from app.catalog import Catalog
+            with self._catalog_lock:
+                if self._catalog is None:
+                    from app.catalog import Catalog
 
-            self._catalog = Catalog(
-                Path(self.db_path),
-                similarity_path=(
-                    Path(self.similarity_path) if self.similarity_path else None
-                ),
-            )
+                    self._catalog = Catalog(
+                        Path(self.db_path),
+                        similarity_path=(
+                            Path(self.similarity_path) if self.similarity_path else None
+                        ),
+                    )
         return self._catalog
 
     @Slot(str)

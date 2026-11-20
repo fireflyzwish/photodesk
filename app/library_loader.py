@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 
 from PySide6.QtCore import QObject, QThread, Signal
 
@@ -49,8 +50,14 @@ class LibraryLoader(QObject):
         # держим ссылки на все живые потоки: иначе Python соберёт QThread,
         # пока он ещё работает, и процесс упадёт
         self._threads: list[_LoadThread] = []
+        # после stop() (закрытие окна) новые задачи больше не запускаются:
+        # иначе отложенные сигналы стартуют поток уже после wait(), и Qt
+        # уничтожит работающий QThread — процесс упадёт с SIGABRT
+        self._closed = False
 
-    def _start(self, kind, fn, *args, **kwargs):
+    def _start(self, kind, fn, *args, **kwargs) -> _LoadThread | None:
+        if self._closed:
+            return None
         # мягко отменяем предыдущую задачу; wait() в UI-потоке не делаем —
         # старый поток сам завершится и его результат отсеют проверки
         if self._thread is not None and self._thread.isRunning():
@@ -61,16 +68,31 @@ class LibraryLoader(QObject):
         return self._thread
 
     def stop(self):
-        """Попросить все активные загрузки завершиться."""
+        """Попросить все активные загрузки завершиться и запретить новые."""
+        self._closed = True
         for thread in list(self._threads):
             thread.stop()
         self._threads = [t for t in self._threads if t.isRunning()]
 
-    def wait(self, ms: int = 3000):
-        """Дождаться активных загрузок (только при закрытии приложения)."""
-        for thread in list(self._threads):
-            if thread.isRunning():
-                thread.wait(ms)
+    def wait(self, ms: int = 3000) -> bool:
+        """Дождаться активных загрузок. Возвращает False, если кто-то не вышел.
+
+        Таймаут должен быть больше PRAGMA busy_timeout (5 с): поток может
+        всё ещё ждать SQLite-лок, и раньше времени destroyed QThread ронял
+        процесс на выходе.
+        """
+        deadline = time.monotonic() + ms / 1000
+        while True:
+            running = [t for t in self._threads if t.isRunning()]
+            if not running:
+                return True
+            left = deadline - time.monotonic()
+            if left <= 0:
+                for thread in running:
+                    logger.error("загрузка %s не завершилась за %d мс", thread._kind, ms)
+                return False
+            for thread in running:
+                thread.wait(max(1, int(left * 1000)))
 
     def load_overview(self, sort, desc):
         def fn(_stop=None):
@@ -87,6 +109,7 @@ class LibraryLoader(QObject):
             if _stop is not None and _stop.is_set():
                 return None
             first = self.catalog.get_photos_subtree_page(path, sort, desc, 0, page_size)
+            # folder_sections — тяжёлый SQL, проверяем отмену прямо перед ним
             if _stop is not None and _stop.is_set():
                 return None
             sections = self.catalog.folder_sections(path, sort, desc)

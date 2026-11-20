@@ -169,17 +169,27 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
             """
         )
         conn.commit()
-        # Бэкап перед миграциями (только если схема устарела) — защита от потери данных
-        try:
-            ver = conn.execute("PRAGMA user_version").fetchone()[0]
-            if ver < 7:
-                self.backup()
-        except Exception:
-            logger.warning("pre-migration backup failed", exc_info=True)
+        # Бэкап перед ЛЮБОЙ отложенной перестройкой схемы, а не только до v7:
+        # миграции идут до v10, а _migrate_similarity() DROP-ает legacy-таблицы
+        # даже на свежей версии. Жёсткое правило §2.4 beam.md: без копии нельзя.
         from app.migrations import MigrationRunner
 
         runner = MigrationRunner(conn, self.db_path)
-        runner.apply_all(self._migrations())
+        migrations = self._migrations()
+        need_backup = runner.current_version() < max((m.version for m in migrations), default=0)
+        if not need_backup:
+            need_backup = any(
+                conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                ).fetchone()
+                for table in _SIM_TABLES
+            )
+        if need_backup:
+            try:
+                self.backup()
+            except Exception:
+                logger.warning("pre-migration backup failed", exc_info=True)
+        runner.apply_all(migrations)
         self._migrate_similarity(conn)
         self._ensure_fts(conn)
         conn.close()
@@ -552,8 +562,12 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
             def up(conn):
                 try:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
-                except sqlite3.OperationalError:
-                    pass  # колонка уже есть — идемпотентно
+                except sqlite3.OperationalError as exc:
+                    # только «дубль колонки» — идемпотентность; остальные
+                    # ошибки (диск, блокировка) нельзя проглатывать: иначе
+                    # версия миграции пишется, а колонки нет, и откат невозможен
+                    if "duplicate column name" not in str(exc).lower():
+                        raise
             return up
 
         return [

@@ -815,6 +815,16 @@ class DuplicatesPage(QWidget):
     def _stop_search(self):
         self._stop_new_search()
 
+    def shutdown(self):
+        """Только при выходе: остановить поиск и закрыть пул миниатюр.
+
+        ThreadPoolExecutor без shutdown() держит потоки до конца процесса;
+        уже запущенные задачи продолжают эмитить сигналы в отключённую
+        модель, а atexit ждёт всю накопленную очередь.
+        """
+        self._stop_search()
+        self._thumb_pool.shutdown(wait=False, cancel_futures=True)
+
     def _load_cached_results(self, allow_partial: bool = True) -> bool:
         """Показать сохранённый результат для текущей области.
 

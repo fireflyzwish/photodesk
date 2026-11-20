@@ -1,8 +1,11 @@
 """Репозиторий фото (mixin для Catalog)."""
 
+import logging
 import os
 import sqlite3
 import time
+
+logger = logging.getLogger(__name__)
 
 from app.paths import _is_under, _like_prefix, _norm
 from app.repositories.base import CatalogBase
@@ -733,7 +736,10 @@ class PhotoRepositoryMixin(CatalogBase):
                 sql = (
                     f"SELECT p.* FROM photos p "
                     f"JOIN photos_fts f ON f.rowid = p.rowid "
-                    f"WHERE f MATCH ? AND {ext_fts} "
+                    # FTS5 требует в левой части MATCH имя таблицы, а не алиас:
+                    # `f MATCH ?` даёт "no such column: f" и поиск молча
+                    # уходит в медленный LIKE-фолбэк, не используя индекс.
+                    f"WHERE photos_fts MATCH ? AND {ext_fts} "
                     f"ORDER BY {order}"
                 )
                 params = (phrase,) + ext_fts_params
@@ -742,8 +748,11 @@ class PhotoRepositoryMixin(CatalogBase):
                     params = params + (limit, offset)
                 try:
                     rows = conn.execute(sql, params).fetchall()
-                except sqlite3.Error:
-                    # резерв при проблемах FTS: тот же поиск через LIKE
+                except sqlite3.Error as exc:
+                    # резерв при проблемах FTS: тот же поиск через LIKE.
+                    # Ошибку логируем — иначе неисправный индекс невозможно
+                    # заметить по медленному поиску на большой базе.
+                    logger.warning("FTS-поиск недоступен, fallback на LIKE: %s", exc, exc_info=True)
                     esc = q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
                     like = f"%{esc}%"
                     sql = like_sql(
