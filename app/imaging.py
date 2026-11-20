@@ -16,8 +16,8 @@ warnings.simplefilter("ignore", Image.DecompressionBombWarning)
 warnings.filterwarnings("ignore", module="PIL.TiffImagePlugin")
 warnings.filterwarnings("ignore", message=".*Corrupt EXIF data.*")
 warnings.filterwarnings("ignore", message=".*Tag data larger than file.*")
-from pathlib import Path
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
 VIDEO_EXTS = {".mp4", ".avi", ".mkv", ".mov", ".wmv", ".flv"}
@@ -234,7 +234,13 @@ def export_edits(
     im, fmt, src, save_kwargs = _render_edits(path, rotation, flip_h, flip_v, crop)
 
     if output_path is None:
-        output_path = str(src.with_name(src.stem + "_edited" + src.suffix))
+        base = src.with_name(src.stem + "_edited")
+        out = base.with_name(base.name + src.suffix)
+        n = 2
+        while out.exists():  # не перезаписываем предыдущий результат
+            out = base.with_name(f"{base.name}-{n}{src.suffix}")
+            n += 1
+        output_path = str(out)
 
     out = Path(output_path)
     tmp = out.with_name(out.name + ".pdtmp")

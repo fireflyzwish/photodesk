@@ -136,7 +136,6 @@ class ThumbnailManager:
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
-        self.put(path, size.width() + size.height(), scaled) if False else None
         # store under scaled key
         sz = scaled.width() * scaled.height() * 4
         if key in self._cache:

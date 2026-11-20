@@ -1,5 +1,4 @@
 import logging
-from collections import OrderedDict
 
 from PySide6.QtCore import (
     QItemSelectionModel,
@@ -167,14 +166,12 @@ class CardDelegate(QStyledItemDelegate):
 
         QTimer.singleShot(0, fire)
 
-    def _scaled_for(self, pm: QPixmap, size: QSize) -> QPixmap:
-        """Масштабирование через единый ThumbnailManager."""
+    def _scaled_for(self, pm: QPixmap, size: QSize, photo_path: str | None = None) -> QPixmap:
+        """Масштабирование через единый ThumbnailManager (ключ — путь фото)."""
         model = self.parent().model() if hasattr(self.parent(), "model") else None
-        path = None
-        # попытаться получить путь из индекса невозможен здесь; используем cacheKey как ключ
         tm = getattr(model, "thumb_cache", None)
-        if tm is not None:
-            return tm.get_scaled(str(pm.cacheKey()), size, pm)
+        if tm is not None and photo_path:
+            return tm.get_scaled(photo_path, size, pm)
         return pm.scaled(
             size,
             Qt.AspectRatioMode.KeepAspectRatio,
@@ -216,7 +213,8 @@ class CardDelegate(QStyledItemDelegate):
 
         img_box = rect.adjusted(PAD, PAD, -PAD, -(TEXT_ZONE - 6))
         if pm is not None and not pm.isNull():
-            scaled = self._scaled_for(pm, img_box.size())
+            photo_path = index.data(PhotoListModel.PathRole) or ""
+            scaled = self._scaled_for(pm, img_box.size(), photo_path)
             x = img_box.x() + (img_box.width() - scaled.width()) / 2
             y = img_box.y() + (img_box.height() - scaled.height()) / 2
             painter.drawPixmap(int(x), int(y), scaled)
@@ -434,11 +432,33 @@ class PhotoGridView(QListView):
         return super().eventFilter(obj, event)
 
     def _on_hover_prefetch(self):
-        # prefetch миниатюр для видимых карточек (hover)
-        try:
-            self.model.request_thumbs([])
-        except Exception:
-            pass
+        """T1.10: догрузить миниатюры видимых карточек и одного ряда ниже."""
+        model = self.model()
+        if model is None or not hasattr(model, "photoAt"):
+            return
+        rect = self.viewport().rect()
+        if rect.isEmpty():
+            return
+        first = self.indexAt(rect.topLeft())
+        if not first.isValid():
+            first = self.indexAt(rect.center())
+        if not first.isValid():
+            return
+        bottom = rect.bottom() + max(64, rect.height() // 3)
+        photos: list[dict] = []
+        row = first.row()
+        total = model.rowCount()
+        while row < total:
+            cell = self.visualRect(model.index(row, 0))
+            if cell.isValid() and cell.top() > bottom:
+                break
+            if cell.isValid() and cell.intersects(self.viewport().rect()):
+                photo = model.photoAt(row)
+                if photo:
+                    photos.append(photo)
+            row += 1
+        # за кадром request_thumbs убирает уже загруженные/isolated записи
+        model.request_thumbs(photos)
 
     # -------------------------------------------------------------------- клики
     def mousePressEvent(self, event):

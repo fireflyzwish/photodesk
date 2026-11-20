@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QSettings
-from PySide6.QtGui import QKeySequence
-
 
 DEFAULTS = {
     "open_folder": "Ctrl+O",

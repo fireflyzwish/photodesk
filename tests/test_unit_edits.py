@@ -62,3 +62,12 @@ def test_export_edits_non_destructive(tmp_path: Path):
     assert (w, h) == (48, 64)
     # оригинал остался 64x48
     assert Image.open(src).size == (64, 48)
+
+def test_export_edits_never_overwrites_previous_result(tmp_path: Path):
+    src = tmp_path / "a.jpg"
+    _make(src)
+    _w, _h, first = export_edits(str(src), rotation=90)
+    _w, _h, second = export_edits(str(src), rotation=180)
+    assert first != second
+    assert Path(first).exists() and Path(second).exists()
+    assert Path(second).name == "a_edited-2.jpg"

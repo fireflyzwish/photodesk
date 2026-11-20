@@ -1,6 +1,9 @@
+import hashlib
 import logging
+import os
+import tempfile
 
-from PySide6.QtCore import QThread, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QRectF, QSize, Qt, QThread, Signal
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -25,12 +28,7 @@ from qfluentwidgets import CaptionLabel, PushButton
 
 from app import theme
 from app.commands import CropCommand, FlipCommand, RotateCommand, UndoStack
-import hashlib
-import os
-import tempfile
-
-from app.imaging import export_edits, format_exif_dt, human_size, mtime_str, write_xmp_sidecar
-from app.imaging import process_image as _process_image
+from app.imaging import format_exif_dt, human_size, mtime_str
 from app.models import PhotoListModel
 from app.qt_limits import clamp_int32
 from app.views.photo_view import PhotoGraphicsView
@@ -206,7 +204,7 @@ class CollapsibleSplitter(QSplitter):
 
 class _ExportThread(QThread):
     progress = Signal(int)
-    done = Signal(str, int, int)  # path, w, h
+    done = Signal(str, str, int, int)  # source path, new path, w, h
     failed = Signal(str)
     cancelled = Signal()
 
@@ -233,7 +231,7 @@ class _ExportThread(QThread):
             if self._cancel:
                 self.cancelled.emit()
                 return
-            self.done.emit(out, w, h)
+            self.done.emit(self.path, out, w, h)
         except RuntimeError as e:
             if "cancelled" in str(e):
                 self.cancelled.emit()
@@ -555,9 +553,19 @@ class PhotoPage(QWidget):
         self.model.dataChanged.connect(self._on_model_data_changed)
 
         from PySide6.QtGui import QKeySequence, QShortcut
-        QShortcut(QKeySequence("Ctrl+Z"), self).activated.connect(self._undo)
-        QShortcut(QKeySequence("Ctrl+Y"), self).activated.connect(self._redo)
+        self._undo_shortcut = QShortcut(QKeySequence("Ctrl+Z"), self)
+        self._undo_shortcut.activated.connect(self._undo)
+        self._redo_shortcut = QShortcut(QKeySequence("Ctrl+Y"), self)
+        self._redo_shortcut.activated.connect(self._redo)
         QShortcut(QKeySequence("Ctrl+Shift+Z"), self).activated.connect(self._redo)
+
+    def set_keymap(self, km: dict[str, str]):
+        """Применить настраиваемые шорткаты undo/redo (T3.7)."""
+        from PySide6.QtGui import QKeySequence
+        for key, shortcut in (("undo", self._undo_shortcut), ("redo", self._redo_shortcut)):
+            seq = QKeySequence(km.get(key, ""))
+            if not seq.isEmpty():
+                shortcut.setKey(seq)
 
     # --- Seek slider mouse event overrides for click-to-seek ---
     def _undo(self):
@@ -666,6 +674,13 @@ class PhotoPage(QWidget):
     def applyTheme(self):
         """Перечитать палитру темы (фон просмотрщика и т.п.)."""
         self.view.setBackgroundBrush(theme.color("viewer_bg"))
+
+    def shutdown(self, ms: int = 5000):
+        """Отменить и дождаться экспорта (вызывается при выходе из приложения)."""
+        thread = getattr(self, "_export_thread", None)
+        if thread is not None and thread.isRunning():
+            thread.cancel()
+            thread.wait(ms)
 
     def closeEvent(self, event):
         """Освободить ресурсы медиаплеера при закрытии страницы."""
@@ -1024,21 +1039,25 @@ class PhotoPage(QWidget):
         self._export_thread.cancelled.connect(self._on_export_cancelled)
         self._export_thread.start()
 
-    def _on_export_done(self, new_path, w, h):
-        path = self._current_photo()["path"] if self._current_photo() else None
-        if path:
-            self._rotations.pop(path, None)
-            self._rot_bases.pop(path, None)
-            self._rot_fines.pop(path, None)
-            self._flips.pop(path, None)
-            self._crops.pop(path, None)
-            self._undo_stacks.pop(path, None)
-            self._undo_stack = None
-        self._suppress_angle = True
-        self.angle_spin.setValue(0.0)
-        self._suppress_angle = False
+    def _on_export_done(self, src_path, new_path, w, h):
+        # состояние правок сбрасываем у ИСХОДНОГО файла: пользователь мог
+        # уйти на другое фото, пока шёл экспорт
+        if src_path:
+            self._rotations.pop(src_path, None)
+            self._rot_bases.pop(src_path, None)
+            self._rot_fines.pop(src_path, None)
+            self._flips.pop(src_path, None)
+            self._crops.pop(src_path, None)
+            self._undo_stacks.pop(src_path, None)
+            if self._undo_stack is not None:
+                self._undo_stack = None
         self.apply_btn.setEnabled(True)
-        self.view.load(new_path)
+        current = self._current_photo()
+        if current is not None and current.get("path") == src_path:
+            self._suppress_angle = True
+            self.angle_spin.setValue(0.0)
+            self._suppress_angle = False
+            self.view.load(new_path)
         self.photoEdited.emit(new_path)
 
     def _on_export_failed(self, msg):

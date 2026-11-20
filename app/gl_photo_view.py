@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import Qt, QSize
-from PySide6.QtGui import QImage, QPixmap, QOpenGLShader, QOpenGLShaderProgram
+from PySide6.QtGui import QImage
+from PySide6.QtOpenGL import QOpenGLShader, QOpenGLShaderProgram
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
@@ -64,8 +64,7 @@ class _GLWidget(QOpenGLWidget):
         self.update()
 
     def initializeGL(self):
-        from PySide6.QtOpenGL import QOpenGLBuffer, QOpenGLVertexArrayObject
-        from PySide6.QtGui import QOpenGLShader, QOpenGLShaderProgram
+        from PySide6.QtOpenGL import QOpenGLBuffer
         gl = self.context().functions() if self.context() else None
         if gl is None:
             return
@@ -149,7 +148,6 @@ class GLPhotoView(QWidget):
     @staticmethod
     def is_available() -> bool:
         try:
-            from PySide6.QtOpenGLWidgets import QOpenGLWidget
             return True
         except Exception:
             return False
