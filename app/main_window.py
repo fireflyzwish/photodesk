@@ -56,22 +56,20 @@ from qfluentwidgets import setThemeColor as setFluentThemeColor
 
 from app import feed as feed_mod
 from app import imaging, scan_settings, theme
-from app.backup_service import BackupService
 from app.app_state import AppState
-from app.keymap import load_keymap, save_keymap
-from app.library_controller import LibraryController
-from app.presets import Preset, Preset as _Preset
-from app.library_loader import LibraryLoader
-from app.search_controller import SearchController
+from app.backup_service import BackupService
 from app.catalog import Catalog
 from app.config import as_int, settings
 from app.fsutil import move_to_recycle_bin, remove_empty_parents
 from app.hashservice import HashService
+from app.keymap import load_keymap, save_keymap
+from app.library_controller import LibraryController
 from app.models import ROW_PHOTO, PhotoListModel
 from app.paths import _is_under
 from app.presets import Preset
 from app.qt_limits import clamp_int32
 from app.scan_controller import ScanController
+from app.search_controller import SearchController
 from app.ui.context_menus import ContextMenuFactory, _safe_exec, ensure_selection_on_right_click
 from app.views.file_types import ALL_FILE_EXTS, FILE_TYPE_GROUPS
 from app.views.folder_tree import FolderTree, list_icon, tag_icon, tree_icon
@@ -687,10 +685,6 @@ class MainWindow(QMainWindow):
         self._mem_timer.timeout.connect(self._check_memory_pressure)
         self._mem_timer.start()
 
-        self._loader = LibraryLoader(self.catalog, self)
-        self._loader_thread = None
-        self._search_cache = {}
-
         # Фоновая проверка целостности БД при старте (не блокирует UI)
         def _integrity_bg():
             try:
@@ -791,6 +785,17 @@ class MainWindow(QMainWindow):
         # tree_mode сохраняет _set_tree_mode: из self.tree.mode нельзя —
         # в режиме «теги» дерево остаётся в прежнем режиме и затёрло бы выбор
         self._scan_ctrl.stop()
+        # отменяем и дожидаемся фоновых загрузок библиотеки и экспорта,
+        # иначе QThread уничтожается работающим и процесс падает на выходе
+        self._lib_ctrl.stop()
+        self._search_ctrl.stop()
+        self.model.stop_fetching()
+        try:
+            self.photo_page.shutdown(5.0)
+        except Exception:
+            logger.debug("photo page shutdown failed", exc_info=True)
+        self._lib_ctrl.loader.wait(3000)
+        self._search_ctrl.loader.wait(3000)
         if not self._hash_svc.stop_and_wait(10.0):
             logger.error("hash thread still running at close — data may be written after exit")
         self._stop_worker()
@@ -805,6 +810,9 @@ class MainWindow(QMainWindow):
         if self._dup_page is not None:
             self._dup_page._stop_search()
             QCoreApplication.processEvents()
+        self._wait_background_thread(
+            getattr(self, "_preset_thread", None), 10.0, "preset"
+        )
         corrupted = getattr(self, "_corrupted_page", None)
         if corrupted is not None:
             try:
@@ -946,19 +954,24 @@ class MainWindow(QMainWindow):
 
     def _build_menu(self):
         bar = self.menuBar()
+        # действия, чьи шорткаты настраиваются (T3.7)
+        self._key_actions: dict[str, QAction] = {}
 
         file_menu = bar.addMenu("Файл")
         open_act = QAction("Открыть папку…", self)
+        self._key_actions["open_folder"] = open_act
         open_act.setShortcut(QKeySequence("Ctrl+O"))
         open_act.triggered.connect(self._open_folder_dialog)
         file_menu.addAction(open_act)
         file_menu.addSeparator()
         del_act = QAction("Удалить выбранное", self)
+        self._key_actions["delete_selected"] = del_act
         del_act.setShortcut(QKeySequence("Delete"))
         del_act.triggered.connect(self._delete_selected)
         file_menu.addAction(del_act)
         file_menu.addSeparator()
         exit_act = QAction("Выход", self)
+        self._key_actions["exit"] = exit_act
         exit_act.setShortcut(QKeySequence("Ctrl+Q"))
         exit_act.triggered.connect(self.close)
         file_menu.addAction(exit_act)
@@ -1249,7 +1262,6 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.pages)
         self.setStatusTip("Готово")
 
-        print("BUILD_UI_MODEL", flush=True)
         self.model = PhotoListModel(self.thumbs_dir)
         self.model.catalog = self.catalog
         self.model.thumb_cache_limit = self._thumb_cache_limit()
@@ -1261,11 +1273,11 @@ class MainWindow(QMainWindow):
         self._lib_ctrl = LibraryController(self.catalog, self.model, self)
         self._search_ctrl = SearchController(self.catalog, self.model, self)
         self.app_state = AppState(self)
-        self._lib_ctrl.overviewReady.connect(lambda p, s: (self.model.setPhotos(p), self.model.setSections(s), self._update_stats_label()))
-        self._lib_ctrl.folderReady.connect(lambda path, p, s: (self.model.setPhotos(p), self.model.setSections(s), self._update_stats_label()))
-        self._lib_ctrl.tagReady.connect(lambda title, p: (self.model.setPhotos(p), self.model.setSections({}), self._update_stats_label()))
+        self._lib_ctrl.overviewReady.connect(self._apply_overview)
+        self._lib_ctrl.folderReady.connect(self._apply_folder_view)
+        self._lib_ctrl.tagReady.connect(self._apply_tag_view)
         self._lib_ctrl.titleChanged.connect(lambda t: self._panel_title.setText(t))
-        self._search_ctrl.searchReady.connect(lambda text, p, s: (setattr(self, "_search_folders", self._search_ctrl.search_folders), setattr(self, "_search_match_counts", self._search_ctrl.search_match_counts), self.model.setPhotos(p), self.model.setSections(s), self._update_stats_label()))
+        self._search_ctrl.searchReady.connect(self._apply_search_results)
         self._search_ctrl.titleChanged.connect(lambda t: self._panel_title.setText(t))
         self.grid.setModel(self.model)
         self.grid.verticalScrollBar().valueChanged.connect(
@@ -1281,6 +1293,7 @@ class MainWindow(QMainWindow):
         self.photo_page.currentIndexChanged.connect(self._on_photo_index_changed)
         self.photo_page.photoEdited.connect(self._on_photo_edited)
         self.pages.addWidget(self.photo_page)
+        self._apply_keymap()
 
         self._current_folder: str | None = None
         self._current_tag = ""  # выбранный тег панели ('' — не выбран)
@@ -1512,8 +1525,9 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Готово", "База данных оптимизирована")
 
     def _apply_preset_batch(self):
-        from PySide6.QtWidgets import QInputDialog, QMessageBox
         from pathlib import Path
+
+        from PySide6.QtWidgets import QInputDialog, QMessageBox
         preset_dir = Path.home() / ".photodesk" / "presets"
         presets = Preset.list_presets(preset_dir)
         if not presets:
@@ -1529,22 +1543,63 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Пресеты", "Выделите фото.")
             return
 
-        def worker():
-            from app.imaging import export_edits
-            done = 0
-            for p in paths:
-                try:
-                    export_edits(p, preset.rotation, preset.flip_h, preset.flip_v, preset.crop)
-                    done += 1
-                except Exception:
-                    logger.debug("preset apply failed: %s", p, exc_info=True)
-            try:
-                self.statusBar().showMessage(f"Пресет применён: {done}/{len(paths)}", 8000)
-            except Exception:
-                pass
+        class _BatchExportThread(QThread):
+            done = Signal(int, int, object)  # ok, failed, produced paths
 
-        import threading
-        threading.Thread(target=worker, daemon=True).start()
+            def __init__(self, paths, preset, parent=None):
+                super().__init__(parent)
+                self._paths = list(paths)
+                self._preset = preset
+
+            def run(self):
+                from app.imaging import export_edits
+                produced: list[str] = []
+                failed = 0
+                for path in self._paths:
+                    try:
+                        _w, _h, out = export_edits(
+                            path,
+                            self._preset.rotation,
+                            self._preset.flip_h,
+                            self._preset.flip_v,
+                            self._preset.crop,
+                        )
+                        produced.append(out)
+                    except Exception:
+                        logger.debug("preset apply failed: %s", path, exc_info=True)
+                        failed += 1
+                self.done.emit(len(produced), failed, produced)
+
+        thread = _BatchExportThread(paths, preset, self)
+        thread.done.connect(self._on_preset_batch_done)
+        self._preset_thread = thread
+        thread.start()
+
+    def _on_preset_batch_done(self, ok: int, failed: int, produced):
+        # файлы созданы в фоне — регистрируем их в каталоге в UI-потоке
+        rows = []
+        for path in produced or []:
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            rows.append({
+                "path": path,
+                "folder": os.path.dirname(path),
+                "name": os.path.basename(path),
+                "size": int(st.st_size),
+                "mtime": int(st.st_mtime),
+            })
+        if rows:
+            try:
+                self.catalog.upsert_photos(rows)
+            except Exception:
+                logger.warning("preset batch: catalog upsert failed", exc_info=True)
+            self._refresh_current_view()
+        msg = f"Пресет применён: {ok} из {ok + failed}"
+        if failed:
+            msg += f" (ошибок: {failed})"
+        self.statusBar().showMessage(msg, 8000)
 
     def _check_memory_pressure(self):
         try:
@@ -1571,14 +1626,26 @@ class MainWindow(QMainWindow):
         n = compress_old_thumbs(self.thumbs_dir, days=30)
         self.statusBar().showMessage(f"Сжато миниатюр: {n}", 5000)
 
+    def _apply_keymap(self):
+        """Применить сохранённые шорткаты к действиям и редактору."""
+        from app.keymap import load_keymap
+        km = load_keymap(self.settings)
+        for key, action in getattr(self, "_key_actions", {}).items():
+            seq = QKeySequence(km.get(key, ""))
+            if not seq.isEmpty():
+                action.setShortcut(seq)
+        if hasattr(self, "photo_page") and hasattr(self.photo_page, "set_keymap"):
+            self.photo_page.set_keymap(km)
+
     def _edit_keymap(self):
         from PySide6.QtWidgets import QInputDialog
         km = load_keymap(self.settings)
         for k in km:
             val, ok = QInputDialog.getText(self, "Шорткат", f"{k}:", text=km[k])
-            if ok:
+            if ok and not QKeySequence(val).isEmpty():
                 km[k] = val
         save_keymap(self.settings, km)
+        self._apply_keymap()  # без этого настройки сохранялись, но не работали
         self.statusBar().showMessage("Шорткаты сохранены", 5000)
 
     def _backup_now(self):
@@ -1724,6 +1791,8 @@ class MainWindow(QMainWindow):
         self._current_folder = None
         self._current_tag = ""
         self._all_tags_view = False
+        self._search_text = ""
+        self._search_ctrl.cancel()
         self._clear_tree_selection()
         self.tag_panel.selectTagSilently("")
         self._panel_title.setText("Все фото")
@@ -1750,7 +1819,11 @@ class MainWindow(QMainWindow):
         if not photos:
             self.stats_label.setText("")
             return
-        self.stats_label.setText(feed_mod.stats_text(photos, self._view_elapsed))
+        text = feed_mod.stats_text(photos, self._view_elapsed)
+        total = self.model.totalCount()
+        if total > len(photos):
+            text = f"{text}  ·  загружено {len(photos)} из {total}"
+        self.stats_label.setText(text)
 
     def _update_scan_indicator(self):
         if self._reading_dirs:
@@ -1773,25 +1846,43 @@ class MainWindow(QMainWindow):
         self._current_folder = path
         self._current_tag = ""
         self._all_tags_view = False
+        self._search_text = ""
         self.tag_panel.selectTagSilently("")
-        # Get photos for this folder (including subfolders for Picasa-style sections)
-        self._panel_title.setText(os.path.basename(path) or path)
+        self._panel_title.setText(os.path.basename(os.path.normpath(path)) or path)
         self.stack.setCurrentWidget(self.grid)
         self.stats_bar.show()
-        self._lib_ctrl.on_folder_selected(path, self._sort, self._sort_desc, self._build_folder_sections)
+        self._lib_ctrl.on_folder_selected(path, self._sort, self._sort_desc)
 
-    def _on_folder_loaded(self, kind, payload, extra, path):
-        if kind != "folder" or payload is None:
-            return
-        photos = payload
-        sections = self._build_folder_sections(path)
-        self.model.setPhotos(photos)
-        self.model.setSections(sections)
+    def _apply_folder_view(self, path, first_page, total, sections, pager):
+        """Применить результат фоновой загрузки папки (первая страница)."""
+        if path != self._current_folder:
+            return  # ответ устаревшего запроса
+        self.model.setVirtualSource(pager, total, async_fetch=True)
+        self.model.setSections(sections or {})
         self._update_stats_label()
+        # T5.2: приоритет хеширования — фото открытой папки
         try:
-            self._hash_svc.set_priority_paths([p["path"] for p in photos if isinstance(p, dict)])
+            self._hash_svc.set_priority_paths(
+                [p["path"] for p in first_page if isinstance(p, dict)]
+            )
         except Exception:
-            pass
+            logger.debug("set_priority_paths failed", exc_info=True)
+        self._request_visible_thumbs()
+
+    def _apply_overview(self, photos, sections):
+        if self._current_folder or self._current_tag or self._search_text.strip():
+            return  # пользователь уже ушёл из обзора
+        self.model.setPhotos(photos)
+        self.model.setSections(sections or {})
+        self._update_stats_label()
+
+    def _apply_tag_view(self, title, photos):
+        if self._current_folder or not (self._current_tag or self._all_tags_view):
+            return
+        self.model.setPhotos(photos)
+        self.model.setSections({})
+        self._panel_title.setText(title)
+        self._update_stats_label()
 
     def _load_folder(self, path: str, scan: bool = True):
         """Показать папку из базы и (по умолчанию) обновить её быстрым сканом."""
@@ -1825,51 +1916,6 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(self.grid)
         self.stats_bar.show()
         self._lib_ctrl.on_tag_selected(tag, self._sort, self._sort_desc, self._all_tags_view)
-
-    def _on_tag_loaded(self, kind, payload, extra, title):
-        if kind != "tag" or payload is None:
-            return
-        photos = payload
-        self.model.setPhotos(photos)
-        self.model.setSections({})
-        self._update_stats_label()
-        self._panel_title.setText(title)
-
-    def _build_folder_sections(self, folder: str) -> dict:
-        """Build section headers for Picasa-style folder view."""
-        # Get photos for this folder subtree
-        photos = self.catalog.get_photos_subtree(folder, self._sort, self._sort_desc)
-        if not photos:
-            return {}
-        
-        # Get child folders with their photo counts
-        children = self.catalog.subfolder_counts(folder)
-        if not children:
-            return {}
-        
-        # Build a map of folder -> start index in photos list
-        # For each child, find the first photo that belongs to it
-        folder_to_first_idx = {}
-        for idx, photo in enumerate(photos):
-            photo_folder = photo.get("folder", "")
-            if photo_folder not in folder_to_first_idx:
-                folder_to_first_idx[photo_folder] = idx
-        
-        # Build sections dict: position -> section info
-        sections = {}
-        for child in children:
-            child_path = child["path"]
-            child_name = child["name"]
-            child_count = child["count"]
-            if child_path in folder_to_first_idx:
-                pos = folder_to_first_idx[child_path]
-                sections[pos] = {
-                    "name": child_name,
-                    "path": child_path,
-                    "count": child_count,
-                }
-        
-        return sections
 
     def _on_tags_changed(self):
         # перерисовать дерево тегов
@@ -1972,11 +2018,9 @@ class MainWindow(QMainWindow):
 
     def _reload_current_folder(self):
         """Перечитать фото открытой папки, сохранив состояние поиска/тегов."""
-        path = self._current_folder
-        if not path:
+        if not self._current_folder:
             return
-        self._panel_title.setText(os.path.basename(path) or path)
-        self._lib_ctrl.on_folder_selected(path, self._sort, self._sort_desc, self._build_folder_sections)
+        self._lib_ctrl.reload_current_folder(self._sort, self._sort_desc)
 
     def _on_root_folders_scanned(self, root: str):
         self._scanning_roots.discard(root)
@@ -2134,6 +2178,18 @@ class MainWindow(QMainWindow):
         except OSError:
             logger.debug("edited file vanished: %s", path, exc_info=True)
             return
+        # экспорт создаёт НОВЫЙ файл: без строки в каталоге он не появится
+        # в сетке и не будет найден поиском
+        try:
+            self.catalog.upsert_photos([{
+                "path": path,
+                "folder": os.path.dirname(path),
+                "name": os.path.basename(path),
+                "size": size,
+                "mtime": mtime,
+            }])
+        except Exception:
+            logger.warning("could not add edited file to catalog: %s", path, exc_info=True)
         old_thumb = self.model.invalidatePhoto(path, size, mtime)
         if old_thumb:
             try:
@@ -2145,6 +2201,8 @@ class MainWindow(QMainWindow):
         except Exception:
             logger.debug("catalog stat update failed for %s", path, exc_info=True)
         self._update_stats_label()
+        if self._current_folder and not self._search_text.strip():
+            self._lib_ctrl.reload_current_folder(self._sort, self._sort_desc)
 
     def _open_folder_in_explorer(self, path: str):
         path = os.path.normpath(path)
@@ -2312,8 +2370,9 @@ class MainWindow(QMainWindow):
 
     def _on_search_text_changed(self, text: str):
         self._search_text = text
-        # Empty text triggers immediate search (clearing)
+        # Пустое поле — мгновенно выходим из поиска, не дожидаясь дебаунса
         if not text.strip():
+            self._search_timer.stop()
             self._flush_search()
         else:
             self._search_timer.start()
@@ -2331,25 +2390,22 @@ class MainWindow(QMainWindow):
         self._panel_title.setText(f"Поиск: {text}")
         self.stack.setCurrentWidget(self.grid)
         self.stats_bar.show()
-        self._search_ctrl.schedule(text)
+        self._search_ctrl.schedule(text, self._sort, self._sort_desc)
 
     def _on_search(self, text: str):
         """Совместимость: делегирует в контроллер."""
         self._search_text = (text or "").strip()
         self._flush_search()
 
-    def _on_search_loaded(self, kind, payload, extra, text):
-        if kind != "search" or payload is None:
-            return
-        results = payload
-        self._search_cache[text] = results
+    def _apply_search_results(self, text, photos, sections):
+        if not self._search_text.strip() or text != self._search_text.strip():
+            return  # ответ устаревшего поиска
         self._search_folders = self._search_ctrl.search_folders
         self._search_match_counts = self._search_ctrl.search_match_counts
-        photos, sections = feed_mod.group_photos(results, self.catalog)
         self.model.setPhotos(photos)
-        self.model.setSections(sections)
+        self.model.setSections(sections or {})
         self._update_stats_label()
-        if len(results) >= SEARCH_MAX_RESULTS:
+        if len(photos) >= SEARCH_MAX_RESULTS:
             self.statusBar().showMessage(
                 f"Показаны первые {SEARCH_MAX_RESULTS} результатов (всего больше)", 8000
             )
@@ -2376,7 +2432,6 @@ class MainWindow(QMainWindow):
         self.size_slider.blockSignals(False)
         if refresh:
             self.model.thumb_cache.clear()
-            self.model._current_memory_bytes = 0
             self._request_visible_thumbs()
 
     def _set_sort(self, key: str):
@@ -2392,15 +2447,20 @@ class MainWindow(QMainWindow):
         self._refresh_current_view()
 
     def _refresh_current_view(self):
-        if self.stack.currentWidget() is self.grid:
-            if self._current_folder:
-                photos = self.catalog.get_photos_subtree(self._current_folder, self._sort, self._sort_desc)
-            elif self._current_tag:
-                photos = self.catalog.photos_with_tag(self._current_tag, self._sort, self._sort_desc)
-            else:
-                photos = self.catalog.get_all_photos(self._sort, self._sort_desc, limit=SEARCH_MAX_RESULTS)
-            self.model.setPhotos(photos)
-            self._update_stats_label()
+        """Перечитать текущий вид с новой сортировкой (всё — в фоне)."""
+        if self.stack.currentWidget() is not self.grid:
+            return
+        text = self._search_text.strip()
+        if text:
+            self._search_ctrl.run_now(text, self._sort, self._sort_desc)
+        elif self._current_folder:
+            self._lib_ctrl.reload_current_folder(self._sort, self._sort_desc)
+        elif self._current_tag or self._all_tags_view:
+            self._lib_ctrl.on_tag_selected(
+                self._current_tag, self._sort, self._sort_desc, self._all_tags_view
+            )
+        else:
+            self._lib_ctrl.load_overview(self._sort, self._sort_desc)
 
     def _hash_enabled(self) -> bool:
         return bool(self.settings.value("hash/enabled", True))
@@ -3206,7 +3266,6 @@ class MainWindow(QMainWindow):
                 thumbs_path.mkdir(parents=True)
             self.catalog.clear_all_thumbs()
             self.model.thumb_cache.clear()
-            self.model._current_memory_bytes = 0
             self._update_cache_info_label()
             self._request_visible_thumbs()
             QMessageBox.information(self, "Готово", "Кэш очищен")
@@ -3252,7 +3311,6 @@ class MainWindow(QMainWindow):
     def _after_regen_video_previews(self, done: int, cancelled: bool = False):
         """UI-часть после фонового сброса: сбросить кэш миниатюр в памяти."""
         self.model.thumb_cache.clear()
-        self.model._current_memory_bytes = 0
         self._request_visible_thumbs()
         text = (
             f"Обновление превью отменено, обработано: {done} видео"
@@ -3441,7 +3499,7 @@ class MainWindow(QMainWindow):
         # сортируем по mtime (старые первыми), не трогаем referenced
         files.sort(key=lambda x: x[2])
         removed = 0
-        for fp, size, mtime, is_used in files:
+        for fp, size, _mtime, is_used in files:
             if total <= max_bytes:
                 break
             if is_used:

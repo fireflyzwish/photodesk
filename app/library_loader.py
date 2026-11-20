@@ -46,14 +46,31 @@ class LibraryLoader(QObject):
         super().__init__(parent)
         self.catalog = catalog
         self._thread: _LoadThread | None = None
+        # держим ссылки на все живые потоки: иначе Python соберёт QThread,
+        # пока он ещё работает, и процесс упадёт
+        self._threads: list[_LoadThread] = []
 
     def _start(self, kind, fn, *args, **kwargs):
-        # отменить предыдущую задачу
+        # мягко отменяем предыдущую задачу; wait() в UI-потоке не делаем —
+        # старый поток сам завершится и его результат отсеют проверки
         if self._thread is not None and self._thread.isRunning():
             self._thread.stop()
-            self._thread.wait(3000)
+        self._threads = [t for t in self._threads if t.isRunning()]
         self._thread = _LoadThread(kind, fn, *args, **kwargs)
+        self._threads.append(self._thread)
         return self._thread
+
+    def stop(self):
+        """Попросить все активные загрузки завершиться."""
+        for thread in list(self._threads):
+            thread.stop()
+        self._threads = [t for t in self._threads if t.isRunning()]
+
+    def wait(self, ms: int = 3000):
+        """Дождаться активных загрузок (только при закрытии приложения)."""
+        for thread in list(self._threads):
+            if thread.isRunning():
+                thread.wait(ms)
 
     def load_overview(self, sort, desc):
         def fn(_stop=None):
@@ -63,11 +80,35 @@ class LibraryLoader(QObject):
             return (photos, sections)
         return self._start("overview", fn)
 
-    def load_folder(self, path, sort, desc):
+    def load_folder(self, path, sort, desc, page_size: int = 2000):
+        """Первая страница поддерева + общее число + секции (всё в потоке)."""
         def fn(_stop=None):
-            photos = self.catalog.get_photos_subtree(path, sort, desc)
-            return photos
+            total = self.catalog.count_photos_subtree(path)
+            if _stop is not None and _stop.is_set():
+                return None
+            first = self.catalog.get_photos_subtree_page(path, sort, desc, 0, page_size)
+            if _stop is not None and _stop.is_set():
+                return None
+            sections = self.catalog.folder_sections(path, sort, desc)
+            return (first, total, sections)
         return self._start("folder", fn)
+
+    def make_folder_pager(self, path, sort, desc, first_page, page_size: int = 2000):
+        """Функция (offset, limit) для модели: страницы поддерева из БД.
+
+        Первая страница уже загружена — отдаём её без запроса, чтобы
+        setVirtualSource не ходил в SQL из UI-потока.
+        """
+        cached_first = list(first_page or [])
+        lock = threading.Lock()
+
+        def fetch(offset: int, limit: int):
+            if offset == 0:
+                return cached_first[:limit]
+            with lock:
+                return self.catalog.get_photos_subtree_page(path, sort, desc, offset, limit)
+
+        return fetch
 
     def load_tag(self, tag, sort, desc, all_tags=False):
         def fn(_stop=None):

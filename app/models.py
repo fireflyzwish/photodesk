@@ -1,12 +1,14 @@
 import logging
 import os
-from collections import OrderedDict
 
 from PySide6.QtCore import (
     QAbstractListModel,
     QMimeData,
     QModelIndex,
+    QObject,
+    QRunnable,
     Qt,
+    QThreadPool,
     QUrl,
     Signal,
 )
@@ -78,6 +80,30 @@ class PhotoRef(tuple):
         return default if val is None else val
 
 
+class _PageFetchSignals(QObject):
+    """Мост из потока загрузки страницы в UI-поток модели."""
+
+    done = Signal(int, int, object)  # generation, offset, items | None
+
+
+class _PageFetchTask(QRunnable):
+    def __init__(self, fn, offset: int, limit: int, generation: int, signals: _PageFetchSignals):
+        super().__init__()
+        self._fn = fn
+        self._offset = offset
+        self._limit = limit
+        self._generation = generation
+        self._signals = signals
+
+    def run(self):
+        try:
+            items = self._fn(self._offset, self._limit)
+        except Exception:
+            logger.warning("page fetch failed at offset %s", self._offset, exc_info=True)
+            items = None
+        self._signals.done.emit(self._generation, self._offset, items)
+
+
 class PhotoListModel(QAbstractListModel):
     PathRole = int(Qt.ItemDataRole.UserRole) + 1
     MetaRole = int(Qt.ItemDataRole.UserRole) + 2
@@ -112,12 +138,17 @@ class PhotoListModel(QAbstractListModel):
         self._loaded: int = 0
         self._page_size: int = 2000
 
+        # Асинхронная догрузка страниц: fetchMore не должен ходить в SQL из
+        # UI-потока. Поколение отсекает результаты устаревших запросов.
+        self._async_fetch: bool = False
+        self._fetch_inflight: bool = False
+        self._generation: int = 0
+        self._fetch_signals = _PageFetchSignals(self)
+        self._fetch_signals.done.connect(self._on_page_fetched)
+        self._pool = QThreadPool.globalInstance()
+
         # Единый кэш миниатюр (T1.2)
         budget_mb = 150
-        try:
-            from PySide6.QtCore import QSettings
-        except Exception:
-            pass
         self.thumb_cache = ThumbnailManager(budget_mb=budget_mb)
 
         self._pending: set[str] = set()
@@ -336,19 +367,23 @@ class PhotoListModel(QAbstractListModel):
                 return []
         return []
 
-    def setVirtualSource(self, fetch_page, count: int, page_size: int | None = None):
+    def setVirtualSource(self, fetch_page, count: int, page_size: int | None = None, async_fetch: bool = False):
         """Подключить внешний источник страниц (DB-backed / keyset-пагинация).
 
         fetch_page(offset, limit) -> list[dict]. Оригинал в RAM не хранится.
+        async_fetch=True — страницы грузятся в пуле потоков, чтобы SQL не
+        выполнялся в UI-потоке (папки на 100k+ фото).
         """
         self._source_list = None
         self._source_fetch = fetch_page
         self._source_count = int(count or 0)
+        self._async_fetch = bool(async_fetch)
         if page_size:
             self._page_size = page_size
         self._reset_from_source()
 
     def setPhotos(self, photos, force: bool = False, keep_pixmaps: bool = False):
+        self._async_fetch = False
         # Совместимость: если передан callable — трактуем как источник страниц.
         if callable(photos) and not isinstance(photos, (list, tuple)):
             # photos(offset, limit) не даёт count — используем как есть с неизвестным размером
@@ -363,6 +398,9 @@ class PhotoListModel(QAbstractListModel):
         self._reset_from_source(force=force, keep_pixmaps=keep_pixmaps, photos=photos)
 
     def _reset_from_source(self, force: bool = False, keep_pixmaps: bool = False, photos=None):
+        # инвалидируем все запросы страниц, начатые до сброса источника
+        self._generation += 1
+        self._fetch_inflight = False
         total = self._source_count
         page_size = self._page_size if self._page_size and self._page_size > 0 else (total or 1)
         loaded = min(total, page_size) if total > 0 else (len(self._source_list or []) if self._source_list is not None else 0)
@@ -408,9 +446,9 @@ class PhotoListModel(QAbstractListModel):
         if not keep_pixmaps:
             self.thumb_cache.clear()
         else:
-            new_paths = {p["path"] for p in page_dicts}
             # ThumbnailManager не поддерживает выборочное удаление по путям;
             # при keep_pixmaps просто оставляем кэш как есть.
+            pass
         self._pending.clear()
         self._thumb_attempts.clear()
 
@@ -446,6 +484,9 @@ class PhotoListModel(QAbstractListModel):
     def fetchMore(self, parent=None):
         if not self.canFetchMore():
             return
+        if self._async_fetch and self._source_fetch is not None:
+            self._start_async_fetch()
+            return
         total = self._source_count if self._source_count > 0 else (len(self._source_list) if self._source_list is not None else self._loaded)
         page_size = self._page_size if self._page_size and self._page_size > 0 else (total - self._loaded)
         start = self._loaded
@@ -454,6 +495,31 @@ class PhotoListModel(QAbstractListModel):
             # fallback: уже всё загружено
             self._loaded = total
             return
+        self._append_page_items(new_items, start)
+
+    def _start_async_fetch(self):
+        if self._fetch_inflight:
+            return
+        self._fetch_inflight = True
+        offset = self._loaded
+        limit = self._page_size if self._page_size > 0 else 500
+        self._pool.start(
+            _PageFetchTask(self._source_fetch, offset, limit, self._generation, self._fetch_signals)
+        )
+
+    def _on_page_fetched(self, generation: int, offset: int, items):
+        if generation != self._generation:
+            return  # ответ устаревшего запроса
+        self._fetch_inflight = False
+        if not items:
+            # пусто или ошибка: больше не спрашиваем этот источник
+            self._source_count = self._loaded
+            return
+        if offset != self._loaded:
+            return
+        self._append_page_items(items, offset)
+
+    def _append_page_items(self, new_items, start: int):
         new_dicts = [dict(p) if isinstance(p, dict) else self._ref_to_photo(self._to_ref(p), self.catalog) for p in new_items]
         old_row_count = len(self._layout)
         self._photos.extend(new_dicts)
@@ -469,6 +535,11 @@ class PhotoListModel(QAbstractListModel):
         # Следующую страницу НЕ догружаем автоматически: иначе fetchMore
         # зацикливается и вся выборка (100k+) оказывается в RAM. Догрузку
         # инициирует вид (прокрутка к концу) или prefetch_next по запросу.
+
+    def stop_fetching(self):
+        """Инвалидировать незавершённые запросы страниц (вызывать при закрытии)."""
+        self._generation += 1
+        self._fetch_inflight = False
 
     def _layout_tail(self, start: int, end: int, has_prefix: bool) -> list[tuple]:
         marks = sorted(
@@ -732,6 +803,10 @@ class PhotoListModel(QAbstractListModel):
 
     def photoCount(self) -> int:
         return len(self._photos)
+
+    def totalCount(self) -> int:
+        """Сколько всего записей в источнике (для виртуальной модели)."""
+        return self._source_count
 
     def photoList(self) -> list[dict]:
         return self._photos

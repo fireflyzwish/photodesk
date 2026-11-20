@@ -115,6 +115,28 @@ class FolderRepositoryMixin(CatalogBase):
                 result.append({"path": path, "name": name, "count": n})
         return result
 
+    def folder_sections(self, folder: str, sort: str = "name", reverse: bool = False) -> dict[int, dict]:
+        """Заголовки секций поддерева: позиция первого фото прямого подкаталога.
+
+        Один оконный запрос за позициями + малая таблица folders за списком
+        детей. Вызывать только из фонового потока: на больших папках это
+        десятки-сотни миллисекунд.
+        """
+        children = self.subfolder_counts(folder)
+        if not children:
+            return {}
+        positions = self.subtree_first_positions(folder, sort, reverse)
+        sections: dict[int, dict] = {}
+        for child in children:
+            pos = positions.get(child["path"])
+            if pos is not None:
+                sections[pos] = {
+                    "name": child["name"],
+                    "path": child["path"],
+                    "count": child["count"],
+                }
+        return sections
+
     def actual_folder_counts(self) -> dict[str, int]:
         '''Прямые счётчики фото по папкам (из таблицы photos, а не folders).'''
         counts, _ = self.actual_folder_stats()

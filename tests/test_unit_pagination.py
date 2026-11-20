@@ -6,9 +6,8 @@ fetchMore не должен сам инициировать следующую �
 
 import time
 
-from PySide6.QtWidgets import QApplication
-
 from app.models import PhotoListModel
+from PySide6.QtWidgets import QApplication
 
 
 def _photos(n: int) -> list[dict]:

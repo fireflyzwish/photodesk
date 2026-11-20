@@ -33,6 +33,19 @@ class PhotoRepositoryMixin(CatalogBase):
                 for p in photos
             ],
         )
+        # новые файлы могут лежать в папке, которой ещё нет в folders —
+        # иначе поддерево и секции её не увидят
+        folders = sorted({_norm(p["folder"]) for p in photos if p.get("folder")})
+        for folder in folders:
+            conn.execute(
+                "INSERT OR IGNORE INTO folders(path,parent,name,photo_count) VALUES(?,?,?,0)",
+                (folder, os.path.dirname(folder), os.path.basename(folder)),
+            )
+            conn.execute(
+                "UPDATE folders SET photo_count=(SELECT COUNT(*) FROM photos WHERE folder=?) "
+                "WHERE path=?",
+                (folder, folder),
+            )
         conn.commit()
         conn.close()
 
@@ -177,8 +190,8 @@ class PhotoRepositoryMixin(CatalogBase):
             ).fetchall()
         finally:
             conn.close()
-        from collections import defaultdict
         import os
+        from collections import defaultdict
         by_count = defaultdict(list)
         for r in rows:
             by_count[r["photo_count"]].append(r["path"])
@@ -563,6 +576,101 @@ class PhotoRepositoryMixin(CatalogBase):
         else:
             photos.sort(key=lambda p: str(p.get("name", "")).lower(), reverse=reverse)
         return photos
+
+    def _subtree_folder_paths(self, conn: sqlite3.Connection, folder: str) -> list[str]:
+        """Папки поддерева (включая саму папку) — из лёгкой таблицы folders."""
+        norm = _norm(folder)
+        like = _like_prefix(folder)
+        paths = [
+            r[0]
+            for r in conn.execute(
+                "SELECT path FROM folders WHERE path=? OR path LIKE ? ESCAPE '!'",
+                (norm, like),
+            )
+        ]
+        return list(dict.fromkeys(paths + [norm]))
+
+    @staticmethod
+    def _subtree_order(sort: str, reverse: bool) -> str:
+        """ORDER BY для постраничного чтения — та же семантика, что у Python-сортировки."""
+        if sort == "date":
+            return f"mtime {'DESC' if reverse else 'ASC'}, name COLLATE NOCASE {'DESC' if reverse else 'ASC'}, path"
+        if sort == "size":
+            return f"size {'DESC' if reverse else 'ASC'}, name COLLATE NOCASE {'DESC' if reverse else 'ASC'}, path"
+        return f"name COLLATE NOCASE {'DESC' if reverse else 'ASC'}, path"
+
+    def count_photos_subtree(self, folder: str, exts=None) -> int:
+        """Число фото в поддереве (для виртуальной модели, без чтения строк)."""
+        conn = self._conn()
+        try:
+            subfolders = self._subtree_folder_paths(conn, folder)
+            placeholders = ",".join("?" for _ in subfolders)
+            where = f"folder IN ({placeholders})"
+            params: list = list(subfolders)
+            if exts is not None:
+                clause, ext_params = self._ext_clause(exts)
+                where += f" AND {clause}"
+                params.extend(ext_params)
+            return int(
+                conn.execute(f"SELECT COUNT(*) FROM photos WHERE {where}", params).fetchone()[0]
+            )
+        finally:
+            conn.close()
+
+    def get_photos_subtree_page(
+        self,
+        folder: str,
+        sort: str = "name",
+        reverse: bool = False,
+        offset: int = 0,
+        limit: int = 2000,
+        exts=None,
+    ) -> list[dict]:
+        """Одна страница поддерева, отсортированная в SQL.
+
+        В отличие от ``get_photos_subtree`` не держит в памяти всю выборку:
+        это источник для ``PhotoListModel.setVirtualSource``.
+        """
+        conn = self._conn()
+        try:
+            subfolders = self._subtree_folder_paths(conn, folder)
+            placeholders = ",".join("?" for _ in subfolders)
+            where = f"folder IN ({placeholders})"
+            params: list = list(subfolders)
+            if exts is not None:
+                clause, ext_params = self._ext_clause(exts)
+                where += f" AND {clause}"
+                params.extend(ext_params)
+            order = self._subtree_order(sort, reverse)
+            rows = conn.execute(
+                f"SELECT * FROM photos WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
+                params + [int(limit), max(0, int(offset))],
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+    def subtree_first_positions(self, folder: str, sort: str = "name", reverse: bool = False) -> dict[str, int]:
+        """Позиция первого фото каждой папки в отсортированном поддереве.
+
+        Считается одним запросом с оконной функцией; нужна для заголовков
+        секций, чтобы не читать все строки в UI-потоке.
+        """
+        conn = self._conn()
+        try:
+            subfolders = self._subtree_folder_paths(conn, folder)
+            placeholders = ",".join("?" for _ in subfolders)
+            order = self._subtree_order(sort, reverse)
+            rows = conn.execute(
+                f"SELECT folder, MIN(rn) AS pos FROM ("
+                f"  SELECT folder, ROW_NUMBER() OVER (ORDER BY {order}) - 1 AS rn "
+                f"  FROM photos WHERE folder IN ({placeholders})"
+                f") GROUP BY folder",
+                list(subfolders),
+            ).fetchall()
+            return {r["folder"]: int(r["pos"]) for r in rows}
+        finally:
+            conn.close()
 
     def search_photos(
         self,

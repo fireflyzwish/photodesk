@@ -76,7 +76,7 @@ def test_search_is_debounced_but_clearing_is_immediate(tmp_path):
     win = MainWindow(tmp_path / "data")
     try:
         calls = []
-        win._search_ctrl.schedule = lambda text: calls.append(text)  # type: ignore[method-assign]
+        win._search_ctrl.schedule = lambda text, *a, **k: calls.append(text)  # type: ignore[method-assign]
         orig_load = win._load_overview
         win._load_overview = lambda: calls.append("")  # type: ignore[method-assign]
         win.search.setText("abc")
@@ -244,5 +244,20 @@ def test_empty_search_hides_all_folders(tmp_path):
         win._search_folders = set()
         win._search_match_counts = {}
         assert win._visible_folders() == []
+    finally:
+        win.close()
+
+
+def test_keymap_is_applied_to_actions(tmp_path):
+    from PySide6.QtGui import QKeySequence
+
+    from app.main_window import MainWindow
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        win.settings.setValue("keymap/open_folder", "Ctrl+Shift+O")
+        win.settings.sync()
+        win._apply_keymap()
+        assert win._key_actions["open_folder"].shortcut() == QKeySequence("Ctrl+Shift+O")
     finally:
         win.close()
