@@ -84,6 +84,12 @@ class UndoStack:
     def state(self) -> dict:
         return self._state
 
+    def reset(self, state: dict):
+        """Задать состояние целиком (например, при применении пресета)."""
+        self._commands.clear()
+        self._index = -1
+        self._state = dict(state)
+
     def push(self, cmd: Command):
         # coalescing
         if self._index >= 0 and self._commands[self._index].can_coalesce(cmd):

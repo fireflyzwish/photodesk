@@ -66,7 +66,7 @@ from app.keymap import load_keymap, save_keymap
 from app.library_controller import LibraryController
 from app.models import ROW_PHOTO, PhotoListModel
 from app.paths import _is_under
-from app.presets import Preset
+from app.presets import Preset, presets_dir
 from app.qt_limits import clamp_int32
 from app.scan_controller import ScanController
 from app.search_controller import SearchController
@@ -1560,10 +1560,8 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Готово", "База данных оптимизирована")
 
     def _apply_preset_batch(self):
-        from pathlib import Path
-
         from PySide6.QtWidgets import QInputDialog, QMessageBox
-        preset_dir = Path.home() / ".photodesk" / "presets"
+        preset_dir = presets_dir()
         presets = Preset.list_presets(preset_dir)
         if not presets:
             QMessageBox.information(self, "Пресеты", "Нет сохранённых пресетов.")

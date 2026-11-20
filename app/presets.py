@@ -3,8 +3,23 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
+
+
+def presets_dir() -> Path:
+    """Единое расположение пресетов (используется редактором и меню)."""
+    return Path.home() / ".photodesk" / "presets"
+
+
+def safe_preset_name(name: str) -> str:
+    """Имя файла пресета без path traversal и недопустимых символов."""
+    cleaned = re.sub(r'[<>:"\\/|?*]', "_", str(name or "")).strip().strip(".")
+    cleaned = re.sub(r"\s+", " ", cleaned)[:80]
+    if not cleaned:
+        raise ValueError("Пустое имя пресета")
+    return cleaned
 
 
 @dataclass
@@ -28,10 +43,11 @@ class Preset:
             crop=tuple(data["crop"]) if data.get("crop") else None,
         )
 
-    def save(self, directory: Path):
+    def save(self, directory: Path) -> Path:
         directory.mkdir(parents=True, exist_ok=True)
-        path = directory / f"{self.name}.json"
+        path = directory / f"{safe_preset_name(self.name)}.json"
         path.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+        return path
 
     @classmethod
     def load(cls, path: Path) -> Preset:
