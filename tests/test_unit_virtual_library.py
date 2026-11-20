@@ -1,5 +1,5 @@
 """Регрессии виртуальной библиотеки: страницы БД, секции, гонки поиска (P0-2..P0-4)."""
-
+import shutil
 import time
 
 import pytest
@@ -130,5 +130,119 @@ def test_search_uses_sort_and_cancel_discards_stale_result(tmp_path):
         _pump(0.6)
         assert win._panel_title.text() == "Все фото"
         assert win._search_text == ""
+    finally:
+        win.close()
+
+
+def test_failed_catalog_write_rolls_back_moved_files(tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        src_dir = tmp_path / "src"
+        dst_dir = tmp_path / "dst"
+        src_dir.mkdir()
+        dst_dir.mkdir()
+        src = src_dir / "a.jpg"
+        src.write_bytes(b"photo")
+        dst = dst_dir / "a.jpg"
+        shutil.move(str(src), str(dst))
+
+        photo = {
+            "path": str(src),
+            "folder": str(src_dir),
+            "name": "a.jpg",
+            "size": 5,
+            "mtime": 1,
+        }
+        win.catalog.upsert_photos([photo])
+
+        warnings: list[str] = []
+        orig_warning = QMessageBox.warning
+        QMessageBox.warning = lambda *a, **k: warnings.append(str(a[2]))  # type: ignore[method-assign]
+        orig = win.catalog.move_photos
+        win.catalog.move_photos = lambda moves: (_ for _ in ()).throw(  # type: ignore[method-assign]
+            RuntimeError("db locked")
+        )
+        try:
+            ok = win._commit_file_moves([(str(src), str(dst))])
+        finally:
+            win.catalog.move_photos = orig  # type: ignore[method-assign]
+            QMessageBox.warning = orig_warning  # type: ignore[method-assign]
+
+        assert ok is False
+        assert src.exists() and not dst.exists()
+        assert src.read_bytes() == b"photo"
+        assert win.catalog.get_photo(str(src)) is not None
+        assert warnings
+    finally:
+        win.close()
+
+
+def test_successful_catalog_write_updates_paths(tmp_path):
+    win = MainWindow(tmp_path / "data")
+    try:
+        src_dir = tmp_path / "src"
+        dst_dir = tmp_path / "dst"
+        src_dir.mkdir()
+        dst_dir.mkdir()
+        src = src_dir / "b.jpg"
+        src.write_bytes(b"photo")
+        dst = dst_dir / "b.jpg"
+        shutil.move(str(src), str(dst))
+
+        win.catalog.upsert_photos([{
+            "path": str(src),
+            "folder": str(src_dir),
+            "name": "b.jpg",
+            "size": 5,
+            "mtime": 1,
+        }])
+        assert win._commit_file_moves([(str(src), str(dst))]) is True
+        assert win.catalog.get_photo(str(dst)) is not None
+        assert win.catalog.get_photo(str(src)) is None
+    finally:
+        win.close()
+
+
+def test_move_selected_does_not_drop_catalog_row_on_db_failure(tmp_path, monkeypatch):
+    from PySide6.QtCore import QItemSelectionModel
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        src_dir = tmp_path / "src"
+        dst_dir = tmp_path / "dst"
+        src_dir.mkdir()
+        dst_dir.mkdir()
+        src = src_dir / "c.jpg"
+        src.write_bytes(b"photo")
+
+        photo = {
+            "path": str(src),
+            "folder": str(src_dir),
+            "name": "c.jpg",
+            "size": 5,
+            "mtime": 1,
+        }
+        win.catalog.upsert_photos([photo])
+        win.model.setPhotos([photo])
+        win.grid.selectionModel().select(
+            win.model.index(0, 0), QItemSelectionModel.SelectionFlag.Select
+        )
+
+        monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(dst_dir))
+        monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
+        monkeypatch.setattr(
+            win.catalog,
+            "move_photos",
+            lambda moves: (_ for _ in ()).throw(RuntimeError("db locked")),
+        )
+
+        win._move_selected_to_folder()
+
+        # файл вернулся, строка каталога не потеряна (прежний код удалял её)
+        assert src.exists() and not (dst_dir / "c.jpg").exists()
+        assert win.catalog.get_photo(str(src)) is not None
     finally:
         win.close()

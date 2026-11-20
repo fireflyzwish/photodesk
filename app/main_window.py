@@ -2353,6 +2353,19 @@ class MainWindow(QMainWindow):
         if not moves:
             return
         
+        if not self._commit_file_moves(moves):
+            self._refresh_current_view()
+            return
+        self._rebuild_tree()
+        self._refresh_current_view()
+
+    def _commit_file_moves(self, moves: list[tuple[str, str]]) -> bool:
+        """Переписать перемещения в каталог; при сбое вернуть файлы на место.
+
+        Файлы уже физически перемещены ``shutil.move``. Если запись в БД
+        не удалась, оставлять файлы по новым путям нельзя: каталог продолжает
+        ссылаться на старые пути, и photos расходятся с диском.
+        """
         try:
             for _old, thumb in self.catalog.move_photos(moves):
                 if thumb and os.path.exists(thumb):
@@ -2360,13 +2373,26 @@ class MainWindow(QMainWindow):
                         os.remove(thumb)
                     except OSError:
                         pass
+            return True
         except Exception:
-            logger.debug("move_photos failed for %d moves", len(moves), exc_info=True)
-        
-        gone = {s for s, _ in moves}
-        for p in gone:
-            self.catalog.remove_photo(p)
-        self.model.modelReset.emit()
+            logger.warning(
+                "move_photos failed for %d moves — rollback files", len(moves), exc_info=True
+            )
+            restored = 0
+            for src, dest in moves:
+                try:
+                    if os.path.exists(dest) and not os.path.exists(src):
+                        shutil.move(dest, src)
+                        restored += 1
+                except OSError:
+                    logger.warning("could not roll back %s -> %s", dest, src, exc_info=True)
+            QMessageBox.warning(
+                self,
+                "Перемещение",
+                f"Не удалось обновить каталог. Файлы возвращены: {restored} из {len(moves)}. "
+                "Повторите операцию.",
+            )
+            return False
 
     def _on_search_text_changed(self, text: str):
         self._search_text = text
@@ -3662,10 +3688,9 @@ class MainWindow(QMainWindow):
         if not moves:
             return
 
-        try:
-            self.catalog.move_photos(moves)
-        except Exception:
-            logger.debug("move_photos failed for %d moves", len(moves), exc_info=True)
+        if not self._commit_file_moves(moves):
+            self._rebuild_tree()
+            return
 
         # опустевшие папки-источники + пустые предки (в пределах корней)
         roots = [r["path"] for r in self.catalog.list_roots()]
