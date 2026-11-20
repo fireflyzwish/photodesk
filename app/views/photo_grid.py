@@ -168,7 +168,8 @@ class CardDelegate(QStyledItemDelegate):
 
     def _scaled_for(self, pm: QPixmap, size: QSize, photo_path: str | None = None) -> QPixmap:
         """Масштабирование через единый ThumbnailManager (ключ — путь фото)."""
-        model = self.parent().model() if hasattr(self.parent(), "model") else None
+        parent = self.parent()
+        model = parent.model() if hasattr(parent, "model") else None
         tm = getattr(model, "thumb_cache", None)
         if tm is not None and photo_path:
             return tm.get_scaled(photo_path, size, pm)

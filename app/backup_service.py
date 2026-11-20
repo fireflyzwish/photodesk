@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import logging
 import threading
-from pathlib import Path
 
-from PySide6.QtCore import QObject, Signal, QTimer
+from PySide6.QtCore import QObject, QTimer, Signal
 
 logger = logging.getLogger(__name__)
 

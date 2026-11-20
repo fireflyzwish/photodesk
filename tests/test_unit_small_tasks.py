@@ -249,9 +249,8 @@ def test_empty_search_hides_all_folders(tmp_path):
 
 
 def test_keymap_is_applied_to_actions(tmp_path):
-    from PySide6.QtGui import QKeySequence
-
     from app.main_window import MainWindow
+    from PySide6.QtGui import QKeySequence
 
     win = MainWindow(tmp_path / "data")
     try:

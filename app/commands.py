@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable
 
 
 @dataclass
@@ -20,7 +19,7 @@ class Command:
     def undo(self, state: dict) -> dict:
         return state
 
-    def can_coalesce(self, other: "Command") -> bool:
+    def can_coalesce(self, other: Command) -> bool:
         return (type(self) is type(other)
                 and (other.timestamp - self.timestamp) <= self.coalesce_window)
 

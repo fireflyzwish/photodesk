@@ -125,7 +125,7 @@ class FolderRepositoryMixin(CatalogBase):
         children = self.subfolder_counts(folder)
         if not children:
             return {}
-        positions = self.subtree_first_positions(folder, sort, reverse)
+        positions = self.subtree_first_positions(folder, sort, reverse)  # type: ignore[attr-defined]
         sections: dict[int, dict] = {}
         for child in children:
             pos = positions.get(child["path"])

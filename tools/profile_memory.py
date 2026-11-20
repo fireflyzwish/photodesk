@@ -32,8 +32,9 @@ def main():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     os.environ.setdefault("PHOTODESK_HOME", str(Path(args.db).parent / "phome"))
     app = QApplication([])
-    from app.main_window import MainWindow
     from pathlib import Path as P
+
+    from app.main_window import MainWindow
     data_dir = P(os.environ["PHOTODESK_HOME"])
     data_dir.mkdir(parents=True, exist_ok=True)
     win = MainWindow(data_dir)

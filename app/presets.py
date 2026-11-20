@@ -19,7 +19,7 @@ class Preset:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Preset":
+    def from_dict(cls, data: dict) -> Preset:
         return cls(
             name=data.get("name", "preset"),
             rotation=float(data.get("rotation", 0.0)),
@@ -34,11 +34,11 @@ class Preset:
         path.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
 
     @classmethod
-    def load(cls, path: Path) -> "Preset":
+    def load(cls, path: Path) -> Preset:
         return cls.from_dict(json.loads(path.read_text(encoding="utf-8")))
 
     @classmethod
-    def list_presets(cls, directory: Path) -> list["Preset"]:
+    def list_presets(cls, directory: Path) -> list[Preset]:
         if not directory.exists():
             return []
         out = []

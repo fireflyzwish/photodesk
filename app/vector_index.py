@@ -48,9 +48,9 @@ class VectorIndex:
             return []
         import numpy as np
         q = np.asarray(vector, dtype="float32").reshape(1, -1)
-        D, I = self._index.search(q, k)
+        distances, indices = self._index.search(q, k)
         out = []
-        for idx, score in zip(I[0].tolist(), D[0].tolist()):
+        for idx, score in zip(indices[0].tolist(), distances[0].tolist(), strict=False):
             if 0 <= idx < len(self._ids):
                 out.append((self._ids[idx], float(score)))
         return out
@@ -67,7 +67,8 @@ class VectorIndex:
     def load(self, path: str):
         if not _FAISS_AVAILABLE:
             return
-        import json, os
+        import json
+        import os
         if not os.path.exists(path):
             return
         self._index = faiss.read_index(path)

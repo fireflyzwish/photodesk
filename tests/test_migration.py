@@ -86,7 +86,6 @@ def test_migrations_are_recorded_per_version(tmp_path: Path):
 
 def test_failed_migration_is_rolled_back():
     import pytest
-
     from app.migrations import Migration, MigrationRunner
 
     conn = sqlite3.connect(":memory:")

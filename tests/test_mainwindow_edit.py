@@ -2,7 +2,6 @@ import os
 import sys
 import tempfile
 import time
-import time
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

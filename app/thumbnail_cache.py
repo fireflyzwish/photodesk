@@ -9,9 +9,8 @@ import logging
 import resource
 import sys
 from collections import OrderedDict
-from typing import Optional
 
-from PySide6.QtCore import Qt, QSize
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QPixmap
 
 logger = logging.getLogger(__name__)
@@ -59,7 +58,7 @@ class ThumbnailManager:
             self._current_bytes -= sz
             self.evictions += 1
 
-    def get(self, path: str, size: int, dpr: float = 1.0) -> Optional[QPixmap]:
+    def get(self, path: str, size: int, dpr: float = 1.0) -> QPixmap | None:
         key = self._key(path, size, dpr)
         item = self._cache.get(key)
         if item is not None:
@@ -113,7 +112,6 @@ class ThumbnailManager:
 
     def check_memory_pressure(self, threshold_mb: float = 1500.0) -> bool:
         """При превышении порога RSS очищает кэш. Возвращает True, если сработало."""
-        import sys
         rss = self.process_rss_mb()
         if rss > threshold_mb:
             logger.warning("Memory pressure: RSS %.1f MB > %.1f MB — clearing thumbnail cache", rss, threshold_mb)
@@ -121,7 +119,7 @@ class ThumbnailManager:
             return True
         return False
 
-    def get_scaled(self, path: str, size: "QSize", pm: QPixmap) -> QPixmap:
+    def get_scaled(self, path: str, size: QSize, pm: QPixmap) -> QPixmap:
         """Масштабированная под карточку миниатюра (входит в тот же бюджет)."""
         key = (path, size.width(), size.height(), "scaled")
         item = self._cache.get(key)

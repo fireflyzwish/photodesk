@@ -425,9 +425,11 @@ class Worker(QObject):
         os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
         ext = os.path.splitext(dest)[1].lower()
         if ext == ".webp":
-            fmt = "WEBP"; kw = {"quality": 80, "method": 4}
+            fmt = "WEBP"
+            kw = {"quality": 80, "method": 4}
         else:
-            fmt = "JPEG"; kw = {"quality": 86, "optimize": True}
+            fmt = "JPEG"
+            kw = {"quality": 86, "optimize": True}
         tmp = f"{dest}.part.{os.getpid()}.{threading.get_ident()}"
         try:
             im.save(tmp, fmt, **kw)
@@ -458,9 +460,11 @@ class Worker(QObject):
         os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
         ext = os.path.splitext(dest)[1].lower()
         if ext == ".webp":
-            fmt = "WEBP"; kw = {"quality": 80, "method": 4}
+            fmt = "WEBP"
+            kw = {"quality": 80, "method": 4}
         else:
-            fmt = "JPEG"; kw = {"quality": 86, "optimize": True}
+            fmt = "JPEG"
+            kw = {"quality": 86, "optimize": True}
         tmp = f"{dest}.part.{os.getpid()}.{threading.get_ident()}"
         try:
             im.save(tmp, fmt, **kw)
