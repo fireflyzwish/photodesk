@@ -246,3 +246,13 @@ def test_move_selected_does_not_drop_catalog_row_on_db_failure(tmp_path, monkeyp
         assert win.catalog.get_photo(str(src)) is not None
     finally:
         win.close()
+
+
+def test_hash_service_stops_on_atexit(tmp_path):
+    from app.catalog import Catalog
+    from app.hashservice import HashService, _shutdown_all_services
+
+    service = HashService(Catalog(tmp_path / "c.db"))
+    service.start()
+    _shutdown_all_services()
+    assert not service.running

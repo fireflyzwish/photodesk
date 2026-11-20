@@ -10,10 +10,12 @@
 учитывается только то, чего в кэше ещё нет или что изменилось.
 """
 
+import atexit
 import logging
 import os
 import threading
 import time
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QObject, Signal
@@ -25,6 +27,20 @@ logger = logging.getLogger(__name__)
 BATCH = 64     # файлов за один заход (и одна запись в базу)
 WORKERS = 2    # потоки хеширования: фон не должен занимать все ядра
 PAUSE_POLL_S = 1.0
+
+# Экземпляры, у которых окно закрылось без stop_and_wait (например, тесты
+# с sys.exit): останавливаем их до выхода интерпретатора, иначе ThreadPoolExecutor
+# аварийно закроется первым и живой поток упадёт при завершении процесса.
+_SERVICES: weakref.WeakSet["HashService"] = weakref.WeakSet()
+
+
+@atexit.register
+def _shutdown_all_services():
+    for service in list(_SERVICES):
+        try:
+            service.stop_and_wait(2.0)
+        except Exception:
+            logger.debug("hash service atexit shutdown failed", exc_info=True)
 
 
 def _lower_priority():
@@ -60,6 +76,7 @@ class HashService(QObject):
         self._priority_paths: list[str] = []
         self._current_scope: str | None = None
         self._priority_lock = threading.Lock()
+        _SERVICES.add(self)
 
     @property
     def running(self) -> bool:
