@@ -532,9 +532,9 @@ class PhotoRepositoryMixin(CatalogBase):
         Прежний вариант ``WHERE folder=? OR folder LIKE ? ORDER BY name``
         делал полный скан всей таблицы photos (900к+ строк) на каждую папку:
         OR с LIKE не даёт использовать индекс, а ORDER BY — сортировку.
-        Теперь папки поддерева берём из маленькой таблицы folders, а фото —
-        по индексу по папке; сортировку делаем в Python над уже отобранными
-        строками (их обычно немного).
+        Папки поддерева берём из маленькой таблицы folders, а фото — по индексу
+        по папке. Порядок тот же, что у ``get_photos_subtree_page`` и у секций
+        (группировка по папке, внутри — выбранная сортировка).
         """
         norm = _norm(folder)
         like = _like_prefix(folder)
@@ -558,27 +558,16 @@ class PhotoRepositoryMixin(CatalogBase):
                 clause, ext_params = self._ext_clause(exts)
                 where += f" AND {clause}"
                 params.extend(ext_params)
+            # тот же порядок, что у постраничного чтения и у позиций секций:
+            # иначе «полный» результат расходится со страницами и заголовками
+            order, order_params = self._subtree_order(sort, reverse, folder)
             rows = conn.execute(
-                f"SELECT * FROM photos WHERE {where}", params,
+                f"SELECT * FROM photos WHERE {where} ORDER BY {order}",
+                params + order_params,
             ).fetchall()
         finally:
             conn.close()
-        photos = [dict(r) for r in rows]
-        # сортировка в Python: избегаем ORDER BY в SQL, который с OR/LIKE
-        # forcing full scan; над уже отобранными строками она мгновенная
-        if sort == "date":
-            photos.sort(
-                key=lambda p: (p.get("mtime", 0), str(p.get("name", "")).lower()),
-                reverse=reverse,
-            )
-        elif sort == "size":
-            photos.sort(
-                key=lambda p: (p.get("size", 0), str(p.get("name", "")).lower()),
-                reverse=reverse,
-            )
-        else:
-            photos.sort(key=lambda p: str(p.get("name", "")).lower(), reverse=reverse)
-        return photos
+        return [dict(r) for r in rows]
 
     def _subtree_folder_paths(self, conn: sqlite3.Connection, folder: str) -> list[str]:
         """Папки поддерева (включая саму папку) — из лёгкой таблицы folders."""
@@ -594,13 +583,32 @@ class PhotoRepositoryMixin(CatalogBase):
         return list(dict.fromkeys(paths + [norm]))
 
     @staticmethod
-    def _subtree_order(sort: str, reverse: bool) -> str:
-        """ORDER BY для постраничного чтения — та же семантика, что у Python-сортировки."""
+    def _subtree_order(sort: str, reverse: bool, root: str | None = None) -> tuple[str, list]:
+        """ORDER BY поддерева: сначала группировка по папке, внутри — сортировка.
+
+        Заголовки секций (`folder_sections`) ставятся на позицию первого фото
+        прямой подпапки и считают, что до следующей секции идут фото именно
+        этой папки. Если сортировать всё поддерево только по имени/дате, фото
+        из разных папок перемешиваются и под заголовком оказывается «каша»
+        (при этом путь каждого фото остаётся правильным). Первый ключ folder
+        восстанавливает блочную структуру старой ленты, выбранная сортировка
+        сохраняется внутри папки. Возвращает SQL и параметры (путь не
+        подставляется строкой — он может содержать кавычки).
+        """
+        parts: list[str] = []
+        params: list = []
+        if root is not None:
+            # фото самой открытой папки — первыми, как в build_folder_feed
+            parts.append("(folder = ?) DESC")
+            params.append(_norm(root))
+        parts.append("folder COLLATE NOCASE ASC")
         if sort == "date":
-            return f"mtime {'DESC' if reverse else 'ASC'}, name COLLATE NOCASE {'DESC' if reverse else 'ASC'}, path"
-        if sort == "size":
-            return f"size {'DESC' if reverse else 'ASC'}, name COLLATE NOCASE {'DESC' if reverse else 'ASC'}, path"
-        return f"name COLLATE NOCASE {'DESC' if reverse else 'ASC'}, path"
+            parts.append(f"mtime {'DESC' if reverse else 'ASC'}")
+        elif sort == "size":
+            parts.append(f"size {'DESC' if reverse else 'ASC'}")
+        parts.append(f"name COLLATE NOCASE {'DESC' if reverse else 'ASC'}")
+        parts.append("path")
+        return ", ".join(parts), params
 
     def count_photos_subtree(self, folder: str, exts=None) -> int:
         """Число фото в поддереве (для виртуальной модели, без чтения строк)."""
@@ -644,10 +652,10 @@ class PhotoRepositoryMixin(CatalogBase):
                 clause, ext_params = self._ext_clause(exts)
                 where += f" AND {clause}"
                 params.extend(ext_params)
-            order = self._subtree_order(sort, reverse)
+            order, order_params = self._subtree_order(sort, reverse, folder)
             rows = conn.execute(
                 f"SELECT * FROM photos WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
-                params + [int(limit), max(0, int(offset))],
+                params + order_params + [int(limit), max(0, int(offset))],
             ).fetchall()
             return [dict(r) for r in rows]
         finally:
@@ -663,13 +671,15 @@ class PhotoRepositoryMixin(CatalogBase):
         try:
             subfolders = self._subtree_folder_paths(conn, folder)
             placeholders = ",".join("?" for _ in subfolders)
-            order = self._subtree_order(sort, reverse)
+            order, order_params = self._subtree_order(sort, reverse, folder)
             rows = conn.execute(
                 f"SELECT folder, MIN(rn) AS pos FROM ("
                 f"  SELECT folder, ROW_NUMBER() OVER (ORDER BY {order}) - 1 AS rn "
                 f"  FROM photos WHERE folder IN ({placeholders})"
                 f") GROUP BY folder",
-                list(subfolders),
+                # ORDER BY внутри SELECT стоит ДО WHERE в тексте SQL —
+                # поэтому его параметр связывается первым
+                order_params + list(subfolders),
             ).fetchall()
             return {r["folder"]: int(r["pos"]) for r in rows}
         finally:

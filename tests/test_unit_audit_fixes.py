@@ -25,6 +25,7 @@ from app.duplicate_search import (  # noqa: E402
 )
 from app.imaging import write_xmp_sidecar  # noqa: E402
 from app.library_loader import LibraryLoader  # noqa: E402
+from app.paths import _is_under  # noqa: E402
 from app.storage_backend import LocalStorageBackend  # noqa: E402
 from app.thumbnail_cache import ThumbnailManager  # noqa: E402
 
@@ -121,6 +122,43 @@ def test_semantic_fallback_is_bounded(tmp_path, caplog):
         result = ctrl._stage_b_fallback_semantic(items, set(), [], SearchConfig())
     assert result == []
     assert "пропущен" in caplog.text
+
+
+def test_folder_view_photos_grouped_under_sections(tmp_path):
+    """Регрессия: фото под заголовком папки не должны перемешиваться с другими."""
+    root = tmp_path / "root"
+    (root / "alpha").mkdir(parents=True)
+    (root / "beta").mkdir(parents=True)
+    paths = [
+        root / "a1.jpg", root / "c1.jpg",
+        root / "alpha" / "b1.jpg", root / "alpha" / "d1.jpg",
+        root / "beta" / "f1.jpg",
+    ]
+    for path in paths:
+        path.write_bytes(b"x")
+
+    cat = Catalog(tmp_path / "c.db")
+    cat.add_root(str(root))
+    cat.upsert_photos([
+        {"path": str(p), "folder": str(p.parent), "name": p.name, "size": i, "mtime": i}
+        for i, p in enumerate(paths)
+    ])
+    cat.prune_outside_roots()
+
+    for sort in ("name", "date", "size"):
+        sections = cat.folder_sections(str(root), sort, False)
+        photos = cat.get_photos_subtree_page(str(root), sort, False, 0, 100)
+        marks = sorted(sections)
+        assert marks, f"секции не найдены для sort={sort}"
+        # фото самой папки идут до первого заголовка
+        assert all(p["folder"] == str(root) for p in photos[: marks[0]])
+        for i, pos in enumerate(marks):
+            end = marks[i + 1] if i + 1 < len(marks) else len(photos)
+            section = sections[pos]
+            for photo in photos[pos:end]:
+                assert photo["folder"] == section["path"] or _is_under(
+                    photo["folder"], section["path"]
+                ), f"sort={sort}: {photo['name']} не принадлежит {section['name']}"
 
 
 def test_backup_service_skips_overlapping_runs():
