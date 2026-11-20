@@ -88,6 +88,28 @@ SEARCH_MAX_RESULTS = 5000  # сколько совпадений поиска о
 AUTO_SCAN_INTERVAL_MS = 10 * 60 * 1000  # период фонового обновления базы
 
 
+class _MenuJobThread(QThread):
+    """Фоновая работа для пунктов меню, не имеющих своего прогресс-диалога."""
+
+    jobDone = Signal(str, object)   # job_id, результат
+    jobFailed = Signal(str)
+
+    def __init__(self, job_id: str, fn, args: tuple, parent=None):
+        super().__init__(parent)
+        self.job_id = job_id
+        self._fn = fn
+        self._args = args
+
+    def run(self):
+        try:
+            result = self._fn(*self._args)
+        except Exception as exc:
+            logger.warning("menu job %s failed", self.job_id, exc_info=True)
+            self.jobFailed.emit(str(exc))
+        else:
+            self.jobDone.emit(self.job_id, result)
+
+
 class CleanupReportDialog(QDialog):
     """Итог «Удаление пустых директорий»: что удалено, что не удалось."""
 
@@ -828,6 +850,11 @@ class MainWindow(QMainWindow):
         # фоновые демоны (уборка сирот, чистка кэша признаков, VACUUM после
         # миграции) — дожидаемся их завершения, чтобы не ронять процесс и не
         # убивать VACUUM в середине записи; по таймауту оставляем демонами
+        for thread in list(self._menu_jobs):
+            if thread.isRunning():
+                thread.wait(5000)
+                if thread.isRunning():
+                    logger.warning("menu job %s still running at close", thread.job_id)
         for t in list(self._maintenance_threads):
             if t is not None and t.is_alive():
                 t.join(5.0)
@@ -1325,6 +1352,7 @@ class MainWindow(QMainWindow):
         self._folder_aggregates = None  # кэш счётчиков/размеров/дат папок
         self._aggregates_thread = None
         self._maintenance_threads = []
+        self._menu_jobs: list[_MenuJobThread] = []
         self._closing = False
         self._aggregates_lock = threading.Lock()
         self._aggregates_refresh_pending = False
@@ -1614,23 +1642,48 @@ class MainWindow(QMainWindow):
         except Exception:
             logger.debug("memory pressure check failed", exc_info=True)
 
+    def _start_menu_job(self, job_id: str, fn, *args):
+        """Запустить тяжёлую работу из меню вне UI-потока."""
+        if any(t.job_id == job_id and t.isRunning() for t in self._menu_jobs):
+            return
+        thread = _MenuJobThread(job_id, fn, args, self)
+        thread.jobDone.connect(self._on_menu_job_done)
+        thread.jobFailed.connect(self._on_menu_job_failed)
+        thread.finished.connect(lambda t=thread: self._menu_jobs.remove(t) if t in self._menu_jobs else None)
+        self._menu_jobs.append(thread)
+        thread.start()
+
+    def _on_menu_job_done(self, job_id: str, result):
+        if self._closing:
+            return
+        if job_id == "compress_thumbs":
+            self.statusBar().showMessage(f"Сжато миниатюр: {result}", 5000)
+        elif job_id == "renamed_folders":
+            cands = result or []
+            if not cands:
+                QMessageBox.information(self, "Переименование", "Кандидатов не найдено.")
+                return
+            msg = "\n".join(f"{a} → {b}" for a, b in cands[:20])
+            QMessageBox.information(self, "Кандидаты на переименование", msg)
+
+    def _on_menu_job_failed(self, message: str):
+        if not self._closing:
+            QMessageBox.warning(self, "Операция", f"Не удалось выполнить: {message}")
+
     def _detect_renamed_folders(self):
-        from PySide6.QtWidgets import QMessageBox
-        root = self._current_folder or (self.catalog.list_roots()[0]["path"] if self.catalog.list_roots() else None)
+        root = self._current_folder or (
+            self.catalog.list_roots()[0]["path"] if self.catalog.list_roots() else None
+        )
         if not root:
             QMessageBox.information(self, "Переименование", "Нет корня для проверки.")
             return
-        cands = self.catalog.detect_renamed_folders(root)
-        if not cands:
-            QMessageBox.information(self, "Переименование", "Кандидатов не найдено.")
-            return
-        msg = "\n".join(f"{a} → {b}" for a, b in cands[:20])
-        QMessageBox.information(self, "Кандидаты на переименование", msg)
+        self.statusBar().showMessage("Поиск переименованных папок…", 5000)
+        self._start_menu_job("renamed_folders", self.catalog.detect_renamed_folders, root)
 
     def _compress_old_thumbs(self):
         from app.imaging import compress_old_thumbs
-        n = compress_old_thumbs(self.thumbs_dir, days=30)
-        self.statusBar().showMessage(f"Сжато миниатюр: {n}", 5000)
+        self.statusBar().showMessage("Сжатие старых миниатюр…", 5000)
+        self._start_menu_job("compress_thumbs", compress_old_thumbs, self.thumbs_dir, 30)
 
     def _apply_keymap(self):
         """Применить сохранённые шорткаты к действиям и редактору."""
