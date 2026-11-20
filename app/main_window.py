@@ -670,7 +670,11 @@ class MainWindow(QMainWindow):
         self.thumbs_dir = str(data_dir / "thumbs")
 
         # Сервис бэкапа БД (T4.1)
-        self._backup_service = BackupService(self.catalog, self)
+        self._backup_service = BackupService(
+            self.catalog,
+            self,
+            keep=as_int(self.settings.value("backups/keep_count", 10), 10),
+        )
         self._backup_service.backupDone.connect(
             lambda p: self.statusBar().showMessage(f"Бэкап создан: {p}", 8000)
         )
@@ -785,6 +789,8 @@ class MainWindow(QMainWindow):
         # tree_mode сохраняет _set_tree_mode: из self.tree.mode нельзя —
         # в режиме «теги» дерево остаётся в прежнем режиме и затёрло бы выбор
         self._scan_ctrl.stop()
+        self._backup_service.stop()
+        self._backup_service.wait(10.0)
         # отменяем и дожидаемся фоновых загрузок библиотеки и экспорта,
         # иначе QThread уничтожается работающим и процесс падает на выходе
         self._lib_ctrl.stop()

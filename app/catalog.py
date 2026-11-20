@@ -414,9 +414,14 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
 
     # ------------------------------------------------------------------ migrate
 
-    def backup(self, dest: str | None = None) -> str:
-        """Создать бэкап catalog.db и similarity.db через SQLite .backup API."""
-        if dest is None:
+    def backup(self, dest: str | None = None, keep: int = 10) -> str:
+        """Создать бэкап catalog.db и similarity.db через SQLite .backup API.
+
+        ``keep`` — сколько последних автоматических бэкапов оставить (0 — не
+        ротировать). Пользовательские ``dest`` не удаляются никогда.
+        """
+        auto = dest is None
+        if auto:
             base = Path(self.db_path).parent / "backups"
             base.mkdir(parents=True, exist_ok=True)
             stamp = time.strftime("%Y%m%d_%H%M%S")
@@ -443,7 +448,51 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
                 dst_conn.close()
         except Exception:
             logger.warning("similarity backup failed", exc_info=True)
+        if auto and keep > 0:
+            try:
+                removed = self.rotate_backups(keep, base)
+                if removed:
+                    logger.info("Удалено старых бэкапов: %d", removed)
+            except Exception:
+                logger.warning("backup rotation failed", exc_info=True)
         return dest
+
+    def rotate_backups(self, keep: int, base: Path | None = None) -> int:
+        """Удалить старые пары бэкапов, оставив ``keep`` последних.
+
+        Трогаем только файлы вида ``catalog_<stamp>.db`` / ``similarity_<stamp>.db``.
+        Чужые файлы в папке backups не удаляются никогда. Возвращает число
+        удалённых пар (не файлов).
+        """
+        if keep <= 0:
+            return 0
+        base = Path(base) if base is not None else Path(self.db_path).parent / "backups"
+        if not base.is_dir():
+            return 0
+        import re
+
+        pattern = re.compile(r"^(catalog|similarity)_(\d{8}_\d{6})\.db$")
+        stamps: dict[str, list[Path]] = {}
+        for path in base.iterdir():
+            match = pattern.match(path.name)
+            if match and path.is_file():
+                stamps.setdefault(match.group(2), []).append(path)
+        if len(stamps) <= keep:
+            return 0
+        ordered = sorted(
+            stamps.items(),
+            key=lambda item: max(p.stat().st_mtime for p in item[1]),
+            reverse=True,
+        )
+        removed = 0
+        for _stamp, files in ordered[keep:]:
+            for path in files:
+                try:
+                    path.unlink()
+                except OSError:
+                    logger.warning("could not remove old backup %s", path, exc_info=True)
+            removed += 1
+        return removed
 
     def integrity_check(self) -> str:
         """Быстрая проверка целостности БД (PRAGMA quick_check)."""
