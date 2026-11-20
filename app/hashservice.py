@@ -223,6 +223,12 @@ class HashService(QObject):
         with self._priority_lock:
             self._current_scope = scope
 
+    def pause(self):
+        self.update_pause_state(True)
+
+    def resume(self):
+        self.update_pause_state(False)
+
     def update_pause_state(self, paused: bool):
         """Обновить состояние паузы из главного потока (БЕЗ гонки данных).
 
