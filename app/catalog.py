@@ -1,6 +1,5 @@
 import contextlib
 import functools
-import os
 import inspect
 import logging
 import sqlite3
@@ -177,10 +176,10 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
                 self.backup()
         except Exception:
             logger.warning("pre-migration backup failed", exc_info=True)
-        from app.migrations import Migration, MigrationRunner
+        from app.migrations import MigrationRunner
 
         runner = MigrationRunner(conn, self.db_path)
-        runner.apply(Migration(8, "v8_all", lambda c: self._migrate(c)))
+        runner.apply_all(self._migrations())
         self._migrate_similarity(conn)
         self._ensure_fts(conn)
         conn.close()
@@ -496,103 +495,46 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
         finally:
             conn.close()
 
-    def _migrate(self, conn: sqlite3.Connection):
-        """Миграции схемы по версиям (таблицы библиотеки в catalog.db).
+    def _migrations(self):
+        """Одна миграция на версию схемы (2..10), какая со своей транзакцией."""
+        from app.migrations import Migration
 
-        v2: канонизация путей (смешанные разделители).
-        v3: колонка photos.duration (длительность видео).
-        v5–v7: эволюция схемы similarity.db (выполняется в её соединении;
-        сами таблицы создаются в _ensure_similarity_schema).
-        """
-        ver = conn.execute("PRAGMA user_version").fetchone()[0]
-        if ver < 2:
-            self._normalize_rows(conn, "folders", ("path", "parent"))
-            self._normalize_rows(conn, "photos", ("path", "folder"))
-            conn.execute("PRAGMA user_version=2")
-            conn.commit()
-            ver = 2
-        if ver < 3:
-            try:
-                conn.execute("ALTER TABLE photos ADD COLUMN duration INTEGER")
-                conn.commit()
-            except sqlite3.OperationalError:
-                pass  # колонка уже есть — идемпотентно
-            conn.execute("PRAGMA user_version=3")
-            conn.commit()
-            ver = 3
-        if ver < 4:
-            # FTS переведён на привязку к photos.rowid: старые таблицу и триггеры
-            # сносим, _ensure_fts создаст их заново, populate_fts дозаполнит индекс
-            conn.executescript(
-                "DROP TRIGGER IF EXISTS photos_ai; DROP TRIGGER IF EXISTS photos_ad; "
-                "DROP TRIGGER IF EXISTS photos_au; DROP TRIGGER IF EXISTS photo_tags_ai; "
-                "DROP TRIGGER IF EXISTS photo_tags_ad; DROP TRIGGER IF EXISTS photo_tags_au; "
-                "DROP TABLE IF EXISTS photos_fts;"
-            )
-            conn.execute("PRAGMA user_version=4")
-            conn.commit()
-            ver = 4
-        if ver < 5:
-            # Семантический индекс дубликатов переехал в similarity.db;
-            # таблица уже создана в _ensure_similarity_schema.
-            conn.execute("PRAGMA user_version=5")
-            conn.commit()
-            ver = 5
-        if ver < 6:
-            # Версия алгоритма эмбеддинга: записи со старой версией (в т.ч.
-            # с embedding=NULL из-за бага mask_ratio) пересчитываются при
-            # следующем поиске дубликатов.
-            try:
-                conn.execute(
-                    "ALTER TABLE sim.photo_semantic "
-                    "ADD COLUMN emb_ver INTEGER NOT NULL DEFAULT 0"
+        def add_column(table: str, column: str, ddl: str):
+            def up(conn):
+                try:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+                except sqlite3.OperationalError:
+                    pass  # колонка уже есть — идемпотентно
+            return up
+
+        return [
+            Migration(2, "normalize_paths", lambda c: (
+                self._normalize_rows(c, "folders", ("path", "parent")),
+                self._normalize_rows(c, "photos", ("path", "folder")),
+            )),
+            Migration(3, "photo_duration", add_column("photos", "duration", "INTEGER")),
+            Migration(4, "fts_rowid", lambda c: [
+                c.execute(sql) for sql in (
+                    "DROP TRIGGER IF EXISTS photos_ai",
+                    "DROP TRIGGER IF EXISTS photos_ad",
+                    "DROP TRIGGER IF EXISTS photos_au",
+                    "DROP TRIGGER IF EXISTS photo_tags_ai",
+                    "DROP TRIGGER IF EXISTS photo_tags_ad",
+                    "DROP TRIGGER IF EXISTS photo_tags_au",
+                    "DROP TABLE IF EXISTS photos_fts",
                 )
-                conn.commit()
-            except sqlite3.OperationalError:
-                pass  # колонка уже есть — идемпотентно
-            conn.execute("PRAGMA user_version=6")
-            conn.commit()
-        if ver < 7:
-            # Реальные похожести похожих групп (семантика/ORB) в кэше
-            # результатов: для показа процентов и фильтрации по ползунку
-            # после перезапуска приложения.
-            try:
-                conn.execute(
-                    "ALTER TABLE sim.duplicate_cache_groups "
-                    "ADD COLUMN similarity REAL"
-                )
-                conn.commit()
-            except sqlite3.OperationalError:
-                pass  # колонка уже есть — идемпотентно
-            conn.execute("PRAGMA user_version=7")
-            conn.commit()
-            ver = 7
-        if ver < 8:
-            conn.executescript(
+            ]),
+            Migration(5, "semantic_in_similarity", lambda c: None),
+            Migration(6, "embedding_version", add_column("sim.photo_semantic", "emb_ver", "INTEGER NOT NULL DEFAULT 0")),
+            Migration(7, "group_similarity", add_column("sim.duplicate_cache_groups", "similarity", "REAL")),
+            Migration(8, "corrupted_files", lambda c: c.execute(
                 "CREATE TABLE IF NOT EXISTS corrupted_files("
-                "path TEXT PRIMARY KEY, detected_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);"
-            )
-            conn.execute("PRAGMA user_version=8")
-            conn.commit()
-            ver = 8
-        if ver < 9:
-            try:
-                conn.execute("ALTER TABLE sim.file_hashes ADD COLUMN block_sha256 TEXT")
-                conn.commit()
-            except sqlite3.OperationalError:
-                pass
-            conn.execute("PRAGMA user_version=9")
-            conn.commit()
-            ver = 9
-        if ver < 10:
-            try:
-                conn.execute("ALTER TABLE sim.photo_semantic ADD COLUMN clip_embedding BLOB")
-                conn.commit()
-            except sqlite3.OperationalError:
-                pass
-            conn.execute("PRAGMA user_version=10")
-            conn.commit()
-            ver = 10
+                "path TEXT PRIMARY KEY, detected_at INTEGER NOT NULL, "
+                "attempts INTEGER NOT NULL DEFAULT 0)"
+            )),
+            Migration(9, "block_sha256", add_column("sim.file_hashes", "block_sha256", "TEXT")),
+            Migration(10, "clip_embedding", add_column("sim.photo_semantic", "clip_embedding", "BLOB")),
+        ]
 
     @staticmethod
     def _normalize_rows(conn, table: str, cols: tuple[str, ...]):
@@ -693,7 +635,7 @@ _READ_PREFIXES = (
 def _apply_guards(cls):
     """Обернуть методы Catalog в _guard (кроме генераторов и служебных)."""
     skip = {
-        "_conn", "_migrate", "_ensure_similarity_schema", "_migrate_similarity",
+        "_conn", "_migrate", "_migrations", "_ensure_similarity_schema", "_migrate_similarity",
         "populate_fts", "optimize",
     }
     for name, fn in list(vars(cls).items()):

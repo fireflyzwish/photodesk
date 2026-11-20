@@ -68,3 +68,41 @@ def test_migration_v7_to_v10(tmp_path: Path):
     finally:
         sconn.close()
     assert "clip_embedding" in cols
+
+def test_migrations_are_recorded_per_version(tmp_path: Path):
+    cat = Catalog(tmp_path / "fresh.db")
+    conn = sqlite3.connect(str(cat.db_path))
+    try:
+        versions = [
+            r[0] for r in conn.execute(
+                "SELECT version FROM schema_migrations ORDER BY version"
+            )
+        ]
+        assert versions == list(range(2, 11))
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+    finally:
+        conn.close()
+
+
+def test_failed_migration_is_rolled_back():
+    import pytest
+
+    from app.migrations import Migration, MigrationRunner
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE marker(v INTEGER)")
+    runner = MigrationRunner(conn, ":memory:")
+
+    def boom(c):
+        c.execute("INSERT INTO marker VALUES(1)")
+        c.execute(
+            "INSERT INTO schema_migrations(version,name,applied_at) VALUES(5,'boom',0)"
+        )
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        runner.apply(Migration(5, "boom", boom))
+
+    assert conn.execute("SELECT COUNT(*) FROM marker").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 0
+    assert runner.current_version() == 0
