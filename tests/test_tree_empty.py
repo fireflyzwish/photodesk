@@ -164,5 +164,8 @@ win.catalog.prune_outside_roots()
 paths = [f["path"] for f in win.catalog.get_folders()]
 check(str(dl) not in paths, "запуск окна вычистил Downloads из базы")
 
+win.close()
+app.processEvents()
+
 print("ALL OK" if ok else "FAILURES", flush=True)
 sys.exit(0 if ok else 1)

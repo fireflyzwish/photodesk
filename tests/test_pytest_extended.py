@@ -49,4 +49,5 @@ def test_partial_identity(qapp):
     photos = [{"path": f"/p/{i}.jpg", "folder": "/p", "name": f"{i}.jpg", "size": 1, "mtime": 1} for i in range(5)]
     m.setPhotos(photos)
     assert m.photoCount() == 2
-    assert m._all_photos[0]["path"] == "/p/0.jpg" or m._all_photos[0][0] == "/p/0.jpg"
+    # T1.1: единственный источник — _source_list (дубля _all_photos больше нет)
+    assert m._source_list[0]["path"] == "/p/0.jpg"
