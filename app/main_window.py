@@ -2071,24 +2071,41 @@ class MainWindow(QMainWindow):
             self._task_queue.update_task("scan", done, total, msg)
 
     def _request_visible_thumbs(self):
-        try:
-            self.model.prefetch_next()
-        except Exception:
-            pass
         viewport_rect = self.grid.viewport().rect()
         if viewport_rect.isEmpty():
             return
-        top_left = self.grid.indexAt(viewport_rect.topLeft())
-        bottom_right = self.grid.indexAt(viewport_rect.bottomRight())
-        if not top_left.isValid() or not bottom_right.isValid():
+        first = self.grid.indexAt(viewport_rect.topLeft())
+        if not first.isValid():
+            # точный угол часто попадает в промежуток между ячейками
+            first = self.grid.indexAt(viewport_rect.center())
+        if not first.isValid():
             return
-        rows = range(top_left.row(), bottom_right.row() + 1)
-        for row in rows:
+
+        visible: list[dict] = []
+        last_row = first.row()
+        row = first.row()
+        total = self.model.rowCount()
+        while row < total:
             idx = self.model.index(row, 0)
-            if idx.isValid():
-                path = self.model.data(idx, Qt.ItemDataRole.UserRole)
-                if path:
-                    self.model.request_thumb(path)
+            cell = self.grid.visualRect(idx)
+            if cell.isValid() and cell.top() > viewport_rect.bottom():
+                break
+            if cell.isValid() and cell.intersects(viewport_rect):
+                photo = self.model.photoAt(row)
+                if photo:
+                    visible.append(photo)
+                last_row = row
+            row += 1
+
+        self.model.request_thumbs(visible)
+        # Следующая страница — только когда пользователь подошёл к концу
+        # списка. Раньше prefetch вызывался на каждое событие скролла, а
+        # fetchMore сам себя перезапускал — в итоге грузилась вся выборка.
+        if last_row >= total - 20:
+            try:
+                self.model.prefetch_next()
+            except Exception:
+                logger.debug("prefetch failed", exc_info=True)
 
     def _open_photo(self, row: int):
         self.pages.setCurrentWidget(self.photo_page)

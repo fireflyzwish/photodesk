@@ -466,12 +466,9 @@ class PhotoListModel(QAbstractListModel):
         self._layout.extend(tail)
         self.endInsertRows()
         self._request_missing_thumbs(new_dicts)
-        # prefetch следующей страницы через небольшую задержку
-        try:
-            from PySide6.QtCore import QTimer
-            QTimer.singleShot(100, self.prefetch_next)
-        except Exception:
-            pass
+        # Следующую страницу НЕ догружаем автоматически: иначе fetchMore
+        # зацикливается и вся выборка (100k+) оказывается в RAM. Догрузку
+        # инициирует вид (прокрутка к концу) или prefetch_next по запросу.
 
     def _layout_tail(self, start: int, end: int, has_prefix: bool) -> list[tuple]:
         marks = sorted(
