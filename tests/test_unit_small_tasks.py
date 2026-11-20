@@ -134,38 +134,6 @@ def test_as_int_handles_malformed_ini_value():
     assert as_int("", 3) == 3
 
 
-def test_corrupted_page_shutdown_stops_scan_thread(tmp_path):
-    from app.views.corrupted import CorruptedPhotosPage
-
-    class _Cat:
-        def count_in_scope(self, scope):
-            return 0
-
-    class _FakeThread:
-        def __init__(self):
-            self.stopped = False
-            self.waited = None
-
-        def isRunning(self):
-            return True
-
-        def stop(self):
-            self.stopped = True
-
-        def wait(self, ms):
-            self.waited = ms
-            return True
-
-    page = CorruptedPhotosPage(_Cat(), str(tmp_path / "thumbs"))
-    fake = _FakeThread()
-    page._thread = fake
-    page.shutdown()
-    assert fake.stopped
-    assert fake.waited == 5000
-    assert page._thread is None
-    page.deleteLater()
-
-
 def test_lsh_edges_find_planted_duplicates_and_match_exact_distance():
     import numpy as np
     from app.hashindex import compute_edges, lsh_edges
@@ -244,19 +212,5 @@ def test_empty_search_hides_all_folders(tmp_path):
         win._search_folders = set()
         win._search_match_counts = {}
         assert win._visible_folders() == []
-    finally:
-        win.close()
-
-
-def test_keymap_is_applied_to_actions(tmp_path):
-    from app.main_window import MainWindow
-    from PySide6.QtGui import QKeySequence
-
-    win = MainWindow(tmp_path / "data")
-    try:
-        win.settings.setValue("keymap/open_folder", "Ctrl+Shift+O")
-        win.settings.sync()
-        win._apply_keymap()
-        assert win._key_actions["open_folder"].shortcut() == QKeySequence("Ctrl+Shift+O")
     finally:
         win.close()

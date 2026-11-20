@@ -20,12 +20,9 @@ CROP_CLICK_THRESHOLD = 5.0
 
 
 class PhotoGraphicsView(QGraphicsView):
-    navigateRequested = Signal(int)
-    closedRequested = Signal()
     zoomChanged = Signal(float)
     cropApplied = Signal(QRectF)
     cropCancelled = Signal()
-    fullScreenRequested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -262,39 +259,6 @@ class PhotoGraphicsView(QGraphicsView):
                 return
             return
         super().mouseReleaseEvent(event)
-
-    def keyPressEvent(self, event):
-        if self._crop_mode:
-            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                self.applyCrop()
-                return
-            if event.key() == Qt.Key.Key_Escape:
-                self.cancelCrop()
-                return
-        if event.key() == Qt.Key.Key_Left:
-            self.navigateRequested.emit(-1)
-            return
-        if event.key() == Qt.Key.Key_Right:
-            self.navigateRequested.emit(1)
-            return
-        if event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Backspace):
-            self.closedRequested.emit()
-            return
-        if event.key() == Qt.Key.Key_F:
-            self.toggleFit()
-            return
-        if event.key() == Qt.Key.Key_F11:
-            self.fullScreenRequested.emit()
-            return
-        if event.key() in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
-            self.scale(1.25, 1.25)
-            self.zoomChanged.emit(self.transform().m11())
-            return
-        if event.key() == Qt.Key.Key_Minus:
-            self.scale(0.8, 0.8)
-            self.zoomChanged.emit(self.transform().m11())
-            return
-        super().keyPressEvent(event)
 
     def mouseDoubleClickEvent(self, event):
         if not self._crop_mode:

@@ -18,12 +18,31 @@ def generate_sprite(video_path: str, out_path: str, frames: int = 10, thumb_w: i
         return False
     cols = max(1, int(frames ** 0.5))
     rows = (frames + cols - 1) // cols
-    # ffmpeg select: каждые K-й кадр; tile в сетку
-    vf = (
-        f"select=not(mod(n\\,{max(1, frames)})),"
-        f"scale={thumb_w}:-1,"
-        f"tile={cols}x{rows}"
-    )
+    # Раньше select=not(mod(n\,frames)) брал каждый N-й кадр С НАЧАЛА:
+    # для 10-минутного ролика sprite покрывал лишь первые секунды.
+    # Берём реальную длительность и частоту выборки frames/duration.
+    duration = None
+    try:
+        probe = subprocess.check_output(
+            [
+                "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                "-of", "default=nw=1:nk=1", video_path,
+            ],
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+        )
+        duration = float(probe)
+    except Exception:
+        logger.debug("ffprobe duration failed for %s", video_path, exc_info=True)
+    if duration and duration > 0:
+        rate = frames / duration
+        vf = f"fps={rate:.6f},scale={thumb_w}:-1,tile={cols}x{rows}"
+    else:
+        vf = (
+            f"select=not(mod(n\\,{max(1, frames)})),"
+            f"scale={thumb_w}:-1,"
+            f"tile={cols}x{rows}"
+        )
     cmd = [
         "ffmpeg", "-y", "-i", video_path,
         "-vf", vf,

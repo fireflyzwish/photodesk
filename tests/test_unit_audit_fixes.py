@@ -25,6 +25,7 @@ from app.duplicate_search import (  # noqa: E402
 )
 from app.imaging import write_xmp_sidecar  # noqa: E402
 from app.library_loader import LibraryLoader  # noqa: E402
+from app.main_window import MainWindow  # noqa: E402
 from app.paths import _is_under  # noqa: E402
 from app.storage_backend import LocalStorageBackend  # noqa: E402
 from app.thumbnail_cache import ThumbnailManager  # noqa: E402
@@ -85,8 +86,11 @@ def test_storage_backend_rejects_absolute_and_relative_escape(tmp_path):
 def test_xmp_orientation_written_as_tiff_enum(tmp_path):
     photo = tmp_path / "a.jpg"
     photo.write_bytes(b"stub")
-    write_xmp_sidecar(str(photo), 90, False, False, None)
-    assert 'tiff:Orientation="6"' in (tmp_path / "a.jpg.xmp").read_text(encoding="utf-8")
+    write_xmp_sidecar(str(photo), 90, True, False, (0.1, 0.2, 0.3, 0.4))
+    text = (tmp_path / "a.jpg.xmp").read_text(encoding="utf-8")
+    assert 'tiff:Orientation="6"' in text
+    assert 'pds:flipH="true"' in text
+    assert 'pds:crop="0.1,0.2,0.3,0.4"' in text
 
 
 def test_thumbnail_pressure_uses_current_rss_with_hysteresis(monkeypatch):
@@ -122,6 +126,38 @@ def test_semantic_fallback_is_bounded(tmp_path, caplog):
         result = ctrl._stage_b_fallback_semantic(items, set(), [], SearchConfig())
     assert result == []
     assert "пропущен" in caplog.text
+
+
+def test_current_folder_survives_restart(tmp_path):
+    data = tmp_path / "data"
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    first = MainWindow(data)
+    first.catalog.add_root(str(photos))
+    first._current_folder = str(photos)  # closeEvent сохраняет это значение
+    first.close()
+
+    second = MainWindow(data)
+    try:
+        assert second._restored_folder == str(photos)
+        second._startup_load()
+        assert second._current_folder == str(photos)
+    finally:
+        second.close()
+
+
+def test_dropped_folder_becomes_root_even_with_drop_target(tmp_path, monkeypatch):
+    win = MainWindow(tmp_path / "data")
+    added: list[str] = []
+    monkeypatch.setattr(win, "_add_root", lambda p: added.append(p))
+    try:
+        folder = tmp_path / "external"
+        folder.mkdir()
+        # цель непуста — раньше каталог молча игнорировался
+        win._on_files_dropped([str(folder)], target=str(tmp_path))
+        assert added == [str(folder)]
+    finally:
+        win.close()
 
 
 def test_folder_view_photos_grouped_under_sections(tmp_path):

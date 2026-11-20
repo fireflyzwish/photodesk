@@ -30,10 +30,8 @@ from app import theme
 from app.commands import CropCommand, FlipCommand, RotateCommand, UndoStack
 from app.imaging import format_exif_dt, human_size, mtime_str
 from app.models import PhotoListModel
-from app.presets import Preset
 from app.qt_limits import clamp_int32
 from app.views.photo_view import PhotoGraphicsView
-from app.views.presets_dialog import PresetsDialog
 from app.views.video_player import VideoPlayer
 
 logger = logging.getLogger(__name__)
@@ -447,12 +445,13 @@ class PhotoPage(QWidget):
         self.reveal_btn.clicked.connect(self._reveal_in_explorer)
         panel_l.addWidget(self.reveal_btn)
 
-        self.preset_save_btn = PushButton("Сохранить пресет…")
-        self.preset_save_btn.clicked.connect(self._save_preset)
-        panel_l.addWidget(self.preset_save_btn)
-        self.presets_btn = PushButton("Пресеты…")
-        self.presets_btn.clicked.connect(self._open_presets_dialog)
-        panel_l.addWidget(self.presets_btn)
+        # Undo/Redo доступны с кнопок: клавиатурные шорткаты удалены
+        self.undo_btn = PushButton("Отменить")
+        self.undo_btn.clicked.connect(self._undo)
+        panel_l.addWidget(self.undo_btn)
+        self.redo_btn = PushButton("Повторить")
+        self.redo_btn.clicked.connect(self._redo)
+        panel_l.addWidget(self.redo_btn)
 
         self.apply_btn = PushButton("Применить изменения")
         self.apply_btn.setObjectName("applyBtn")
@@ -471,7 +470,7 @@ class PhotoPage(QWidget):
         for b in (
             self.crop_btn, self.crop_apply_btn, self.crop_cancel_btn,
             self.reveal_btn, self.apply_btn, self.discard_btn,
-            self.preset_save_btn, self.presets_btn,
+            self.undo_btn, self.redo_btn,
             self.rot_l_btn, self.rot_r_btn, self.rot_180_btn,
             self.flip_h_btn, self.flip_v_btn,
         ):
@@ -479,15 +478,12 @@ class PhotoPage(QWidget):
             b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.crop_btn.setMinimumHeight(34)
 
-        self.view.navigateRequested.connect(self.navigate)
-        self.view.closedRequested.connect(self.backRequested)
-        self.view.fullScreenRequested.connect(self._toggle_fullscreen)
         self.view.cropApplied.connect(self._on_crop_applied)
         self.view.cropCancelled.connect(self._on_crop_cancelled)
 
         # --- BODY: Collapsible splitter ---
         panel_scroll = QScrollArea()
-        self.panel_scroll = panel_scroll  # используется _toggle_fullscreen (F11)
+        self.panel_scroll = panel_scroll  # используется _toggle_fullscreen
         panel_scroll.setWidgetResizable(True)
         panel_scroll.setFrameShape(QFrame.Shape.NoFrame)
         panel_scroll.setHorizontalScrollBarPolicy(
@@ -578,22 +574,6 @@ class PhotoPage(QWidget):
         self.model.modelReset.connect(self._on_model_reset)
         self.model.dataChanged.connect(self._on_model_data_changed)
 
-        from PySide6.QtGui import QKeySequence, QShortcut
-        self._undo_shortcut = QShortcut(QKeySequence("Ctrl+Z"), self)
-        self._undo_shortcut.activated.connect(self._undo)
-        self._redo_shortcut = QShortcut(QKeySequence("Ctrl+Y"), self)
-        self._redo_shortcut.activated.connect(self._redo)
-        QShortcut(QKeySequence("Ctrl+Shift+Z"), self).activated.connect(self._redo)
-
-    def set_keymap(self, km: dict[str, str]):
-        """Применить настраиваемые шорткаты undo/redo (T3.7)."""
-        from PySide6.QtGui import QKeySequence
-        for key, shortcut in (("undo", self._undo_shortcut), ("redo", self._redo_shortcut)):
-            seq = QKeySequence(km.get(key, ""))
-            if not seq.isEmpty():
-                shortcut.setKey(seq)
-
-    # --- Seek slider mouse event overrides for click-to-seek ---
     def _undo(self):
         if self._undo_stack is not None and self._undo_stack.undo():
             self._sync_from_undo_stack()
@@ -730,7 +710,7 @@ class PhotoPage(QWidget):
         self._current_path = self.model.photoList()[pos]["path"]
         self._sync_strip()
         self._load(pos)
-        self.view.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.view.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _photo_rows(self) -> list[int]:
         return self.model.photoRows()
@@ -767,8 +747,12 @@ class PhotoPage(QWidget):
             w.showNormal()
             self.top.show()
             self.panel_scroll.show()
-            self.video_controls.show()
+            # безусловный show() оставлял полосу видеоуправления поверх фото
+            self.video_controls.setVisible(
+                getattr(self, "_vc_before_fullscreen", False)
+            )
         else:
+            self._vc_before_fullscreen = self.video_controls.isVisible()
             w.showFullScreen()
             self.top.hide()
             self.panel_scroll.hide()
@@ -1030,50 +1014,6 @@ class PhotoPage(QWidget):
             self.crop_btn.setText("Выделите область")
         else:
             self.crop_btn.setText("Выделить область")
-
-    def _save_preset(self):
-        """Сохранить текущие правки как пресет (T2.8)."""
-        photo = self._current_photo()
-        path = photo["path"] if photo else ""
-        rotation = self._rotations.get(path, 0.0)
-        flip_h, flip_v = self._flips.get(path, (False, False))
-        initial = Preset(
-            "Новый пресет", rotation, flip_h, flip_v, self._crops.get(path)
-        )
-        dialog = PresetsDialog(self, initial)
-        dialog.exec()
-
-    def _open_presets_dialog(self):
-        dialog = PresetsDialog(self)
-        dialog.presetApplied.connect(self._apply_preset)
-        dialog.exec()
-
-    def _apply_preset(self, preset: Preset):
-        photo = self._current_photo()
-        if photo is None:
-            return
-        path = photo["path"]
-        state = {
-            "rotation": float(preset.rotation) % 360,
-            "flip_h": bool(preset.flip_h),
-            "flip_v": bool(preset.flip_v),
-            "crop": preset.crop,
-        }
-        stack = self._undo_stacks.setdefault(path, UndoStack())
-        stack.reset(state)
-        self._undo_stack = stack
-        self._rotations[path] = state["rotation"]
-        self._rot_bases[path] = state["rotation"]
-        self._rot_fines[path] = 0.0
-        self._flips[path] = (state["flip_h"], state["flip_v"])
-        self._crops[path] = state["crop"]
-        self.view.setRotation(state["rotation"])
-        self.view.setFlip(state["flip_h"], state["flip_v"])
-        self.view.setCropRect(state["crop"])
-        self._suppress_angle = True
-        self.angle_spin.setValue(0.0)
-        self._suppress_angle = False
-        self.apply_btn.setEnabled(True)
 
     def _apply_changes(self):
         photo = self._current_photo()

@@ -366,7 +366,7 @@ check(
     "иконки: цвет тега стабилен",
 )
 
-# ============================================================ Ctrl+T в окне
+# ============================================================ диалог тегов из окна
 sel = win.grid.selectionModel()
 row_x = win.model.photoRows()[win.model.paths().index(xp)]
 idx = win.model.index(row_x, 0)
@@ -392,7 +392,7 @@ try:
     win._tags_for_selected()
 finally:
     TagsDialog.exec = orig_exec
-check(len(opened) == 1, "Ctrl+T/меню: диалог тегов открыт")
+check(len(opened) == 1, "меню: диалог тегов открыт")
 if opened:
     check(
         opened[0]._paths == [xp],

@@ -42,32 +42,6 @@ def test_compress_old_thumbs_does_not_block_ui(tmp_path, monkeypatch):
         win.close()
 
 
-def test_renamed_folders_dialog_appears_after_background_scan(tmp_path, monkeypatch):
-    win = MainWindow(tmp_path / "data")
-    try:
-        def slow_scan(_root):
-            time.sleep(0.3)
-            return [("/old", "/new")]
-
-        messages: list[str] = []
-        monkeypatch.setattr(
-            win.catalog, "detect_renamed_folders", slow_scan
-        )
-        monkeypatch.setattr(
-            QMessageBox, "information", lambda *a, **k: messages.append(str(a[2]))
-        )
-        win._current_folder = "/root"
-
-        started = time.perf_counter()
-        win._detect_renamed_folders()
-        assert time.perf_counter() - started < 0.1
-        assert messages == []
-        _pump(0.6)
-        assert messages and "→" in messages[-1]
-    finally:
-        win.close()
-
-
 def test_menu_job_failure_is_reported(tmp_path, monkeypatch):
     import app.imaging
 

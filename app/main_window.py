@@ -19,7 +19,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -62,11 +62,9 @@ from app.catalog import Catalog
 from app.config import as_int, settings
 from app.fsutil import move_to_recycle_bin, remove_empty_parents
 from app.hashservice import HashService
-from app.keymap import load_keymap, save_keymap
 from app.library_controller import LibraryController
 from app.models import ROW_PHOTO, PhotoListModel
 from app.paths import _is_under
-from app.presets import Preset, presets_dir
 from app.qt_limits import clamp_int32
 from app.scan_controller import ScanController
 from app.search_controller import SearchController
@@ -640,9 +638,10 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("PhotoDesk")
         self.resize(1280, 800)
         self.setMinimumSize(900, 600)
-        # восстановление геометрии окна
+        # восстановление геометрии окна (self.settings ещё не создан —
+        # обращение к несуществующему атрибуту здесь глоталось исключением)
         try:
-            geo = self.settings.value("ui/geometry")
+            geo = settings().value("ui/geometry")
             if geo:
                 self.restoreGeometry(geo)
         except Exception:
@@ -843,15 +842,6 @@ class MainWindow(QMainWindow):
         if self._dup_page is not None:
             self._dup_page.shutdown()
             QCoreApplication.processEvents()
-        self._wait_background_thread(
-            getattr(self, "_preset_thread", None), 10.0, "preset"
-        )
-        corrupted = getattr(self, "_corrupted_page", None)
-        if corrupted is not None:
-            try:
-                corrupted.shutdown()
-            except Exception:
-                logger.debug("corrupted page shutdown failed", exc_info=True)
         # фоновые демоны (уборка сирот, чистка кэша признаков, VACUUM после
         # миграции) — дожидаемся их завершения, чтобы не ронять процесс и не
         # убивать VACUUM в середине записи; по таймауту оставляем демонами
@@ -992,30 +982,28 @@ class MainWindow(QMainWindow):
 
     def _build_menu(self):
         bar = self.menuBar()
-        # действия, чьи шорткаты настраиваются (T3.7)
-        self._key_actions: dict[str, QAction] = {}
 
         file_menu = bar.addMenu("Файл")
         open_act = QAction("Открыть папку…", self)
-        self._key_actions["open_folder"] = open_act
-        open_act.setShortcut(QKeySequence("Ctrl+O"))
         open_act.triggered.connect(self._open_folder_dialog)
         file_menu.addAction(open_act)
         file_menu.addSeparator()
         del_act = QAction("Удалить выбранное", self)
-        self._key_actions["delete_selected"] = del_act
-        del_act.setShortcut(QKeySequence("Delete"))
         del_act.triggered.connect(self._delete_selected)
         file_menu.addAction(del_act)
         file_menu.addSeparator()
         exit_act = QAction("Выход", self)
-        self._key_actions["exit"] = exit_act
-        exit_act.setShortcut(QKeySequence("Ctrl+Q"))
         exit_act.triggered.connect(self.close)
         file_menu.addAction(exit_act)
 
         # «Вид» — подменю для файлов и папок: сортировка + порядок отображения
         self._view_menu = bar.addMenu("Вид")
+
+        # вместо клавиши F11: полноэкранный режим доступен из меню
+        fullscreen_act = QAction("Полноэкранный просмотр", self)
+        fullscreen_act.triggered.connect(lambda: self.photo_page._toggle_fullscreen())
+        self._view_menu.addAction(fullscreen_act)
+        self._view_menu.addSeparator()
 
         files_menu = self._view_menu.addMenu("Файлы")
         self._sort_group = QActionGroup(self)
@@ -1102,10 +1090,6 @@ class MainWindow(QMainWindow):
         settings_act.triggered.connect(self._open_settings)
         service_menu.addAction(settings_act)
 
-        keymap_act = QAction("Настройка шорткатов…", self)
-        keymap_act.triggered.connect(self._edit_keymap)
-        service_menu.addAction(keymap_act)
-
         # --- Инструменты ---
         tools_menu = service_menu.addMenu("Инструменты")
         self._dup_act = QAction("Поиск дубликатов", self)
@@ -1114,11 +1098,6 @@ class MainWindow(QMainWindow):
         )
         self._dup_act.triggered.connect(self._open_duplicates)
         tools_menu.addAction(self._dup_act)
-
-        corrupted_act = QAction("Поиск испорченных фото…", self)
-        corrupted_act.setStatusTip("Найти фото, которые не открываются/повреждены")
-        corrupted_act.triggered.connect(self._open_corrupted_photos)
-        tools_menu.addAction(corrupted_act)
 
         cleanup_act = QAction("Удаление пустых директорий…", self)
         cleanup_act.setStatusTip(
@@ -1137,17 +1116,6 @@ class MainWindow(QMainWindow):
         compress_act = QAction("Сжать старые миниатюры (WebP)", self)
         compress_act.triggered.connect(self._compress_old_thumbs)
         tools_menu.addAction(compress_act)
-
-        tools_menu.addSeparator()
-        renamed_act = QAction("Найти переименованные папки…", self)
-        renamed_act.triggered.connect(self._detect_renamed_folders)
-        tools_menu.addAction(renamed_act)
-
-        tools_menu.addSeparator()
-        preset_act = QAction("Применить пресет к выбранным…", self)
-        preset_act.setStatusTip("Пакетное применение пресета правок")
-        preset_act.triggered.connect(self._apply_preset_batch)
-        tools_menu.addAction(preset_act)
 
         tools_menu.addSeparator()
         backup_act = QAction("Создать бэкап БД сейчас", self)
@@ -1336,14 +1304,12 @@ class MainWindow(QMainWindow):
         self.photo_page.currentIndexChanged.connect(self._on_photo_index_changed)
         self.photo_page.photoEdited.connect(self._on_photo_edited)
         self.pages.addWidget(self.photo_page)
-        self._apply_keymap()
 
         self._current_folder: str | None = None
         self._current_tag = ""  # выбранный тег панели ('' — не выбран)
         self._all_tags_view = False  # лента «Все теги» (только фото с тегами)
         self._dup_page = None  # страница «Поиск дубликатов» (лениво)
         self._dup_phase = ""
-        self._corrupted_page = None  # страница «Испорченные фото» (лениво)
         self._page_before_dup = None
         self._sort = "name"
         self._sort_desc = False
@@ -1442,6 +1408,12 @@ class MainWindow(QMainWindow):
         self._sort_desc = str(self.settings.value("sort_dir", "asc")) == "desc"
         self._sort_asc_act.setChecked(not self._sort_desc)
         self._sort_desc_act.setChecked(self._sort_desc)
+        # Папка, открытая в прошлый раз: closeEvent её сохраняет, но раньше
+        # никто не читал — при каждом запуске показывался «Все фото».
+        saved_folder = self.settings.value("current_folder", "")
+        self._restored_folder = (
+            str(saved_folder) if saved_folder and os.path.isdir(str(saved_folder)) else None
+        )
         # Перестройка дерева (тысячи папок) откладывается до показа окна,
         # иначе старт виснет на несколько секунд.
         self._restore_tree_pending = True
@@ -1568,81 +1540,6 @@ class MainWindow(QMainWindow):
         else:
             QMessageBox.information(self, "Готово", "База данных оптимизирована")
 
-    def _apply_preset_batch(self):
-        from PySide6.QtWidgets import QInputDialog, QMessageBox
-        preset_dir = presets_dir()
-        presets = Preset.list_presets(preset_dir)
-        if not presets:
-            QMessageBox.information(self, "Пресеты", "Нет сохранённых пресетов.")
-            return
-        names = [p.name for p in presets]
-        name, ok = QInputDialog.getItem(self, "Пресет", "Выберите пресет:", names, 0, False)
-        if not ok or not name:
-            return
-        preset = next(p for p in presets if p.name == name)
-        paths = self._selected_photo_paths()
-        if not paths:
-            QMessageBox.information(self, "Пресеты", "Выделите фото.")
-            return
-
-        class _BatchExportThread(QThread):
-            done = Signal(int, int, object)  # ok, failed, produced paths
-
-            def __init__(self, paths, preset, parent=None):
-                super().__init__(parent)
-                self._paths = list(paths)
-                self._preset = preset
-
-            def run(self):
-                from app.imaging import export_edits
-                produced: list[str] = []
-                failed = 0
-                for path in self._paths:
-                    try:
-                        _w, _h, out = export_edits(
-                            path,
-                            self._preset.rotation,
-                            self._preset.flip_h,
-                            self._preset.flip_v,
-                            self._preset.crop,
-                        )
-                        produced.append(out)
-                    except Exception:
-                        logger.debug("preset apply failed: %s", path, exc_info=True)
-                        failed += 1
-                self.done.emit(len(produced), failed, produced)
-
-        thread = _BatchExportThread(paths, preset, self)
-        thread.done.connect(self._on_preset_batch_done)
-        self._preset_thread = thread
-        thread.start()
-
-    def _on_preset_batch_done(self, ok: int, failed: int, produced):
-        # файлы созданы в фоне — регистрируем их в каталоге в UI-потоке
-        rows = []
-        for path in produced or []:
-            try:
-                st = os.stat(path)
-            except OSError:
-                continue
-            rows.append({
-                "path": path,
-                "folder": os.path.dirname(path),
-                "name": os.path.basename(path),
-                "size": int(st.st_size),
-                "mtime": int(st.st_mtime),
-            })
-        if rows:
-            try:
-                self.catalog.upsert_photos(rows)
-            except Exception:
-                logger.warning("preset batch: catalog upsert failed", exc_info=True)
-            self._refresh_current_view()
-        msg = f"Пресет применён: {ok} из {ok + failed}"
-        if failed:
-            msg += f" (ошибок: {failed})"
-        self.statusBar().showMessage(msg, 8000)
-
     def _check_memory_pressure(self):
         try:
             if self.model.thumb_cache.check_memory_pressure(1500.0):
@@ -1666,54 +1563,15 @@ class MainWindow(QMainWindow):
             return
         if job_id == "compress_thumbs":
             self.statusBar().showMessage(f"Сжато миниатюр: {result}", 5000)
-        elif job_id == "renamed_folders":
-            cands = result or []
-            if not cands:
-                QMessageBox.information(self, "Переименование", "Кандидатов не найдено.")
-                return
-            msg = "\n".join(f"{a} → {b}" for a, b in cands[:20])
-            QMessageBox.information(self, "Кандидаты на переименование", msg)
 
     def _on_menu_job_failed(self, message: str):
         if not self._closing:
             QMessageBox.warning(self, "Операция", f"Не удалось выполнить: {message}")
 
-    def _detect_renamed_folders(self):
-        root = self._current_folder or (
-            self.catalog.list_roots()[0]["path"] if self.catalog.list_roots() else None
-        )
-        if not root:
-            QMessageBox.information(self, "Переименование", "Нет корня для проверки.")
-            return
-        self.statusBar().showMessage("Поиск переименованных папок…", 5000)
-        self._start_menu_job("renamed_folders", self.catalog.detect_renamed_folders, root)
-
     def _compress_old_thumbs(self):
         from app.imaging import compress_old_thumbs
         self.statusBar().showMessage("Сжатие старых миниатюр…", 5000)
         self._start_menu_job("compress_thumbs", compress_old_thumbs, self.thumbs_dir, 30)
-
-    def _apply_keymap(self):
-        """Применить сохранённые шорткаты к действиям и редактору."""
-        from app.keymap import load_keymap
-        km = load_keymap(self.settings)
-        for key, action in getattr(self, "_key_actions", {}).items():
-            seq = QKeySequence(km.get(key, ""))
-            if not seq.isEmpty():
-                action.setShortcut(seq)
-        if hasattr(self, "photo_page") and hasattr(self.photo_page, "set_keymap"):
-            self.photo_page.set_keymap(km)
-
-    def _edit_keymap(self):
-        from PySide6.QtWidgets import QInputDialog
-        km = load_keymap(self.settings)
-        for k in km:
-            val, ok = QInputDialog.getText(self, "Шорткат", f"{k}:", text=km[k])
-            if ok and not QKeySequence(val).isEmpty():
-                km[k] = val
-        save_keymap(self.settings, km)
-        self._apply_keymap()  # без этого настройки сохранялись, но не работали
-        self.statusBar().showMessage("Шорткаты сохранены", 5000)
 
     def _backup_now(self):
         self._backup_service.backup_now()
@@ -1819,7 +1677,15 @@ class MainWindow(QMainWindow):
             and not self._search_text.strip()
             and not self._current_tag
         ):
-            self._load_overview()
+            saved = getattr(self, "_restored_folder", None)
+            if saved:
+                self._current_folder = saved
+                if not self.tree.select_path(saved):
+                    # папки нет в дереве (например, она вне корней) — грузим
+                    # напрямую, чтобы состояние ленты всё равно восстановилось
+                    self._on_folder_selected(saved)
+            else:
+                self._load_overview()
         # автоскан
         cfg = scan_settings.load(self.settings)
         if cfg["scan/startup"]:
@@ -3142,9 +3008,13 @@ class MainWindow(QMainWindow):
 
             # типы файлов: применяем локальную копию только при OK
             if hasattr(self, "_ft_enabled_temp"):
-                self.settings.setValue(
-                    "file_types/enabled", ",".join(sorted(self._ft_enabled_temp))
-                )
+                enabled = sorted(self._ft_enabled_temp)
+                self.settings.setValue("file_types/enabled", ",".join(enabled))
+                # без этого is_supported() продолжает использовать старый
+                # ALLOWED_EXTS и изменения типов не применяются до рестарта
+                from app import imaging
+                imaging.set_allowed_exts(enabled)
+                self._refresh_current_view()
             new_data_dir = self._data_dir_edit.text().strip()
             if new_data_dir and new_data_dir != str(self.settings.value("data_dir", "")):
                 self.settings.setValue("data_dir", new_data_dir)
@@ -3461,21 +3331,6 @@ class MainWindow(QMainWindow):
             return 10**9
         return max(1, as_int(self.settings.value("thumbs/cache_count", 200), 200))
 
-    def _open_corrupted_photos(self):
-        from app.views.corrupted import CorruptedPhotosPage
-        if getattr(self, "_corrupted_page", None) is None:
-            page = CorruptedPhotosPage(
-                self.catalog, self.thumbs_dir, parent=self
-            )
-            page.backRequested.connect(self._close_corrupted)
-            page.photosDeleted.connect(self._on_duplicates_deleted)
-            page.photosUnindexed.connect(self._on_photos_unindexed)
-            self._corrupted_page = page
-            self.pages.addWidget(page)
-        if self.pages.currentWidget() is not self._corrupted_page:
-            self._page_before_dup = self.pages.currentWidget()
-        self.pages.setCurrentWidget(self._corrupted_page)
-
     def _on_dup_phase(self, text: str):
         self._dup_phase = text
         self._task_queue.add_task("duplicates", "Поиск дубликатов", priority=TaskPriority.NORMAL, pausable=True)
@@ -3500,6 +3355,7 @@ class MainWindow(QMainWindow):
                 parent=self,
             )
             page.backRequested.connect(self._close_duplicates)
+            page.folderRequested.connect(self._show_duplicates_folder)
             page.photosDeleted.connect(self._on_duplicates_deleted)
             self._dup_phase = ""
             page._new_ctrl.phaseChanged.connect(self._on_dup_phase)
@@ -3522,16 +3378,11 @@ class MainWindow(QMainWindow):
         else:
             self.pages.setCurrentIndex(0)
 
-    def _close_corrupted(self):
-        if self._corrupted_page is not None:
-            try:
-                self._corrupted_page.shutdown()
-            except Exception:
-                logger.debug("corrupted page shutdown failed", exc_info=True)
-        if self._page_before_dup is not None:
-            self.pages.setCurrentWidget(self._page_before_dup)
-        else:
-            self.pages.setCurrentIndex(0)
+    def _show_duplicates_folder(self, folder: str):
+        """«Показать в библиотеке» из дубликатов: вернуться и открыть папку."""
+        self._close_duplicates()
+        if folder and os.path.isdir(folder):
+            self._load_folder(folder, scan=False)
 
     def _on_duplicates_deleted(self, paths: list[str]):
         """После удаления дубликатов: убрать пустые папки и обновить ленту."""
@@ -3565,11 +3416,6 @@ class MainWindow(QMainWindow):
             self._on_tag_selected(self._current_tag)
         else:
             self._load_overview()
-
-    def _on_photos_unindexed(self, paths: list[str]):
-        for p in paths:
-            self.catalog.remove_photo(p)
-        self.model.modelReset.emit()
 
     def _tags_or_tag_manager(self):
         if self._current_tag:
@@ -3762,11 +3608,18 @@ class MainWindow(QMainWindow):
         ``target`` — папка, на которую бросили файлы; после переноса опустевшие
         папки-источники и их пустые предки удаляются, каталог синхронизируется.
         """
-        if target is None:
-            for p in paths:
-                if os.path.isdir(p):
-                    self._add_root(p)
+        # Папки добавляются корнями НЕЗАВИСИМО от цели drop. Раньше это
+        # работало только когда дерево пусто: _folder_at() подменял пустую
+        # цель на currentItem(), и каталоги молча игнорировались.
+        for p in paths:
+            if os.path.isdir(p):
+                self._add_root(p)
+        files = [p for p in paths if not os.path.isdir(p)]
+        if not files:
             return
+        if target is None:
+            return
+        paths = files
 
         target = os.path.normpath(target)
         if not os.path.isdir(target):

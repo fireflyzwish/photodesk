@@ -648,14 +648,3 @@ class PhotoGridView(QListView):
             event.accept()
             return
         super().mouseDoubleClickEvent(event)
-
-    def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.currentIndex().isValid():
-            if self.currentIndex().data(PhotoListModel.RowKindRole) == ROW_PHOTO:
-                self.openRequested.emit(self.currentIndex().row())
-                return
-        if event.key() == Qt.Key.Key_Escape:
-            self.clearSelection()
-            self.setCurrentIndex(QModelIndex())
-            return
-        super().keyPressEvent(event)

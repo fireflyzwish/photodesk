@@ -516,43 +516,8 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
         except Exception as exc:
             return f"error: {exc}"
 
-    def add_corrupted(self, path: str):
-        import time
-        conn = self._conn()
-        try:
-            conn.execute(
-                "INSERT INTO corrupted_files(path,detected_at,attempts) VALUES(?,?,0) "
-                "ON CONFLICT(path) DO UPDATE SET detected_at=excluded.detected_at",
-                (_norm(path), int(time.time())),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
-    def list_corrupted(self) -> list[str]:
-        conn = self._conn()
-        try:
-            return [r[0] for r in conn.execute("SELECT path FROM corrupted_files")]
-        finally:
-            conn.close()
-
-    def remove_corrupted(self, path: str):
-        conn = self._conn()
-        try:
-            conn.execute("DELETE FROM corrupted_files WHERE path=?", (_norm(path),))
-            conn.commit()
-        finally:
-            conn.close()
-
-    def increment_corrupted_attempt(self, path: str):
-        conn = self._conn()
-        try:
-            conn.execute(
-                "UPDATE corrupted_files SET attempts = attempts + 1 WHERE path=?", (_norm(path),)
-            )
-            conn.commit()
-        finally:
-            conn.close()
+    # Таблица corrupted_files и миграция 8 оставлены в схеме для совместимости
+    # существующих БД: удаление функции не должно трогать данные пользователя.
 
     def _migrations(self):
         """Одна миграция на версию схемы (2..10), какая со своей транзакцией."""

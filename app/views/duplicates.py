@@ -251,8 +251,10 @@ class ImageCompareDialog(QDialog):
 
 
 class InlineViewer(QWidget):
-    """Просмотр фото на всю страницу «Поиск дубликатов»: ←/→ — соседние фото
-    группы, колесо — масштаб, двойной клик — «по размеру окна», Esc — назад."""
+    """Просмотр фото на всю страницу «Поиск дубликатов».
+
+    Навигация — кнопками ‹/› и лентой миниатюр, масштаб — колесом,
+    двойной клик — «по размеру окна», назад — кнопкой."""
 
     closeRequested = Signal()
 
@@ -295,8 +297,6 @@ class InlineViewer(QWidget):
             self._strip = None
 
         self._view = PhotoGraphicsView()
-        self._view.navigateRequested.connect(self._step)
-        self._view.closedRequested.connect(self.closeRequested.emit)
         lay.addWidget(self._view, 1)
 
     def show_photos(self, paths: list[str], index: int):
@@ -304,7 +304,6 @@ class InlineViewer(QWidget):
         self._pos = max(0, min(index, len(self._paths) - 1))
         self._populate_strip()
         self._show_current()
-        self._view.setFocus()
 
     def _populate_strip(self):
         if getattr(self, "_strip", None) is None:
@@ -449,6 +448,7 @@ _DRAINING_THREADS: list[QThread] = []
 class DuplicatesPage(QWidget):
     _save_signature: tuple[int, int, int, int] | None  # подпись области на время поиска
     backRequested = Signal()
+    folderRequested = Signal(str)  # перейти к папке в основной библиотеке
     photosDeleted = Signal(list)
     searchingChanged = Signal(bool)  # True — поиск begun, False — завершён
     _thumbReady = Signal(str, str, int, int, str)
@@ -1700,7 +1700,7 @@ class DuplicatesPage(QWidget):
         return paths
 
     def _on_grid_open(self):
-        """Двойной клик / Enter: просмотр фото (←/→ — по фото группы)."""
+        """Двойной клик по карточке: просмотр фото группы."""
         index = self._grid.currentIndex()
         if not index.isValid():
             return
@@ -1758,9 +1758,10 @@ class DuplicatesPage(QWidget):
 
     def _show_in_library(self, folder: str):
         """Переход к папке в основной библиотеке."""
-        self.backRequested.emit()
-        # The main window will handle folder selection via the tree
-        # This is a placeholder - the actual navigation would be handled by the main window
+        if folder:
+            self.folderRequested.emit(folder)
+        else:
+            self.backRequested.emit()
 
     def _on_grid_context_menu(self, pos):
         # Ensure selection on right-click
@@ -1889,19 +1890,6 @@ class DuplicatesPage(QWidget):
     def _current_group_paths(self) -> set[str]:
         item = self._active_groups_tree().currentItem()
         return set(item.data(0, _ROLE_PATH)) if item is not None else set()
-
-    def delete_marked(self):
-        """Клавиша Delete: то же, что кнопка «В Корзину» (с подтверждением)."""
-        if self._stack.currentIndex() == 0 and self._del_btn.isEnabled():
-            self._delete_checked()
-
-    def keyPressEvent(self, event):
-        # только Delete: Backspace рядом с клавишами навигации легко нажать случайно
-        if event.key() == Qt.Key.Key_Delete and self._del_btn.isEnabled():
-            self._delete_checked()
-            event.accept()
-            return
-        super().keyPressEvent(event)
 
     def _delete_checked(self):
         # страховка: удаляем только отмеченное в выбранной группе

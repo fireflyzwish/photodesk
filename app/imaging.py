@@ -339,6 +339,9 @@ def write_xmp_sidecar(
     rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
     xmp = "http://ns.adobe.com/xap/1.0/"
     tiff = "http://ns.adobe.com/tiff/1.0/"
+    # свои поля обязаны быть в пространстве имён: голые flipH/crop
+    # внешние XMP-читатели (Lightroom/darktable) игнорируют
+    pds = "http://ns.photodesk.org/xmp/1.0/"
     root = ET.Element(f"{{{rdf}}}RDF")
     desc = ET.SubElement(root, f"{{{rdf}}}Description")
     desc.set(f"{{{rdf}}}about", "")
@@ -349,16 +352,17 @@ def write_xmp_sidecar(
         if orientation is not None:
             desc.set(f"{{{tiff}}}Orientation", str(orientation))
     if flip_h:
-        desc.set("flipH", "true")
+        desc.set(f"{{{pds}}}flipH", "true")
     if flip_v:
-        desc.set("flipV", "true")
+        desc.set(f"{{{pds}}}flipV", "true")
     if crop is not None:
         cx, cy, cw, ch = crop
-        desc.set("crop", f"{cx},{cy},{cw},{ch}")
+        desc.set(f"{{{pds}}}crop", f"{cx},{cy},{cw},{ch}")
     tree = ET.ElementTree(root)
     ET.register_namespace("rdf", rdf)
     ET.register_namespace("xmp", xmp)
     ET.register_namespace("tiff", tiff)
+    ET.register_namespace("pds", pds)
     tmp = sidecar.with_name(sidecar.name + ".pdtmp")
     try:
         tree.write(tmp, encoding="utf-8", xml_declaration=True)
