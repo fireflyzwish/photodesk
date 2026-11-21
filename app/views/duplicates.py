@@ -1488,6 +1488,15 @@ class DuplicatesPage(QWidget):
             self._save_cache(force=not cancelled)
         self._update_delete_btn()
         note = "Поиск прерван" if cancelled else "Готово"
+        ctrl = self._new_ctrl
+        if ctrl is not None and getattr(ctrl, "_lazy_semantic", False):
+            # Пользователь должен понимать, почему «похожие» стали строже
+            # на большой библиотеке, и знать, как получить мягкий порог.
+            note += (
+                " · Большая библиотека: порог «похожих» автоматически "
+                "ужесточён до 0.95 (иначе пар было бы миллиарды). "
+                "Для мягкого порога выберите конкретную папку."
+            )
         self._hash_note_lbl.setText(note)
         self._hash_note_lbl.setVisible(True)
 

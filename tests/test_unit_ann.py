@@ -10,6 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import numpy as np
 from app.ann import ann_candidates
+from PySide6.QtWidgets import QApplication
+
+app = QApplication.instance() or QApplication([])
 
 
 def test_ann_recovers_similar_cluster():
@@ -80,6 +83,21 @@ def test_large_library_adaptive_threshold(tmp_path, caplog):
     with caplog.at_level("WARNING", logger="app.duplicate_search"):
         ctrl._stage_b_semantic(items, set(), SearchConfig(semantic_threshold=0.85))
     assert "порог поднят" in caplog.text
+
+
+def test_ui_explains_adaptive_threshold(tmp_path):
+    """После поиска пользователь видит, почему порог стал строже."""
+    from types import SimpleNamespace
+
+    from app.catalog import Catalog
+    from app.views.duplicates import DuplicatesPage
+
+    page = DuplicatesPage(Catalog(tmp_path / "c.db"), str(tmp_path / "t"))
+    page._new_ctrl = SimpleNamespace(
+        _lazy_semantic=True, exact_groups=[], similar_groups=[]
+    )
+    page._on_new_finished(False)
+    assert "0.95" in page._hash_note_lbl.text()
 
 
 def test_ann_respects_cancellation_and_minimal_input():
