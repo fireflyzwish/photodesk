@@ -64,6 +64,7 @@ try:
     t0 = time.monotonic()
     win._run_with_progress("regen_video", None, "Обновление превью видео")
     check(getattr(win, "_op_thread", None) is not None, "поток операции запущен")
+    check("op_regen_video" in win._task_queue._tasks, "операция видна в очереди задач")
     while getattr(win, "_op_thread", None) is not None and time.monotonic() - t0 < 15:
         app.processEvents()
         time.sleep(0.01)

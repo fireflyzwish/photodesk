@@ -35,7 +35,6 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QProgressBar,
-    QProgressDialog,
     QRadioButton,
     QScrollArea,
     QSizePolicy,
@@ -831,13 +830,10 @@ class MainWindow(QMainWindow):
         if not self._hash_svc.stop_and_wait(10.0):
             logger.error("hash thread still running at close — data may be written after exit")
         self._stop_worker()
-        # QThread'ы из меню (полный скан, оптимизация базы) не имеют родителя:
-        # без ожидания они уничтожаются работающими и роняют процесс
+        # QThread операции (скан/оптимизация/сброс кэша) не имеет родителя:
+        # без ожидания он уничтожится работающим и уронит процесс
         self._wait_background_thread(
             getattr(self, "_op_thread", None), 10.0, "operation"
-        )
-        self._wait_background_thread(
-            getattr(self, "_optimize_thread", None), 10.0, "optimize"
         )
         if self._dup_page is not None:
             self._dup_page.shutdown()
@@ -889,6 +885,13 @@ class MainWindow(QMainWindow):
             self._worker.request_cancel(root)
 
     def _on_task_cancelled(self, key: str):
+        # Отмена в очереди должна дойти и до фонового потока операции:
+        # иначе строка исчезнет, а поток продолжит сканировать/оптимизировать
+        op_thread = getattr(self, "_op_thread", None)
+        if op_thread is not None and op_thread.isRunning():
+            expected = "scan" if op_thread.op == "scan" else f"op_{op_thread.op}"
+            if key == expected:
+                op_thread.cancel()
         if key == "scan":
             self._cancel_active_scans()
             # строку убирает _on_scan_cancelled, когда воркер реально прервался:
@@ -1502,43 +1505,8 @@ class MainWindow(QMainWindow):
             act.setChecked(k == key)
 
     def _optimize_database(self):
-        from PySide6.QtCore import QThread
-        from PySide6.QtWidgets import QApplication, QProgressDialog
-
-        dlg = QProgressDialog("Оптимизация базы данных…", None, 0, 0, self)
-        dlg.setWindowTitle("Оптимизация базы")
-        dlg.setWindowModality(Qt.WindowModality.WindowModal)
-        dlg.setMinimumDuration(0)
-        dlg.setValue(0)
-        dlg.show()
-        QApplication.processEvents()
-
-        class _OptimizerThread(QThread):
-            def __init__(self, catalog):
-                super().__init__()
-                self.catalog = catalog
-                self.exc = None
-
-            def run(self):
-                try:
-                    self.catalog.optimize()
-                except Exception as exc:  # noqa: BLE001
-                    self.exc = exc
-
-        t = _OptimizerThread(self.catalog)
-        # держим ссылку: без неё Python соберёт QThread, пока он ещё работает
-        self._optimize_thread = t
-        t.finished.connect(lambda: self._on_optimize_finished(t, dlg))
-        t.start()
-
-    def _on_optimize_finished(self, thread, dlg):
-        if getattr(self, "_optimize_thread", None) is thread:
-            self._optimize_thread = None
-        dlg.close()
-        if thread.exc:
-            QMessageBox.critical(self, "Ошибка", f"Оптимизация не удалась: {thread.exc}")
-        else:
-            QMessageBox.information(self, "Готово", "База данных оптимизирована")
+        """Тот же фоновый путь, что и кнопка в Настройках: без модального диалога."""
+        self._run_with_progress("optimize", None, "Оптимизация базы данных")
 
     def _check_memory_pressure(self):
         try:
@@ -2511,6 +2479,13 @@ class MainWindow(QMainWindow):
         dlg = QDialog(self)
         dlg.setWindowTitle("Настройки")
         dlg.resize(560, 480)
+
+        def start_operation(operation, param=None, title=""):
+            # диалог настроек модальный: закрываем его перед долгой операцией,
+            # иначе главное окно остаётся заблокированным на весь скан
+            dlg.accept()
+            self._run_with_progress(operation, param, title)
+
         layout = QVBoxLayout(dlg)
         tabs = QTabWidget()
 
@@ -2680,15 +2655,15 @@ class MainWindow(QMainWindow):
         db_layout.addWidget(self._db_info_label)
 
         b1 = PushButton("Быстрое обновление базы")
-        b1.clicked.connect(lambda: self._run_with_progress("scan", False, "Быстрое обновление базы"))
+        b1.clicked.connect(lambda: start_operation("scan", False, "Быстрое обновление базы"))
         db_layout.addWidget(b1)
 
         b2 = PushButton("Полное обновление базы")
-        b2.clicked.connect(lambda: self._run_with_progress("scan", True, "Полное обновление базы"))
+        b2.clicked.connect(lambda: start_operation("scan", True, "Полное обновление базы"))
         db_layout.addWidget(b2)
 
         b3 = PushButton("Оптимизация базы данных…")
-        b3.clicked.connect(lambda: self._run_with_progress("optimize", None, "Оптимизация базы данных"))
+        b3.clicked.connect(lambda: start_operation("optimize", None, "Оптимизация базы данных"))
         db_layout.addWidget(b3)
 
         b4 = PushButton("Сбросить результаты поиска дубликатов…")
@@ -2696,7 +2671,7 @@ class MainWindow(QMainWindow):
             "Удалить все сохранённые группы точных и похожих дубликатов из кэша "
             "базы данных. Поиск придётся запускать заново."
         )
-        b4.clicked.connect(lambda: self._run_with_progress("reset_duplicates", None, "Сброс кэша дубликатов"))
+        b4.clicked.connect(lambda: start_operation("reset_duplicates", None, "Сброс кэша дубликатов"))
         db_layout.addWidget(b4)
 
         cfg = scan_settings.load(self.settings)
@@ -2909,7 +2884,7 @@ class MainWindow(QMainWindow):
         # Regenerate video previews button - limited width
         regen_btn = PushButton("Обновить превью видео")
         regen_btn.setFixedWidth(220)
-        regen_btn.clicked.connect(lambda: self._run_with_progress("regen_video", None, "Обновление превью видео"))
+        regen_btn.clicked.connect(lambda: start_operation("regen_video", None, "Обновление превью видео"))
         cache_layout.addWidget(regen_btn, alignment=Qt.AlignmentFlag.AlignLeft)
 
         # Add spacer at the bottom to push everything up
@@ -3105,20 +3080,25 @@ class MainWindow(QMainWindow):
         self.settings.setValue("cache/scroll_position", value)
 
     def _run_with_progress(self, operation: str, param=None, title: str = ""):
-        """Run a long-running operation with a progress dialog."""
+        """Запустить операцию в фоне и показывать её в очереди задач.
+
+        Раньше здесь был WindowModal QProgressDialog: поток был фоновым, но
+        всё окно блокировалось, и нельзя было продолжить работу с библиотекой.
+        Теперь прогресс, отмена и статус идут через общую панель задач.
+        """
         from PySide6.QtCore import QThread
-        from PySide6.QtWidgets import QApplication
 
         if operation == "regen_video" and not self._confirm_regen_video_previews():
             return
+        running = getattr(self, "_op_thread", None)
+        if running is not None and running.isRunning():
+            self.statusBar().showMessage("Другая операция уже выполняется", 5000)
+            return
 
-        dlg = QProgressDialog(title, "Отмена", 0, 0, self)
-        dlg.setWindowTitle(title)
-        dlg.setWindowModality(Qt.WindowModality.WindowModal)
-        dlg.setMinimumDuration(0)
-        dlg.setValue(0)
-        dlg.show()
-        QApplication.processEvents()
+        task_key = "scan" if operation == "scan" else f"op_{operation}"
+        self._task_queue.add_task(
+            task_key, title, "", cancellable=True, priority=TaskPriority.HIGH
+        )
 
         class _OpThread(QThread):
             progress = Signal(int, int, str)
@@ -3230,26 +3210,32 @@ class MainWindow(QMainWindow):
             if getattr(self, "_op_thread", None) is t
             else None
         )
-        t.progress.connect(lambda d, t, m: dlg.setLabelText(m) if dlg.isVisible() else None)
-        # «Отмена» честная: поток получает флаг и завершается на ближайшей
-        # безопасной границе. После начала пересборки FTS кнопка снимается —
-        # прерывать её нельзя, иначе поиск останется с неполным индексом.
-        dlg.canceled.connect(t.cancel)
-        dlg.rejected.connect(t.cancel)  # Esc/закрытие окна — это тоже отмена
-        t.stage.connect(lambda s: dlg.setCancelButton(None) if s == "fts" else None)
-        t.finished_cancelled.connect(dlg.close)
-        t.finished_cancelled.connect(
-            lambda: self.statusBar().showMessage(f"{title}: отменено", 8000)
+        t.progress.connect(
+            lambda done, total, msg: self._task_queue.update_task(task_key, done, total, msg)
         )
+
+        def _finish_task(state: str, message: str):
+            self._task_queue.set_status(task_key, state)
+            self._task_queue.remove_task(task_key)
+            self.statusBar().showMessage(message, 8000)
+
+        # Пересборку FTS прерывать нельзя: убираем кнопку отмены в строке очереди
+        t.stage.connect(
+            lambda s: self._task_queue.add_task(task_key, title, cancellable=False)
+            if s == "fts"
+            else None
+        )
+        t.finished_ok.connect(lambda: _finish_task("completed", f"{title}: готово"))
+        t.finished_cancelled.connect(lambda: _finish_task("cancelled", f"{title}: отменено"))
         if operation == "regen_video":
+            # этот слот подключается последним: его итог важнее общего «готово»
             t.finished_ok.connect(lambda t=t: self._after_regen_video_previews(t.done_total))
             t.finished_cancelled.connect(
                 lambda t=t: self._after_regen_video_previews(t.done_total, cancelled=True)
             )
-        t.finished_ok.connect(dlg.accept)
 
         def _on_operation_error(message: str):
-            dlg.reject()
+            _finish_task("failed", f"{title}: ошибка")
             QMessageBox.critical(self, "Ошибка", message)
 
         t.finished_err.connect(_on_operation_error)

@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import app.workers as workers_mod
 from app.main_window import MainWindow
-from PySide6.QtWidgets import QApplication, QProgressDialog, QPushButton
+from PySide6.QtWidgets import QApplication, QDialog
 
 ok = True
 started: list[str] = []
@@ -62,9 +62,9 @@ def wait_op(win, timeout: float = 10.0) -> float:
     return time.monotonic() - t0
 
 
-def last_dialog(win) -> QProgressDialog | None:
-    dialogs = [d for d in win.findChildren(QProgressDialog) if d.isVisible()]
-    return dialogs[-1] if dialogs else None
+def modal_dialogs(win) -> list[QDialog]:
+    """Операция не должна блокировать окно модальным диалогом."""
+    return [d for d in win.findChildren(QDialog) if d.isVisible() and d.isModal()]
 
 
 workers_mod.Worker._scan = fake_scan
@@ -88,12 +88,12 @@ win._run_with_progress("scan", True, "Полное обновление базы
 for _ in range(20):
     app.processEvents()
     time.sleep(0.02)
-dlg = last_dialog(win)
-check(dlg is not None, "диалог прогресса показан")
-button = dlg.findChild(QPushButton) if dlg is not None else None
-check(button is not None and button.text() == "Отмена", "в диалоге есть кнопка «Отмена»")
-if button is not None:
-    button.click()
+check(not modal_dialogs(win), "интерфейс не заблокирован модальным диалогом")
+row = win._task_queue._tasks.get("scan")
+check(row is not None, "операция видна в очереди задач")
+check(row is not None and row.cancel.isVisible(), "в строке очереди есть отмена")
+if row is not None:
+    row.cancel.click()
 
 elapsed = wait_op(win)
 check(elapsed < 5, f"операция завершилась после отмены за {elapsed:.2f} с")
@@ -102,7 +102,7 @@ check(not win._scanning_roots, "главное окно сняло флаг ск
 check("scan" not in win._task_queue._tasks, "строка скана убрана из очереди задач")
 check(len(started) == 1, f"второй корень не запускался (запущено: {started})")
 check("отменено" in win.statusBar().currentMessage(), "в статус-баре честное «отменено»")
-check(dlg is None or not dlg.isVisible(), "диалог закрыт после отмены")
+check(not modal_dialogs(win), "после отмены окно остаётся доступным")
 
 # --- обычный скан доходит до конца ---
 started.clear()
