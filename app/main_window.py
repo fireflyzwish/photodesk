@@ -1596,26 +1596,10 @@ class MainWindow(QMainWindow):
         if reply != QMessageBox.StandardButton.Yes:
             return
         root_paths = [r["path"] for r in roots]
-        # очистка синхронная: список папок обычно небольшой, а результат
-        # пользователь ждёт сразу (отчёт + статус)
-        from PySide6.QtWidgets import QApplication, QProgressDialog
+        # поиск пустых папок может идти по тысячам каталогов — в фоне
+        self._run_with_progress("cleanup_empty", root_paths, "Поиск пустых директорий")
 
-        dlg = QProgressDialog("Поиск пустых директорий…", None, 0, 0, self)
-        dlg.setWindowTitle("Удаление пустых директорий")
-        dlg.setWindowModality(Qt.WindowModality.WindowModal)
-        dlg.setMinimumDuration(0)
-        dlg.setValue(0)
-        dlg.show()
-        QApplication.processEvents()
-        try:
-            from app.fsutil import remove_empty_dirs
-
-            removed, failed = remove_empty_dirs(root_paths)
-        finally:
-            dlg.close()
-        self._on_cleanup_finished(removed, failed)
-
-    def _on_cleanup_finished(self, removed: list[str], failed: list[str]):
+    def _on_cleanup_finished(self, removed: list[str], failed: list[str], show_report: bool = True):
         if removed:
             try:
                 self.catalog.drop_folders(removed)
@@ -1625,7 +1609,8 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 f"Удалено пустых папок: {len(removed)}", 8000
             )
-        CleanupReportDialog(removed, failed, self).exec()
+        if show_report:
+            CleanupReportDialog(removed, failed, self).exec()
 
     def _startup_load(self):
         # таймер старта мог сработать уже во время закрытия: внутри closeEvent
@@ -3114,6 +3099,7 @@ class MainWindow(QMainWindow):
                 self.op = op
                 self.param = param
                 self.done_total = 0
+                self.result = None  # результат операций с возвратом данных
                 self._cancel = threading.Event()
 
             def cancel(self):
@@ -3168,6 +3154,18 @@ class MainWindow(QMainWindow):
                             self.finished_cancelled.emit()
                             return
                         self.progress.emit(1, 1, "Кэш очищен")
+                    elif self.op == "cleanup_empty":
+                        from app.fsutil import remove_empty_dirs
+
+                        self.result = remove_empty_dirs(
+                            self.param,
+                            cancel=self.is_cancelled,
+                            progress=lambda done, total, msg: self.progress.emit(done, total, msg),
+                        )
+                        if self.is_cancelled():
+                            self.finished_cancelled.emit()
+                            return
+                        self.progress.emit(1, 1, "Готово")
                     elif self.op == "regen_video":
                         # работа идёт здесь же, в этом потоке: раньше метод
                         # запускал ещё один поток и крутил вечный while
@@ -3233,6 +3231,15 @@ class MainWindow(QMainWindow):
             t.finished_cancelled.connect(
                 lambda t=t: self._after_regen_video_previews(t.done_total, cancelled=True)
             )
+        if operation == "cleanup_empty":
+            # даже при отмене уже удалённые папки нужно убрать из каталога
+            def _apply_cleanup(cancelled: bool = False):
+                result = getattr(t, "result", None)
+                if result:
+                    self._on_cleanup_finished(result[0], result[1], show_report=not cancelled)
+
+            t.finished_ok.connect(lambda: _apply_cleanup(False))
+            t.finished_cancelled.connect(lambda: _apply_cleanup(True))
 
         def _on_operation_error(message: str):
             _finish_task("failed", f"{title}: ошибка")

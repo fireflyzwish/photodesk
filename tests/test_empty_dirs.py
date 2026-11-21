@@ -9,7 +9,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import app.main_window as mw
@@ -19,6 +19,15 @@ from app.main_window import MainWindow
 from PIL import Image
 
 ok = True
+
+
+def wait_operation(win, timeout: float = 10.0):
+    """Дождаться завершения фоновой операции, прокачивая события UI."""
+    started = time.monotonic()
+    while getattr(win, "_op_thread", None) is not None and time.monotonic() - started < timeout:
+        app.processEvents()
+        time.sleep(0.01)
+    app.processEvents()
 
 
 def check(cond, name):
@@ -162,6 +171,12 @@ def fake_exec(self):
 mw.CleanupReportDialog.exec = fake_exec
 try:
     w._cleanup_empty_dirs()
+    check("op_cleanup_empty" in w._task_queue._tasks, "операция видна в очереди задач")
+    check(
+        not [d for d in w.findChildren(QDialog) if d.isVisible() and d.isModal()],
+        "интерфейс не заблокирован модальным диалогом",
+    )
+    wait_operation(w)
 finally:
     mw.QMessageBox.question = orig_question
     mw.CleanupReportDialog.exec = orig_exec

@@ -17,20 +17,34 @@ def _is_reparse_or_link(st) -> bool:
     )
 
 
-def remove_empty_dirs(roots: list[str]) -> tuple[list[str], list[str]]:
+def remove_empty_dirs(
+    roots: list[str],
+    cancel=None,
+    progress=None,
+) -> tuple[list[str], list[str]]:
     """Удалить пустые директории (без файлов и подпапок) под корнями.
 
     Обходится снизу вверх, поэтому цепочки «пустая папка внутри пустой»
     удаляются полностью. Сами корни не удаляются. Возвращает
     (удалённые пути, пути, которые удалить не удалось).
+
+    ``cancel``/``progress`` — необязательные колбэки для фонового запуска:
+    отмена проверяется на границе каждой папки, прогресс сообщается по корням.
+    Старый вызов ``remove_empty_dirs(roots)`` работает как раньше.
     """
     removed: list[str] = []
     failed: list[str] = []
-    for root in roots:
+    for index, root in enumerate(roots):
+        if cancel is not None and cancel():
+            return removed, failed
         root_abs = os.path.abspath(root)
         if not os.path.isdir(root_abs):
             continue
+        if progress is not None:
+            progress(index + 1, len(roots), f"Корень: {root}")
         for dirpath, _dirnames, _filenames in os.walk(root_abs, topdown=False):
+            if cancel is not None and cancel():
+                return removed, failed
             if os.path.normcase(os.path.normpath(dirpath)) == os.path.normcase(
                 root_abs
             ):
