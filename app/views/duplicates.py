@@ -11,7 +11,17 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QItemSelectionModel, QObject, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import (
+    QItemSelectionModel,
+    QObject,
+    QRunnable,
+    QSize,
+    Qt,
+    QThread,
+    QThreadPool,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
@@ -44,6 +54,7 @@ from app.duplicate_search import (
     SIMILAR_PHASH_TOLERANCE,
     DuplicateSearchController,
     SearchConfig,
+    semantic_threshold_from_similarity,
 )
 from app.duplicates_presenter import DuplicatesPresenter
 from app.duplicates_util import plural_files as _plural_files
@@ -226,12 +237,18 @@ class ImageCompareDialog(QDialog):
         img_lbl = QLabel()
         img_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         img_lbl.setStyleSheet(f"background-color: {theme.current()['viewer_bg']}; border-radius: 4px;")
-        pm = QPixmap(path)
-        if not pm.isNull():
-            img_lbl.setPixmap(
-                pm.scaled(460, 460, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-            )
-            dim_str = f"{pm.width()}×{pm.height()}"
+        # Декодировать сразу уменьшенную копию: QPixmap(path) читал бы
+        # полное разрешение (десятки Мп) перед масштабированием и вешал UI.
+        from PySide6.QtGui import QImageReader
+
+        reader = QImageReader(path)
+        reader.setAutoTransform(True)
+        reader.setScaledSize(QSize(460, 460))
+        image = reader.read()
+        if not image.isNull():
+            pm = QPixmap.fromImage(image)
+            img_lbl.setPixmap(pm)
+            dim_str = f"{reader.size().width()}×{reader.size().height()}"
         else:
             img_lbl.setText("Не удалось загрузить фото")
             dim_str = "—"
@@ -250,6 +267,33 @@ class ImageCompareDialog(QDialog):
         return w
 
 
+class _InlineThumbSignals(QObject):
+    ready = Signal(int, object)  # row, QImage (значение, безопасно между потоками)
+
+
+class _InlineThumbTask(QRunnable):
+    def __init__(self, signals: _InlineThumbSignals, row: int, path: str, generation: int):
+        super().__init__()
+        self._signals = signals
+        self._row = row
+        self._path = path
+        self._generation = generation
+
+    def run(self):
+        try:
+            from PySide6.QtCore import QSize
+            from PySide6.QtGui import QImageReader
+
+            reader = QImageReader(self._path)
+            reader.setScaledSize(QSize(80, 60))
+            reader.setAutoTransform(True)
+            image = reader.read()
+            if not image.isNull():
+                self._signals.ready.emit(self._row, image)
+        except Exception:
+            logger.debug("inline thumb failed: %s", self._path, exc_info=True)
+
+
 class InlineViewer(QWidget):
     """Просмотр фото на всю страницу «Поиск дубликатов».
 
@@ -262,6 +306,11 @@ class InlineViewer(QWidget):
         super().__init__(parent)
         self._paths: list[str] = []
         self._pos = 0
+        self._thumb_generation = 0
+        self._thumb_signals = _InlineThumbSignals(self)
+        self._thumb_signals.ready.connect(self._on_thumb_ready)
+        self._thumb_pool = QThreadPool(self)
+        self._thumb_pool.setMaxThreadCount(2)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
@@ -309,28 +358,29 @@ class InlineViewer(QWidget):
         if getattr(self, "_strip", None) is None:
             return
         self._strip.clear()
-        from PySide6.QtCore import QSize
-        from PySide6.QtGui import QIcon, QImageReader, QPixmap
-
+        self._thumb_generation += 1
+        generation = self._thumb_generation
         from app.imaging import is_video
 
-        for p in self._paths:
-            icon = None
+        for row, p in enumerate(self._paths):
+            self._strip.addPhoto(None, os.path.basename(p))
             if not is_video(p):
-                # QImageReader с setScaledSize читает только уменьшенную копию,
-                # не декодируя полное разрешение исходника (важно для больших групп)
-                try:
-                    reader = QImageReader(p)
-                    reader.setScaledSize(QSize(80, 60))
-                    reader.setAutoTransform(True)
-                    image = reader.read()
-                    if not image.isNull():
-                        icon = QIcon(QPixmap.fromImage(image))
-                except Exception:
-                    icon = None
-            self._strip.addPhoto(icon, os.path.basename(p))
+                # Декодирование уходит в пул: группа из сотен фото больше не
+                # замораживает UI на время обхода всех исходников.
+                self._thumb_pool.start(_InlineThumbTask(self._thumb_signals, row, p, generation))
         if 0 <= self._pos < self._strip.count():
             self._strip.setCurrentRow(self._pos)
+
+    def _on_thumb_ready(self, row: int, image):
+        if getattr(self, "_strip", None) is None:
+            return
+        from PySide6.QtGui import QIcon, QPixmap
+
+        if 0 <= row < self._strip.count():
+            self._strip.setIcon(row, QIcon(QPixmap.fromImage(image)))
+
+    def shutdown(self):
+        self._thumb_pool.waitForDone(3000)
 
     def _on_strip_chosen(self, row: int):
         if 0 <= row < len(self._paths) and row != self._pos:
@@ -822,7 +872,15 @@ class DuplicatesPage(QWidget):
         уже запущенные задачи продолжают эмитить сигналы в отключённую
         модель, а atexit ждёт всю накопленную очередь.
         """
+        if getattr(self, "_viewer", None) is not None:
+            self._viewer.shutdown()
         self._stop_search()
+        # Дождаться потока поиска: иначе он пишет в каталог и эмитит сигналы
+        # уже после закрытия окна.
+        ctrl = self._new_ctrl
+        if ctrl is not None:
+            if not ctrl.stop_and_wait(5.0):
+                logger.warning("duplicate search thread still running at shutdown")
         self._thumb_pool.shutdown(wait=False, cancel_futures=True)
 
     def _load_cached_results(self, allow_partial: bool = True) -> bool:
@@ -1371,7 +1429,7 @@ class DuplicatesPage(QWidget):
         # Порог этапа Б = значение ползунка («Похожести от: N %»), а не
         # фиксированная константа: иначе пары ниже ползунка попадали в группы
         # и пользователь видел «мусор» ниже заявленного минимума.
-        semantic_threshold = similarity_pct(self._threshold) / 100.0
+        semantic_threshold = semantic_threshold_from_similarity(similarity_pct(self._threshold))
 
         config = SearchConfig(
             scope=scope,
@@ -1398,6 +1456,7 @@ class DuplicatesPage(QWidget):
 
     def _on_new_finished(self, cancelled: bool):
         self.searching = False
+        self._was_cancelled = bool(cancelled)
         self.searchingChanged.emit(False)
         self._set_controls_enabled(True)
         if self._new_ctrl is not None:
@@ -1479,11 +1538,11 @@ class DuplicatesPage(QWidget):
         self._groups_exact.setVisible(bool(self.exact_groups))
         self._empty_exact.setVisible(not self.exact_groups)
         if not self.exact_groups:
-            self._empty_exact.setText(self._empty_text(self._last_exact_on))
+            self._empty_exact.setText(self._empty_text(self._searched_once))
         self._groups_similar.setVisible(bool(self.similar_groups))
         self._empty_similar.setVisible(not self.similar_groups)
         if not self.similar_groups:
-            self._empty_similar.setText(self._empty_text(self._last_similar_on))
+            self._empty_similar.setText(self._empty_text(self._searched_once))
 
     def _tab_title(self, base: str, groups: list, on: bool) -> str:
         if self.searching:

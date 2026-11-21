@@ -9,6 +9,7 @@
 
 import os
 import sys
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import QSettings
@@ -45,11 +46,29 @@ def _migrate_from_legacy(target: QSettings) -> None:
     target.sync()
 
 
+# Один QSettings на один путь конфига. Раньше каждый вызов settings() создавал
+# новый экземпляр со своим in-memory кэшем: диалог и главное окно могли
+# перезаписать друг друга «старым» значением (lost update).
+_settings_cache: dict[str, QSettings] = {}
+_settings_lock = threading.RLock()
+
+
 def settings() -> QSettings:
-    """Единая точка доступа к настройкам (INI рядом с бинарником)."""
-    s = QSettings(str(config_path()), QSettings.Format.IniFormat)
-    _migrate_from_legacy(s)
-    return s
+    """Единая точка доступа к настройкам (INI рядом с бинарником).
+
+    Тесты изолируются через ``PHOTODESK_CONFIG``: смена пути создаёт новый
+    экземпляр, поэтому кэш не мешает изоляции.
+    """
+    path = str(config_path())
+    with _settings_lock:
+        existing = _settings_cache.get(path)
+        if existing is not None:
+            existing.sync()  # подтянуть изменения других процессов перед чтением
+            return existing
+        s = QSettings(path, QSettings.Format.IniFormat)
+        _migrate_from_legacy(s)
+        _settings_cache[path] = s
+        return s
 
 
 def as_int(value, default: int = 0) -> int:
@@ -62,3 +81,22 @@ def as_int(value, default: int = 0) -> int:
         return int(str(value).strip())
     except (TypeError, ValueError):
         return default
+
+
+def as_bool(value, default: bool = False) -> bool:
+    """Безопасно привести значение настройки к bool.
+
+    QSettings в IniFormat возвращает булевы как строки: ``bool("false")`` —
+    это ``True``. Без явного разбора выключенная настройка молча включалась
+    снова при следующем запуске (hash/enabled, cache/video и т.д.).
+    """
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    text = str(value).strip().lower()
+    if text in ("true", "1", "yes", "on"):
+        return True
+    if text in ("false", "0", "no", "off"):
+        return False
+    return default

@@ -15,7 +15,9 @@ import os
 import threading
 import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
+from itertools import islice
 
 from PySide6.QtCore import QObject, Signal
 
@@ -23,6 +25,7 @@ from app.catalog import Catalog
 from app.features import FeatureStore
 from app.hashindex import format_dhash
 from app.hashing import dhash_file
+from app.imaging import is_video
 from app.perceptual import (
     BURST_WINDOW_S,
     burst_candidate_pairs,
@@ -61,6 +64,29 @@ ORB_MIN_INLIERS = 15               # минимум согласованных �
 FACE_PRIORITY_BOOST = 0.05         # бонус к сходству при совпадении лиц
 # предел полного перебора пар в семантическом фоллбэке (O(n²)); выше — ANN/LSH
 MAX_SEMANTIC_FALLBACK = 3000
+
+
+def semantic_threshold_from_similarity(percent: float) -> float:
+    """Перевести порог ползунка (сходство dHash в %) в косинусный порог этапа Б.
+
+    Это разные шкалы: 50 % dHash — мягкое совпадение, а косинус 0.50 — шум.
+    Раньше значение ползунка делили на 100 и получали 0.50 вместо 0.85,
+    из-за чего этап Б пропускал огромное число ложных пар и тратил время
+    на их геометрическую проверку. Диапазон 0.70..0.95 сохраняет результат
+    настройки «строже/мягче», не превращая её в фиктивный косинус.
+    """
+    pct = min(100.0, max(0.0, float(percent)))
+    return round(0.70 + 0.25 * (pct / 100.0), 4)
+
+
+def _format_eta(seconds: float) -> str:
+    if seconds < 60:
+        return f"{max(1, int(seconds))} с"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} мин"
+    hours = int(seconds // 3600)
+    minutes = int((seconds % 3600) // 60)
+    return f"{hours} ч {minutes} мин" if minutes else f"{hours} ч"
 
 
 @dataclass
@@ -153,6 +179,19 @@ class DuplicateSearchController(QObject):
         self._cancel.set()
         self._pause.set()  # ensure thread can exit if paused
 
+    def stop_and_wait(self, timeout: float = 5.0) -> bool:
+        """Отменить поиск и дождаться завершения потока.
+
+        ``stop()`` только выставляет флаг; без ожидания демон-поток продолжает
+        писать в каталог и эмитить сигналы уже после закрытия окна.
+        """
+        self.stop()
+        thread = self._thread
+        if thread is None:
+            return True
+        thread.join(timeout)
+        return not thread.is_alive()
+
     def pause(self):
         """Приостановить поиск."""
         self._pause.clear()
@@ -184,6 +223,13 @@ class DuplicateSearchController(QObject):
         except Exception:
             pass
 
+    @staticmethod
+    def _progress_text(done: int, total: int, started: float, label: str) -> str:
+        """Единый формат прогресса с оценкой оставшегося времени."""
+        rate = done / max(0.1, time.monotonic() - started)
+        eta = _format_eta((total - done) / max(0.01, rate))
+        return f"{label} · ≈{eta} · {rate:.0f}/с"
+
     def _emit_finished(self, cancelled: bool):
         try:
             self.finished.emit(cancelled)
@@ -195,6 +241,17 @@ class DuplicateSearchController(QObject):
     def _run(self, config: SearchConfig):
         self._last_scope = config.scope
         self._last_threshold = config.phash_tolerance
+        finished_emitted = False
+
+        def finish(cancelled: bool):
+            # Ранние return при отмене не должны оставлять UI в состоянии
+            # «поиск идёт»: finished — единственный сигнал, который снимает
+            # блокировку контролов и подтягивает частичные результаты.
+            nonlocal finished_emitted
+            if not finished_emitted:
+                finished_emitted = True
+                self._emit_finished(cancelled)
+
         # Хвосты прерванных аварийных поисков этой области не должны
         # смешиваться с новым результатом: чистим частичные группы.
         try:
@@ -246,12 +303,13 @@ class DuplicateSearchController(QObject):
             self._partial_save(self.exact_groups, self.similar_groups, final=True)
 
             self._emit_phase("Готово")
-            self._emit_finished(False)
+            finish(False)
         except Exception:
             logger.exception("duplicate search failed")
-            self._emit_finished(True)
+            finish(True)
         finally:
             self._searching = False
+            finish(self._cancel.is_set())
 
     def _partial_save(
         self,
@@ -390,72 +448,121 @@ class DuplicateSearchController(QObject):
         missing = (all_photo_paths - existing_paths) | (all_photo_paths & stale)
 
         if missing:
-            self._emit_phase(f"Этап А: вычисление pHash для {len(missing)} файлов…")
-            # Возобновляемость: missing = файлы БЕЗ строки в photo_semantic
-            # (после сбоя/отмены остаются только реально необработанные).
-            # Важно: НЕ проверяем здесь кэш file_hashes — dHash туда пишет
-            # фоновый HashService и для новых файлов он есть ДО вычисления
-            # эмбеддинга. Пропуск по dhash-кэшу навсегда лишал такие файлы
-            # эмбеддинга (невидимы для семантического поиска до rebuild).
-            new_rows = []
             missing_list = sorted(missing)
-            batch = 0
-            last_save = time.monotonic()
-            for path in missing_list:
-                self._pause.wait()
-                if self._cancel.is_set():
-                    break
-                phash = compute_phash(path)
-                emb = compute_embedding(path)
-                exif_dt = _exif_dt(path)
+            total_missing = len(missing_list)
+            self._emit_phase(
+                f"Этап А: индексация {total_missing} файлов "
+                f"(уже в кэше {len(all_photo_paths) - total_missing})…"
+            )
+            # dHash нужен только тем файлам, у которых его ещё нет. Раньше
+            # для КАЖДОГО файла делался отдельный SELECT в file_hashes —
+            # на 900k фото это были лишние 900k запросов.
+            need_dhash = (
+                set(missing_list) if rebuild
+                else self.catalog.paths_missing_dhash() & set(missing_list)
+            )
+
+            def compute_one(path: str):
+                if is_video(path):
+                    # cv2/PIL не читают mp4 как изображение: каждая попытка
+                    # давала warning в лог и пустые phash/embedding.
+                    phash = emb = None
+                    try:
+                        exif_dt = float(os.path.getmtime(path))
+                    except OSError:
+                        exif_dt = 0.0
+                else:
+                    phash = compute_phash(path)
+                    emb = compute_embedding(path)
+                    exif_dt = _exif_dt(path)
                 try:
                     mtime = int(os.path.getmtime(path))
                 except OSError:
                     mtime = 0
                 emb_blob = embedding_to_blob(emb) if emb is not None else None
-                new_rows.append((path, phash, emb_blob, exif_dt, mtime))
-                # Записываем dHash в общий кэш file_hashes для совместимости
-                # со старым движком и тестами. При rebuild — всегда пересчитываем,
-                # иначе — пропускаем, если отпечаток уже в кэше.
-                try:
-                    need_dhash = rebuild
-                    if not need_dhash:
-                        cached = self.catalog.hash_cache_get(path)
-                        need_dhash = not (cached and cached.get("dhash"))
-                    if need_dhash:
+                row = (path, phash, emb_blob, exif_dt, mtime)
+                hash_item = None
+                if path in need_dhash and not is_video(path):
+                    try:
                         dhashes = dhash_file(path)
                         if dhashes:
                             try:
                                 size_int = int(os.path.getsize(path))
                             except OSError:
                                 size_int = 0
-                            try:
-                                mtime_int = int(os.path.getmtime(path))
-                            except OSError:
-                                mtime_int = 0
-                            self.catalog.hash_cache_put(
-                                path, size_int, mtime_int,
-                                sha256=None, dhash=format_dhash(dhashes),
-                            )
-                except Exception:
-                    logger.debug("dhash cache put failed for %s", path, exc_info=True)
-                batch += 1
-                now = time.monotonic()
-                if batch % 50 == 0 or now - last_save >= self.PARTIAL_SAVE_INTERVAL:
-                    self.catalog.upsert_semantic(new_rows)
-                    new_rows = []
-                    last_save = now
-                    self._emit_progress(batch, len(missing_list), path)
-            # Сохраняем оставшиеся накопленные строки ВСЕГДА (даже при отмене),
-            # чтобы уже вычисленные pHash/embedding не терялись.
+                            hash_item = (path, size_int, mtime, None, format_dhash(dhashes))
+                    except Exception:
+                        logger.debug("dhash failed for %s", path, exc_info=True)
+                return row, hash_item
+
+            workers = max(2, min(8, (os.cpu_count() or 2)))
+            window = workers * 3  # ограничить число futures в памяти
+            it = iter(missing_list)
+            new_rows: list[tuple] = []
+            hash_items: list[tuple] = []
+            done = 0
+            started = last_emit = time.monotonic()
+            smoothed_rate = 0.0
+
+            # OpenCV/PIL освобождают GIL, поэтому потоки дают реальный прирост;
+            # результаты собираются в одном потоке и пишутся пачками в БД.
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                while True:
+                    self._pause.wait()
+                    if self._cancel.is_set():
+                        break
+                    chunk = list(islice(it, window))
+                    if not chunk:
+                        break
+                    futures = {pool.submit(compute_one, p): p for p in chunk}
+                    for fut in as_completed(futures):
+                        if self._cancel.is_set():
+                            break
+                        path = futures[fut]
+                        try:
+                            row, hash_item = fut.result()
+                        except Exception:
+                            logger.debug("semantic index failed for %s", path, exc_info=True)
+                            # Всё равно пишем строку: иначе файл останется
+                            # в missing и будет пересчитываться вечно.
+                            row, hash_item = (path, None, None, 0.0, 0), None
+                        new_rows.append(row)
+                        if hash_item is not None:
+                            hash_items.append(hash_item)
+                        done += 1
+                    # Пишем пачкой в одном потоке — соединения sqlite остаются
+                    # потоко-локальными, гонок и «database is locked» нет.
+                    if new_rows:
+                        self.catalog.upsert_semantic(new_rows)
+                        new_rows = []
+                    if hash_items:
+                        self.catalog.hash_cache_put_many(hash_items)
+                        hash_items = []
+                    now = time.monotonic()
+                    if now - last_emit >= 1.0:
+                        rate = done / max(0.1, now - started)
+                        smoothed_rate = rate if smoothed_rate == 0 else (
+                            0.8 * smoothed_rate + 0.2 * rate
+                        )
+                        eta = _format_eta((total_missing - done) / max(0.01, smoothed_rate))
+                        self._emit_progress(
+                            done, total_missing, f"≈{eta} · {smoothed_rate:.0f} файл/с"
+                        )
+                        last_emit = now
+
+            # Сохраняем остатки ВСЕГДА (даже при отмене), чтобы уже вычисленные
+            # pHash/embedding не терялись и не считались заново.
             if new_rows:
                 self.catalog.upsert_semantic(new_rows)
+            if hash_items:
+                self.catalog.hash_cache_put_many(hash_items)
+            self._emit_progress(done, total_missing, "индексация завершена")
 
-        # Перезагружаем все для области (с embedding — нужно для этапа Б)
+        # Перезагружаем только область (с embedding — нужно для этапа Б).
+        # Раньше здесь читались ВСЕ эмбеддинги библиотеки и лишь затем
+        # отфильтровывались — на 200k фото это сотни МБ лишней памяти.
         if scope is not None:
-            rows = self.catalog.get_all_semantic()
-            sp = {r["path"] for r in self.catalog.get_paths_in_scope(scope)}
-            return [r for r in rows if r["path"] in sp]
+            return self.catalog.get_semantic_in_scope(scope)
         return self.catalog.get_all_semantic()
 
     def _stage_a_candidates(
@@ -500,7 +607,7 @@ class DuplicateSearchController(QObject):
         pairs = list(candidate_pairs)
         total = len(pairs)
         done = 0
-        last_emit = time.monotonic()
+        started = last_emit = time.monotonic()
 
         for a, b in pairs:
             self._pause.wait()
@@ -518,7 +625,7 @@ class DuplicateSearchController(QObject):
             done += 1
             if time.monotonic() - last_emit >= 0.5:
                 last_emit = time.monotonic()
-                self._emit_progress(done, total, f"семантика {sim:.0%}")
+                self._emit_progress(done, total, self._progress_text(done, total, started, "семантика"))
                 self._checkpoint(verified, pending=True)
 
         self._emit_progress(done, total, f"семантика: {len(verified)} пар")
@@ -560,21 +667,26 @@ class DuplicateSearchController(QObject):
             )
             return []
 
-        # Уже проверенные пары (из этапа А)
-        checked = set()
-        for a, b, _ in verified_pairs:
-            checked.add((a, b) if a < b else (b, a))
-        for a, b in candidate_pairs:
-            checked.add((a, b) if a < b else (b, a))
-
         paths = list(embeddings.keys())
+        path_set = set(paths)
+        # Уже проверенные пары (из этапа А). Считаем только пары, у которых
+        # есть эмбеддинги: иначе len(checked) превышает число возможных пар
+        # и total становится отрицательным — фоллбэк молча пропускался.
+        checked: set[tuple[str, str]] = set()
+        for a, b, _ in verified_pairs:
+            if a in path_set and b in path_set:
+                checked.add((a, b) if a < b else (b, a))
+        for a, b in candidate_pairs:
+            if a in path_set and b in path_set:
+                checked.add((a, b) if a < b else (b, a))
+
         fallback_verified: list[tuple[str, str, float]] = []
         total = len(paths) * (len(paths) - 1) // 2 - len(checked)
         if total <= 0:
             return []
 
         done = 0
-        last_emit = time.monotonic()
+        started = last_emit = time.monotonic()
         self._emit_phase("Этап Б-2: семантический фоллбэк…")
 
         for i in range(len(paths)):
@@ -600,7 +712,7 @@ class DuplicateSearchController(QObject):
                 done += 1
                 if time.monotonic() - last_emit >= 0.5:
                     last_emit = time.monotonic()
-                    self._emit_progress(done, total, f"фоллбэк {done}/{total}")
+                    self._emit_progress(done, total, self._progress_text(done, total, started, "фоллбэк"))
                     self._checkpoint(fallback_verified, pending=True)
 
         logger.info("Этап Б-2 (fallback): добавлено %d пар", len(fallback_verified))
@@ -623,8 +735,14 @@ class DuplicateSearchController(QObject):
         """
         verified: list[tuple[str, str, float, dict]] = []
         total = len(semantic_pairs)
+
+        def add_boost(score: float, boost: float) -> float:
+            # Бонус не должен УМЕНЬШАТЬ уже высокое сходство: раньше
+            # min(0.95, 1.0 + 0.05) давало 0.95 для почти идентичных кадров.
+            return max(score, min(MAX_SEMANTIC_SIMILARITY, score + boost))
+
         done = 0
-        last_emit = time.monotonic()
+        started = last_emit = time.monotonic()
 
         # Кэш детекций: path -> (faces, objects)
         detect_cache: dict[str, tuple[list, list]] = {}
@@ -662,7 +780,7 @@ class DuplicateSearchController(QObject):
                 face_iou = best_face
                 meta["face_iou"] = face_iou
                 if face_iou >= config.face_iou_threshold:
-                    final_score = min(MAX_SEMANTIC_SIMILARITY, final_score + FACE_PRIORITY_BOOST)
+                    final_score = add_boost(final_score, FACE_PRIORITY_BOOST)
 
             # IoU объектов (fallback, если нет лиц)
             obj_iou = 0.0
@@ -674,7 +792,7 @@ class DuplicateSearchController(QObject):
                 obj_iou = best_obj
                 meta["object_iou"] = obj_iou
                 if obj_iou >= config.face_iou_threshold:
-                    final_score = min(MAX_SEMANTIC_SIMILARITY, final_score + FACE_PRIORITY_BOOST * 0.5)
+                    final_score = add_boost(final_score, FACE_PRIORITY_BOOST * 0.5)
 
             # Если есть лица/объекты, но они не пересекаются — ложное срабатывание
             has_faces_or_objects = bool(faces_a or faces_b or objs_a or objs_b)
@@ -683,7 +801,9 @@ class DuplicateSearchController(QObject):
                 done += 1
                 if time.monotonic() - last_emit >= 0.5:
                     last_emit = time.monotonic()
-                    self._emit_progress(done, total, "отсеяно ложных срабатываний")
+                    self._emit_progress(
+                        done, total, self._progress_text(done, total, started, "отсев ложных")
+                    )
                 continue
 
             # ORB + RANSAC верификация
@@ -720,7 +840,9 @@ class DuplicateSearchController(QObject):
             done += 1
             if time.monotonic() - last_emit >= 0.5:
                 last_emit = time.monotonic()
-                self._emit_progress(done, total, f"верификация {len(verified)}")
+                self._emit_progress(
+                    done, total, self._progress_text(done, total, started, "верификация")
+                )
                 self._checkpoint(verified)
 
         self._emit_progress(done, total, f"верифицировано: {len(verified)}")

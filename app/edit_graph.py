@@ -7,10 +7,15 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
+import time
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 class EditOpType(StrEnum):
@@ -95,7 +100,16 @@ class EditGraph:
         return g
 
     def save(self, path: str | Path) -> None:
-        Path(path).write_text(self.to_json(), encoding="utf-8")
+        # Sidecar — единственное место, где живут правки пользователя.
+        # Прямая запись по целевому пути при сбое оставляла бы битый JSON,
+        # который load_or_create молча заменил бы новым графом (потеря правок).
+        dest = Path(path)
+        tmp = dest.with_name(f".{dest.name}.{os.getpid()}.part")
+        try:
+            tmp.write_text(self.to_json(), encoding="utf-8")
+            os.replace(tmp, dest)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     @classmethod
     def load(cls, path: str | Path) -> EditGraph:
@@ -114,7 +128,15 @@ def load_or_create(photo_path: str | Path) -> EditGraph:
         try:
             return EditGraph.load(sp)
         except Exception:
-            pass
+            # Битый sidecar — единственная копия правок пользователя. Не
+            # перезаписываем его новым графом молча: сохраняем рядом и пишем
+            # предупреждение, чтобы правки можно было восстановить вручную.
+            broken = sp.with_name(f"{sp.name}.broken.{int(time.time())}")
+            try:
+                os.replace(sp, broken)
+                logger.warning("битый sidecar правок сохранён как %s", broken)
+            except OSError:
+                logger.warning("не удалось сохранить битый sidecar %s", sp, exc_info=True)
     g = EditGraph(source_path=str(photo_path))
     try:
         st = Path(photo_path).stat()

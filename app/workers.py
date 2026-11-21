@@ -4,6 +4,7 @@ import os
 import threading
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as wait_futures
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal, Slot
@@ -83,6 +84,16 @@ class Worker(QObject):
         pool = getattr(self, "_pool", None)
         if pool is not None:
             try:
+                with self._futs_lock:
+                    futs = list(self._futs.values())
+                    self._futs.clear()
+                # wait=False оставлял уже выполняющиеся задачи миниатюр
+                # работать после закрытия окна: они писали .part-файлы и
+                # обновляли каталог. Дожидаемся их с разумным таймаутом.
+                if futs:
+                    done, not_done = wait_futures(futs, timeout=5.0)
+                    if not_done:
+                        logger.warning("%d thumb tasks still running at shutdown", len(not_done))
                 pool.shutdown(wait=False, cancel_futures=True)
             except Exception:
                 logger.debug("pool shutdown failed", exc_info=True)
@@ -299,23 +310,29 @@ class Worker(QObject):
         self.progress.emit(f"Чтение папки: {folder}")
         photos: list[dict] = []
         try:
-            for entry in os.scandir(folder):
-                if not entry.is_file():
-                    continue
-                if entry.name.startswith(".") or not is_supported(entry.name):
-                    continue
-                st = entry.stat()
-                photos.append(
-                    {
-                        "path": os.path.normpath(entry.path),
-                        "folder": folder,
-                        "name": entry.name,
-                        "size": st.st_size,
-                        "mtime": int(st.st_mtime),
-                    }
-                )
-        except OSError:
-            pass
+            # with-форма закрывает дескриптор итератора (важно на Windows).
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if not entry.is_file():
+                        continue
+                    if entry.name.startswith(".") or not is_supported(entry.name):
+                        continue
+                    st = entry.stat()
+                    photos.append(
+                        {
+                            "path": os.path.normpath(entry.path),
+                            "folder": folder,
+                            "name": entry.name,
+                            "size": st.st_size,
+                            "mtime": int(st.st_mtime),
+                        }
+                    )
+        except OSError as exc:
+            # Перечисление не завершилось (сетка отключилась, нет прав).
+            # Пустой photos здесь означал бы «все файлы удалены» и вызвал
+            # remove_missing_photos() — массовую потерю записей каталога.
+            self.progress.emit(f"Папка недоступна, каталог не изменён: {folder} ({exc})")
+            return
         photos.sort(key=lambda p: p["name"].lower())
         # запись в каталог — здесь, в фоновом потоке; UI-поток получает готовый список
         cat = self._catalog_obj()
@@ -445,7 +462,8 @@ class Worker(QObject):
                     os.remove(tmp)
                 except OSError:
                     pass
-        return w, h, duration
+        # В БД уходит размер именно миниатюры, а не исходного кадра
+        return im.size[0], im.size[1], duration
 
     @staticmethod
     def _document_thumb(src, dest, max_side):
@@ -482,9 +500,10 @@ class Worker(QObject):
                     pass
         return max_side, max_side
 
-    @staticmethod
     @Slot(str, str)
     def makeSprite(self, src: str, dest: str):
+        # Раньше метод был staticmethod с лишним параметром self: при вызове
+        # (a, b) в self попадал путь, и любые обращения к progress падали.
         try:
             from app.video_sprites import generate_sprite
 

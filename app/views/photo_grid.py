@@ -60,6 +60,10 @@ class CardDelegate(QStyledItemDelegate):
     def setCardSize(self, size_key: str):
         if self._card_key != size_key:
             self._card_key = size_key
+        # hit-test-прямоугольники заголовков рассчитываются в paint() под
+        # старый размер карточек; после смены размера они указывают уже на
+        # другое содержимое и клик по фото открывал бы проводник.
+        self._header_rects.clear()
 
     def _viewport_width(self) -> int:
         view = self.parent()
@@ -419,6 +423,11 @@ class PhotoGridView(QListView):
         """Перехват событий на viewport — Qt иногда не вызывает dragEnterEvent
         на самом виджете при внутреннем драге (startDrag из этого же view)."""
         if obj is self.viewport():
+            # Когда перетаскивание в секции выключено, событие должно дойти
+            # до главного окна — иначе MainWindow не сможет принять папку,
+            # брошенную в сетку (подсказка на пустой странице обещает это).
+            if not self._section_drop_enabled:
+                return super().eventFilter(obj, event)
             if event.type() == event.Type.DragEnter:
                 self.dragEnterEvent(event)
                 return True

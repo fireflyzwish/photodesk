@@ -48,9 +48,16 @@ class PhotoGraphicsView(QGraphicsView):
         self.setBackgroundBrush(theme.color("viewer_bg"))
         self.setMouseTracking(True)
 
-    def load(self, path: str) -> bool:
+    def load(self, path: str, max_side: int | None = None) -> bool:
         reader = QImageReader(path)
         reader.setAutoTransform(True)
+        if max_side:
+            # Декодирование сразу в уменьшенном размере: не читаем полные
+            # мегапиксели в память, когда нужен только предпросмотр.
+            size = reader.size()
+            if size.isValid() and max(size.width(), size.height()) > 0:
+                scaled = size.scaled(max_side, max_side, Qt.AspectRatioMode.KeepAspectRatio)
+                reader.setScaledSize(scaled)
         image = reader.read()
         self._scene.clear()
         self._item = None

@@ -177,18 +177,25 @@ def move_to_recycle_bin(paths: list[str]) -> tuple[list[str], list[str]]:
 
         # ручной fallback в корзину FreeDesktop
         import time as _time
+        import uuid
+        from urllib.parse import quote
 
         for path in paths:
             try:
                 src = Path(path)
                 dest = trash_files / src.name
                 if dest.exists():
-                    dest = trash_files / f"{src.stem}_{int(_time.time())}{src.suffix}"
+                    # Секундный timestamp collisions приводил к перезаписи
+                    # предыдущего файла с тем же именем os.rename() — данные
+                    # терялись безвозвратно. UUID уникален для каждой операции.
+                    dest = trash_files / f"{src.stem}_{uuid.uuid4().hex}{src.suffix}"
                 shutil.move(str(src), str(dest))
                 info = trash_info / (dest.name + ".trashinfo")
+                # Path= в .trashinfo — URL-кодированный путь: '#', '%' и
+                # переводы строк иначе ломают метаданные корзины.
                 info.write_text(
                     "[Trash Info]\n"
-                    f"Path={src.resolve()}\n"
+                    f"Path={quote(str(src.resolve()))}\n"
                     f"DeletionDate={_time.strftime('%Y-%m-%dT%H:%M:%S')}\n",
                     encoding="utf-8",
                 )

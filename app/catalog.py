@@ -2,6 +2,8 @@ import contextlib
 import functools
 import inspect
 import logging
+import os
+import shutil
 import sqlite3
 import threading
 import time
@@ -41,6 +43,12 @@ def _guard(fn, locked: bool = True):
                 try:
                     return fn(*args, **kwargs)
                 except sqlite3.OperationalError as exc:
+                    # Повторять имеет смысл только при конкуренции за БД.
+                    # «no such column»/«syntax error» — программная ошибка:
+                    # три попытки лишь маскируют её и задерживают на 150 мс.
+                    text = str(exc).lower()
+                    if "locked" not in text and "busy" not in text:
+                        raise
                     last_exc = exc
                 except BaseException:
                     raise
@@ -109,90 +117,92 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
         db_path.parent.mkdir(parents=True, exist_ok=True)
         Path(self.similarity_path).parent.mkdir(parents=True, exist_ok=True)
         self._ensure_similarity_schema()
-        # Показывается ли пользователю отложенная оптимизация после миграции
-        # (таблицы вынесены в отдельный файл, но место в catalog.db ещё не
-        # освобождено — VACUUM выполняется в фоне после старта окна).
-        self._needs_vacuum = False
+        # Отложенная оптимизация после миграции: флаг живёт на диске, чтобы
+        # пережить краш до срабатывания фонового таймера VACUUM.
+        self._vacuum_flag = Path(self.db_path).parent / "vacuum_pending.flag"
+        self._needs_vacuum = self._vacuum_flag.exists()
         conn = self._conn()
-        conn.executescript(
-            """
-            PRAGMA journal_mode=WAL;
-            CREATE TABLE IF NOT EXISTS folders(
-                path TEXT PRIMARY KEY,
-                parent TEXT,
-                name TEXT NOT NULL,
-                photo_count INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE TABLE IF NOT EXISTS photos(
-                path TEXT PRIMARY KEY,
-                folder TEXT NOT NULL,
-                name TEXT NOT NULL,
-                size INTEGER NOT NULL,
-                mtime INTEGER NOT NULL,
-                width INTEGER,
-                height INTEGER,
-                exif_dt TEXT,
-                thumb TEXT,
-                duration INTEGER
-            );
-            CREATE INDEX IF NOT EXISTS idx_photos_folder ON photos(folder);
-            CREATE INDEX IF NOT EXISTS idx_photos_size ON photos(size);
-            CREATE INDEX IF NOT EXISTS idx_photos_name ON photos(name COLLATE NOCASE);
-            CREATE INDEX IF NOT EXISTS idx_photos_mtime ON photos(mtime);
-            CREATE INDEX IF NOT EXISTS idx_photos_folder_name ON photos(folder, name COLLATE NOCASE);
-            CREATE INDEX IF NOT EXISTS idx_photos_folder_mtime ON photos(folder, mtime);
-            CREATE INDEX IF NOT EXISTS idx_photos_path_nocase ON photos(path COLLATE NOCASE);
-            CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent);
-            CREATE TABLE IF NOT EXISTS corrupted_files(
-                path TEXT PRIMARY KEY,
-                detected_at INTEGER NOT NULL,
-                attempts INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE TABLE IF NOT EXISTS roots(
-                path TEXT PRIMARY KEY,
-                mode TEXT NOT NULL DEFAULT 'always'
-            );
-            CREATE TABLE IF NOT EXISTS folder_scan(
-                path TEXT PRIMARY KEY,
-                dir_mtime INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS tags(
-                name TEXT PRIMARY KEY COLLATE NOCASE
-            );
-            CREATE TABLE IF NOT EXISTS photo_tags(
-                path TEXT NOT NULL REFERENCES photos(path)
-                    ON UPDATE CASCADE ON DELETE CASCADE,
-                tag TEXT NOT NULL COLLATE NOCASE,
-                PRIMARY KEY(path, tag)
-            );
-            CREATE INDEX IF NOT EXISTS idx_photo_tags_tag ON photo_tags(tag);
-            """
-        )
-        conn.commit()
-        # Бэкап перед ЛЮБОЙ отложенной перестройкой схемы, а не только до v7:
-        # миграции идут до v10, а _migrate_similarity() DROP-ает legacy-таблицы
-        # даже на свежей версии. Жёсткое правило §2.4 beam.md: без копии нельзя.
-        from app.migrations import MigrationRunner
-
-        runner = MigrationRunner(conn, self.db_path)
-        migrations = self._migrations()
-        need_backup = runner.current_version() < max((m.version for m in migrations), default=0)
-        if not need_backup:
-            need_backup = any(
-                conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
-                ).fetchone()
-                for table in _SIM_TABLES
+        try:
+            conn.executescript(
+                """
+                PRAGMA journal_mode=WAL;
+                CREATE TABLE IF NOT EXISTS folders(
+                    path TEXT PRIMARY KEY,
+                    parent TEXT,
+                    name TEXT NOT NULL,
+                    photo_count INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS photos(
+                    path TEXT PRIMARY KEY,
+                    folder TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    size INTEGER NOT NULL,
+                    mtime INTEGER NOT NULL,
+                    width INTEGER,
+                    height INTEGER,
+                    exif_dt TEXT,
+                    thumb TEXT,
+                    duration INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS idx_photos_folder ON photos(folder);
+                CREATE INDEX IF NOT EXISTS idx_photos_size ON photos(size);
+                CREATE INDEX IF NOT EXISTS idx_photos_name ON photos(name COLLATE NOCASE);
+                CREATE INDEX IF NOT EXISTS idx_photos_mtime ON photos(mtime);
+                CREATE INDEX IF NOT EXISTS idx_photos_folder_name ON photos(folder, name COLLATE NOCASE);
+                CREATE INDEX IF NOT EXISTS idx_photos_folder_mtime ON photos(folder, mtime);
+                CREATE INDEX IF NOT EXISTS idx_photos_path_nocase ON photos(path COLLATE NOCASE);
+                CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent);
+                CREATE TABLE IF NOT EXISTS corrupted_files(
+                    path TEXT PRIMARY KEY,
+                    detected_at INTEGER NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS roots(
+                    path TEXT PRIMARY KEY,
+                    mode TEXT NOT NULL DEFAULT 'always'
+                );
+                CREATE TABLE IF NOT EXISTS folder_scan(
+                    path TEXT PRIMARY KEY,
+                    dir_mtime INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS tags(
+                    name TEXT PRIMARY KEY COLLATE NOCASE
+                );
+                CREATE TABLE IF NOT EXISTS photo_tags(
+                    path TEXT NOT NULL REFERENCES photos(path)
+                        ON UPDATE CASCADE ON DELETE CASCADE,
+                    tag TEXT NOT NULL COLLATE NOCASE,
+                    PRIMARY KEY(path, tag)
+                );
+                CREATE INDEX IF NOT EXISTS idx_photo_tags_tag ON photo_tags(tag);
+                """
             )
-        if need_backup:
-            try:
-                self.backup()
-            except Exception:
-                logger.warning("pre-migration backup failed", exc_info=True)
-        runner.apply_all(migrations)
-        self._migrate_similarity(conn)
-        self._ensure_fts(conn)
-        conn.close()
+            conn.commit()
+            # Бэкап перед ЛЮБОЙ отложенной перестройкой схемы, а не только до v7:
+            # миграции идут до v10, а _migrate_similarity() DROP-ает legacy-таблицы
+            # даже на свежей версии. Жёсткое правило §2.4 beam.md: без копии нельзя.
+            from app.migrations import MigrationRunner
+
+            runner = MigrationRunner(conn, self.db_path)
+            migrations = self._migrations()
+            need_backup = runner.current_version() < max((m.version for m in migrations), default=0)
+            if not need_backup:
+                need_backup = any(
+                    conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                    ).fetchone()
+                    for table in _SIM_TABLES
+                )
+            if need_backup:
+                try:
+                    self.backup()
+                except Exception:
+                    logger.warning("pre-migration backup failed", exc_info=True)
+            runner.apply_all(migrations)
+            self._migrate_similarity(conn)
+            self._ensure_fts(conn)
+        finally:
+            conn.close()
 
     def _ensure_similarity_schema(self):
         """Создать/дополнить similarity.db (независимо от catalog.db)."""
@@ -326,6 +336,10 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
             conn.commit()
             logger.info("  %s: перенесено %d строк", table, expected)
         self._needs_vacuum = True
+        try:
+            self._vacuum_flag.write_text("pending", encoding="ascii")
+        except OSError:
+            logger.debug("vacuum flag write failed", exc_info=True)
 
     @property
     def vacuum_pending(self) -> bool:
@@ -446,7 +460,6 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
             dst_conn.close()
         # similarity.db
         try:
-            sim_dest = dest.replace("catalog_", "similarity_").replace(".db", ".db")
             # положим рядом с тем же штампом
             sim_dest = str(Path(dest).parent / (Path(dest).stem.replace("catalog", "similarity") + Path(dest).suffix))
             src_conn = sqlite3.connect(self.similarity_path)
@@ -466,6 +479,61 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
             except Exception:
                 logger.warning("backup rotation failed", exc_info=True)
         return dest
+
+    @staticmethod
+    def _replace_database(source: Path, dest: Path) -> None:
+        """Атомарно подменить один SQLite-файл, убрав устаревшие WAL/SHM.
+
+        Копирование прямо по живому файлу оставляло бы старые WAL-фреймы,
+        которые применяются к уже подменённой БД, а сбой на середине kopia
+        давал обрезанный файл. Здесь сначала делается checkpoint, затем
+        копия во временный файл рядом и atomарный os.replace().
+        """
+        source = Path(source).resolve()
+        dest = Path(dest).resolve()
+        if not source.is_file():
+            raise FileNotFoundError(str(source))
+        with open(source, "rb") as f:
+            if f.read(16) != b"SQLite format 3\x00":
+                raise ValueError(f"не похоже на SQLite: {source}")
+
+        # Слить WAL в основной файл до подмены. Вызывающая сторона обязана
+        # остановить всех писателей — иначе checkpoint вернёт busy.
+        conn = sqlite3.connect(dest, timeout=10.0)
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            conn.close()
+        for suffix in ("-wal", "-shm"):
+            Path(str(dest) + suffix).unlink(missing_ok=True)
+
+        tmp = dest.with_name(f"{dest.name}.restore.{os.getpid()}.tmp")
+        try:
+            shutil.copy2(source, tmp)
+            with open(tmp, "rb") as f:
+                os.fsync(f.fileno())
+            os.replace(tmp, dest)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+        # Подменённый файл должен открываться и проходить быструю проверку.
+        check = sqlite3.connect(dest, timeout=10.0)
+        try:
+            result = check.execute("PRAGMA quick_check").fetchone()
+            if not result or result[0] != "ok":
+                raise ValueError(f"восстановленная БД повреждена: {result}")
+        finally:
+            check.close()
+
+    def restore_from_backup(self, catalog_backup: str, similarity_backup: str | None = None) -> None:
+        """Восстановить каталог из бэкапа (все писатели должны быть остановлены).
+
+        ``similarity_backup`` — путь к соответствующему файлу similarity.
+        Если его нет, similarity оставляется как есть.
+        """
+        self._replace_database(Path(catalog_backup), Path(self.db_path))
+        if similarity_backup and Path(similarity_backup).is_file():
+            self._replace_database(Path(similarity_backup), Path(self.similarity_path))
 
     def rotate_backups(self, keep: int, base: Path | None = None) -> int:
         """Удалить старые пары бэкапов, оставив ``keep`` последних.
@@ -645,6 +713,7 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
             finally:
                 conn.close()
         self._needs_vacuum = False
+        self._vacuum_flag.unlink(missing_ok=True)
         self.populate_fts()
         return True
 

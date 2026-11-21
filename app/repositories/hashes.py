@@ -23,6 +23,22 @@ class HashRepositoryMixin(CatalogBase):
         conn.close()
         return {r["path"]: dict(r) for r in rows}
 
+    def paths_missing_dhash(self) -> set[str]:
+        """Пути файлов, у которых ещё нет dHash в кэше.
+
+        Один JOIN вместо одиночного SELECT на каждый файл: на библиотеке
+        в 900k фото это экономило ~900k запросов при каждом поиске дубликатов.
+        """
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT p.path FROM photos p LEFT JOIN sim.file_hashes h ON h.path=p.path "
+                "WHERE h.dhash IS NULL"
+            ).fetchall()
+        finally:
+            conn.close()
+        return {r["path"] for r in rows}
+
     def hash_cache_put_many(
         self, items: list[tuple]
     ):

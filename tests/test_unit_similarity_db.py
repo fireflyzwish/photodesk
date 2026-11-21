@@ -139,9 +139,11 @@ def test_legacy_cache_tables_are_migrated_and_dropped(tmp_path):
     finally:
         conn.close()
 
-    # повторное открытие не теряет данные и не переносит ничего заново
+    # повторное открытие не теряет данные и не переносит ничего заново.
+    # Флаг VACUUM теперь живёт на диске: если процесс упал до фоновой
+    # оптимизации, следующий запуск должен узнать о ней (этап 3 F.23).
     cat2 = Catalog(db)
-    assert not cat2.vacuum_pending
+    assert cat2.vacuum_pending
     assert len(cat2.hash_cache_all()) == 2500
 
 

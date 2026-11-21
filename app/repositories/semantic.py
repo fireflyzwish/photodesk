@@ -171,6 +171,35 @@ class SemanticRepositoryMixin(CatalogBase):
             for r in rows
         ]
 
+    def get_semantic_in_scope(self, scope: str) -> list[dict]:
+        """Семантические записи С embedded-векторами только внутри области.
+
+        ``get_all_semantic()`` + фильтрация по path загружала бы все эмбеддинги
+        библиотеки (сотни МБ) даже для поиска по одной папке. Здесь выборка
+        SQL-запросом на стороне БД.
+        """
+        scope_n = _norm(scope)
+        like = _like_prefix(scope_n)
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT path, phash, embedding, exif_dt, mtime FROM sim.photo_semantic "
+                "WHERE path IN (SELECT path FROM photos WHERE folder=? OR folder LIKE ? ESCAPE '!')",
+                (scope_n, like),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [
+            {
+                "path": r["path"],
+                "phash": r["phash"],
+                "embedding": blob_to_embedding(r["embedding"]) if r["embedding"] else None,
+                "exif_dt": r["exif_dt"],
+                "mtime": r["mtime"],
+            }
+            for r in rows
+        ]
+
     def get_semantic_by_phash_prefix(self, prefix: str, limit: int = 5000) -> list[dict]:
         """Записи с pHash, начинающимся с prefix — для bucketed сравнения."""
         conn = self._conn()

@@ -742,14 +742,19 @@ class PhotoListModel(QAbstractListModel):
             if hasattr(self.catalog, "get_photo") and path is not None:
                 return self.catalog.get_photo(path)
             conn = self.catalog._conn()
-            if path is not None:
-                row = conn.execute("SELECT * FROM photos WHERE path=?", (path,)).fetchone()
-            elif rowid is not None:
-                row = conn.execute("SELECT * FROM photos WHERE rowid=?", (rowid,)).fetchone()
-            else:
-                row = None
-            conn.close()
-            return dict(row) if row is not None else None
+            try:
+                if path is not None:
+                    row = conn.execute("SELECT * FROM photos WHERE path=?", (path,)).fetchone()
+                elif rowid is not None:
+                    row = conn.execute("SELECT * FROM photos WHERE rowid=?", (rowid,)).fetchone()
+                else:
+                    row = None
+                return dict(row) if row is not None else None
+            finally:
+                # Исключение при запросе не должно оставлять открытым
+                # соединение с ATTACH sim — на большой библиотеке это
+                # приводило к «too many open files».
+                conn.close()
         except Exception:
             logger.debug("swallowed exception", exc_info=True)
             return None

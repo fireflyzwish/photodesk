@@ -37,7 +37,10 @@ Image.new("RGB", (40, 30), (10, 10, 200)).save(src / "a.jpg", "JPEG", quality=90
 # состояния (например, светлой темы, выбранной вручную или ранним прогоном)
 _qs = settings()
 _orig_theme = _qs.value("theme", "dark")
+_orig_thumb = _qs.value("thumb_size", "medium")
 _qs.setValue("theme", "dark")
+# проверка «по умолчанию Средние» не должна зависеть от настроек пользователя
+_qs.setValue("thumb_size", "medium")
 _qs.sync()
 w = MainWindow(tmp / "data")
 
@@ -187,6 +190,7 @@ w._folder_asc_act.trigger()
 # затирает восстановленное значение при выходе из процесса
 for _s in {_qs, w.settings, w2.settings}:
     _s.setValue("theme", _orig_theme)
+    _s.setValue("thumb_size", _orig_thumb)
     _s.sync()
 theme.set_theme("dark")
 w.close()

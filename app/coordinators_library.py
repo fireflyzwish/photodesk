@@ -1,0 +1,215 @@
+"""Управление состоянием библиотеки: папка, тег, сортировка, поиск, размер эскизов.
+
+Вынесено из ``MainWindow`` на этапе 3 архитектурного рефакторинга.
+Все мутации проходят через property-прокси на ``AppState`` (этап 2).
+"""
+
+from __future__ import annotations
+
+import os
+
+from PySide6.QtCore import QModelIndex
+
+from app import feed as feed_mod
+from app.mixins_base import MixinBase
+
+
+class LibraryStateMixin(MixinBase):
+    def _set_folder_sort(self, key: str):
+        """Сортировка папок из меню «Вид → Папки» (+ сохранение в настройках)."""
+        if key not in ("name", "count", "size", "date"):
+            key = "name"
+        self._folder_sort = key
+        self.settings.setValue("folder_sort", key)
+        self.settings.sync()
+        for k, act in self._folder_sort_actions.items():
+            act.setChecked(k == key)
+        self._refresh_tree_counts()
+    def _set_folder_sort_dir(self, desc: bool):
+        """Направление сортировки папок из меню «Вид → Папки»."""
+        self._folder_sort_desc = desc
+        self.settings.setValue("folder_sort_dir", "desc" if desc else "asc")
+        self.settings.sync()
+        self._folder_asc_act.setChecked(not desc)
+        self._folder_desc_act.setChecked(desc)
+        self._refresh_tree_counts()
+    def _load_overview(self):
+        if self._closing:
+            return
+        self._current_folder = None
+        self._current_tag = ""
+        self._all_tags_view = False
+        self._search_text = ""
+        self._search_ctrl.cancel()
+        self._clear_tree_selection()
+        self.tag_panel.selectTagSilently("")
+        self._panel_title.setText("Все фото")
+        self.stack.setCurrentWidget(self.grid)
+        self.stats_bar.show()
+        self._update_scan_indicator()
+        self._lib_ctrl.load_overview(self._sort, self._sort_desc)
+    def _back_to_all_folders(self):
+        """Вернуться из папки/тега/поиска к обзору «Все папки»."""
+        self._search_text = ""
+        if hasattr(self, "search"):
+            self.search.blockSignals(True)
+            self.search.clear()
+            self.search.blockSignals(False)
+        self._load_overview()
+    def _clear_tree_selection(self):
+        self.tree.clearSelection()
+        self.tree.setCurrentIndex(QModelIndex())
+    def _update_stats_label(self):
+        photos = self.model.photoList()
+        if not photos:
+            self.stats_label.setText("")
+            return
+        text = feed_mod.stats_text(photos, self._view_elapsed)
+        total = self.model.totalCount()
+        if total > len(photos):
+            text = f"{text}  ·  загружено {len(photos)} из {total}"
+        self.stats_label.setText(text)
+    def _update_scan_indicator(self):
+        if self._reading_dirs:
+            self._scan_lbl.setText("Чтение папки…")
+        elif self._scanning_roots_snapshot():
+            roots = ", ".join(sorted(self._scanning_roots_snapshot()))
+            self._scan_lbl.setText(f"Сканирование: {roots}")
+        elif self._last_scan_done:
+            self._scan_lbl.setText(f"Сканирование завершено: {self._last_scan_done}")
+        else:
+            self._scan_lbl.setText("")
+    def _on_folder_selected(self, path: str):
+        if self._closing:
+            return
+        self._current_folder = path
+        self._current_tag = ""
+        self._all_tags_view = False
+        self._search_text = ""
+        self.tag_panel.selectTagSilently("")
+        self._panel_title.setText(os.path.basename(os.path.normpath(path)) or path)
+        self.stack.setCurrentWidget(self.grid)
+        self.stats_bar.show()
+        self._lib_ctrl.on_folder_selected(path, self._sort, self._sort_desc)
+    def _load_folder(self, path: str, scan: bool = True):
+        """Показать папку из базы и (по умолчанию) обновить её быстрым сканом."""
+        self._on_folder_selected(path)
+        if not scan:
+            return
+        if path in self._reading_dirs:
+            return
+        self._reading_dirs.add(path)
+        self._scan_lbl.setText("Чтение папки…")
+        # Trigger a fast scan (full=False)
+        self._scan_root(path, full=False, select=False)
+    def _on_tag_selected(self, tag: str):
+        if self._closing:
+            return
+        self._current_tag = tag
+        self._current_folder = None
+        self._search_text = ""
+        if hasattr(self, "search") and self.search.text():
+            self.search.blockSignals(True)
+            self.search.clear()
+            self.search.blockSignals(False)
+        if tag:
+            self._all_tags_view = False
+            title = f"Тег: {tag}"
+            self.statusBar().showMessage(f"Тег: {tag}", 5000)
+        else:
+            self._all_tags_view = True
+            title = "Все теги"
+            self.statusBar().showMessage("Все теги: только помеченные фото", 5000)
+        self._panel_title.setText(title)
+        self.stack.setCurrentWidget(self.grid)
+        self.stats_bar.show()
+        self._lib_ctrl.on_tag_selected(tag, self._sort, self._sort_desc, self._all_tags_view)
+    def _on_tags_changed(self):
+        # перерисовать дерево тегов
+        self.tag_panel.refresh()
+        # активный тег мог быть удалён/переименован — вернуться к обзору
+        if self._current_tag:
+            names = {name for name, _count in self.catalog.list_tags()}
+            if self._current_tag not in names:
+                self._current_tag = ""
+                self._all_tags_view = False
+                self.tag_panel.selectTagSilently("")
+                self._load_overview()
+    def _reload_current_folder(self):
+        """Перечитать фото открытой папки, сохранив состояние поиска/тегов."""
+        if self._closing or not self._current_folder:
+            return
+        self._lib_ctrl.reload_current_folder(self._sort, self._sort_desc)
+    def _on_search_text_changed(self, text: str):
+        self._search_text = text
+        # Пустое поле — мгновенно выходим из поиска, не дожидаясь дебаунса
+        if not text.strip():
+            self._search_timer.stop()
+            self._flush_search()
+        else:
+            self._search_timer.start()
+    def _flush_search(self):
+        text = self._search_text.strip()
+        if not text:
+            self._load_overview()
+            return
+        self._current_folder = None
+        self._current_tag = ""
+        self._all_tags_view = False
+        self.tag_panel.selectTagSilently("")
+        self._clear_tree_selection()
+        self._panel_title.setText(f"Поиск: {text}")
+        self.stack.setCurrentWidget(self.grid)
+        self.stats_bar.show()
+        self._search_ctrl.schedule(text, self._sort, self._sort_desc)
+    def _on_search(self, text: str):
+        """Совместимость: делегирует в контроллер."""
+        self._search_text = (text or "").strip()
+        self._flush_search()
+    def _on_size_slider(self, value: int):
+        keys = ("small", "medium", "large", "huge")
+        self._set_thumb_size(keys[value])
+    def _set_thumb_size(self, key: str, refresh: bool = True):
+        if key not in ("small", "medium", "large", "huge"):
+            return
+        self._thumb_size_key = key
+        self.settings.setValue("thumb_size", key)
+        self.settings.sync()
+        sizes = {"small": 128, "medium": 256, "large": 400, "huge": 512}
+        self._thumb_size_px = sizes[key]
+        self.model.thumb_size = self._thumb_size_px
+        self.grid.setCardSize(key)
+        act = getattr(self, "_size_actions", {}).get(key)
+        if act is not None:
+            act.setChecked(True)
+        self.size_slider.blockSignals(True)
+        self.size_slider.setValue(("small", "medium", "large", "huge").index(key))
+        self.size_slider.blockSignals(False)
+        if refresh:
+            self.model.thumb_cache.clear()
+            self._request_visible_thumbs()
+    def _set_sort(self, key: str):
+        self._sort = key
+        self.settings.setValue("sort", key)
+        self.settings.sync()
+        self._refresh_current_view()
+    def _set_sort_dir(self, desc: bool):
+        self._sort_desc = desc
+        self.settings.setValue("sort_dir", "desc" if desc else "asc")
+        self.settings.sync()
+        self._refresh_current_view()
+    def _refresh_current_view(self):
+        """Перечитать текущий вид с новой сортировкой (всё — в фоне)."""
+        if self.stack.currentWidget() is not self.grid:
+            return
+        text = self._search_text.strip()
+        if text:
+            self._search_ctrl.run_now(text, self._sort, self._sort_desc)
+        elif self._current_folder:
+            self._lib_ctrl.reload_current_folder(self._sort, self._sort_desc)
+        elif self._current_tag or self._all_tags_view:
+            self._lib_ctrl.on_tag_selected(
+                self._current_tag, self._sort, self._sort_desc, self._all_tags_view
+            )
+        else:
+            self._lib_ctrl.load_overview(self._sort, self._sort_desc)

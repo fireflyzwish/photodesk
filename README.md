@@ -28,6 +28,16 @@ The executable will be at `dist/PhotoDesk/PhotoDesk`.
 
 ## Architecture
 
+`MainWindow` — composition root + Qt event-обработчики (~1.4k строк). Логика
+разнесена по миксинам и отдельным модулям:
+
+- `app/coordinators_background.py` — скан, хеширование, бэкап, очередь задач.
+- `app/coordinators_maintenance.py` — обслуживание БД/кэша, фоновые работы меню.
+- `app/coordinators_library.py` — папка/тег/сортировка/поиск (через `AppState`).
+- `app/coordinators_ui.py` — построение меню/UI и event-обработчики.
+- `app/ui/task_queue.py`, `app/ui/settings_dialog.py`, `app/ui/context_menus.py` — UI-компоненты.
+- `app/app_state.py` — единое хранилище состояния; старые поля `MainWindow` — property-прокси.
+
 - `app/catalog.py` — `Catalog` facade over repository mixins (`app/repositories/`).
 - `app/paths.py` — canonical path helpers (`_norm`, `_is_under`, `_like_prefix`).
 - `app/scan_controller.py` — background scan scheduling.

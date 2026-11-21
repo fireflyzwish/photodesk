@@ -3,8 +3,18 @@ import logging
 import os
 import tempfile
 
-from PySide6.QtCore import QRectF, QSize, Qt, QThread, Signal
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtCore import (
+    QObject,
+    QPointF,
+    QRectF,
+    QRunnable,
+    QSize,
+    Qt,
+    QThread,
+    QThreadPool,
+    Signal,
+)
+from PySide6.QtGui import QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -36,6 +46,86 @@ from app.views.video_player import VideoPlayer
 
 logger = logging.getLogger(__name__)
 
+
+def _themed_arrow_icon(left: bool, size: int = 24, muted: bool = False) -> QIcon:
+    """Стрелка в цвете текста текущей темы.
+
+    ``style().standardIcon(SP_ArrowLeft/Right)`` в Fluent-стиле возвращает
+    чёрную стрелку: на тёмной панели она не видна, и кнопка навигации
+    выглядела пустым серым прямоугольником.
+    """
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(
+        theme.color("muted" if muted else "text"),
+        max(2, size // 10),
+        Qt.PenStyle.SolidLine,
+        Qt.PenCapStyle.RoundCap,
+        Qt.PenJoinStyle.RoundJoin,
+    )
+    painter.setPen(pen)
+    cx, cy = size / 2.0, size / 2.0
+    arm = size * 0.22
+    tip_x = cx - arm * 0.45 if left else cx + arm * 0.45
+    tail_x = cx + arm * 0.55 if left else cx - arm * 0.55
+    painter.drawLine(QPointF(tip_x, cy), QPointF(tail_x, cy - arm))
+    painter.drawLine(QPointF(tip_x, cy), QPointF(tail_x, cy + arm))
+    painter.end()
+    return QIcon(pm)
+
+
+class _ProxySignals(QObject):
+    ready = Signal(str, str, float, int)  # path, proxy_path, scale, generation
+
+
+class _ProxyTask(QRunnable):
+    """Фоновая генерация уменьшенной копии большого фото."""
+
+    def __init__(self, signals: _ProxySignals, path: str, proxy_path: str,
+                 width: int, height: int, generation: int):
+        super().__init__()
+        self._signals = signals
+        self._path = path
+        self._proxy_path = proxy_path
+        self._width = width
+        self._height = height
+        self._generation = generation
+
+    def run(self):
+        try:
+            from PIL import Image
+
+            tmp = f"{self._proxy_path}.{os.getpid()}.part"
+            with Image.open(self._path) as im:
+                im.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+                im.convert("RGB").save(tmp, "JPEG", quality=85)
+            os.replace(tmp, self._proxy_path)
+            scale = max(self._width, self._height) / 2048.0
+            self._signals.ready.emit(self._path, self._proxy_path, scale, self._generation)
+        except Exception:
+            logger.debug("proxy generation failed for %s", self._path, exc_info=True)
+
+
+def _nav_button_style() -> str:
+    """Контрастный hover/pressed/disabled для кнопок прокрутки карусели."""
+    pal = theme.current()
+    return f"""
+        QPushButton#navBtn {{
+            background: {pal['btn_bg']};
+            border: 1px solid {pal['btn_border']};
+            border-radius: 6px;
+        }}
+        QPushButton#navBtn:hover:enabled {{
+            background: #333842;
+            border-color: {pal['accent']};
+        }}
+        QPushButton#navBtn:pressed:enabled {{ background: #2a2f38; }}
+        QPushButton#navBtn:disabled {{ border-color: {pal['border']}; }}
+    """
+
+
 STRIP_ICON = QSize(80, 60)
 STRIP_BTN = QSize(92, 72)
 
@@ -55,10 +145,6 @@ class ThumbStrip(QWidget):
         self._row_l = QHBoxLayout(self._row)
         self._row_l.setContentsMargins(0, 0, 0, 0)
         self._row_l.setSpacing(6)
-        # Stretch items are inserted around the thumbnails in _sync_stretches(),
-        # keeping the row centred instead of pushing thumbnails to the right.
-        self._left_stretch = None
-        self._right_stretch = None
 
         self._scroll = QScrollArea()
         self._scroll.setWidget(self._row)
@@ -82,16 +168,9 @@ class ThumbStrip(QWidget):
             self._update_row_width()
         return super().eventFilter(obj, event)
 
-    def _sync_stretches(self):
-        """Keep one stretch on each side of the thumbnails, never between them."""
-        for item in (self._left_stretch, self._right_stretch):
-            if item is not None:
-                self._row_l.removeItem(item)
-        self._left_stretch = self._row_l.insertStretch(0, 1)
-        self._right_stretch = self._row_l.addStretch(1)
-
     def _update_row_width(self):
-        self._sync_stretches()
+        # Миниатюры прижаты к левому краю вьюпорта. Центрирующие stretch-элементы
+        # создавали пустую «дыру» между кнопкой влево и первой карточкой.
         hint = max(
             self._scroll.viewport().width(),
             sum(b.width() for b in self._buttons)
@@ -123,8 +202,6 @@ class ThumbStrip(QWidget):
             btn.setParent(None)
             btn.deleteLater()
         self._buttons.clear()
-        self._left_stretch = None
-        self._right_stretch = None
         self._update_row_width()
 
     def addPhoto(self, icon: QIcon | None, tooltip: str = ""):
@@ -140,9 +217,7 @@ class ThumbStrip(QWidget):
         btn.clicked.connect(lambda _=False, i=row: self.photoChosen.emit(i))
         self._group.addButton(btn)
         self._buttons.append(btn)
-        # insert before the trailing stretch so thumbnails stay grouped
-        pos = self._row_l.count() - 1 if self._right_stretch is not None else self._row_l.count()
-        self._row_l.insertWidget(pos, btn)
+        self._row_l.addWidget(btn)
         self._update_row_width()
 
     def setIcon(self, row: int, icon: QIcon):
@@ -157,6 +232,7 @@ class CollapsibleSplitterHandle(QSplitterHandle):
     def __init__(self, orientation, parent, collapse_callback):
         super().__init__(orientation, parent)
         self._collapse_callback = collapse_callback
+        self._collapsed = False
         self.setObjectName("collapsibleHandle")
         self.setFixedWidth(16)
         self._btn = QPushButton(self)
@@ -168,11 +244,8 @@ class CollapsibleSplitterHandle(QSplitterHandle):
         self._update_icon(False)
 
     def _update_icon(self, collapsed: bool):
-        # Use standard Qt arrow icons
-        if collapsed:
-            self._btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowRight))
-        else:
-            self._btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowLeft))
+        self._collapsed = collapsed
+        self._btn.setIcon(_themed_arrow_icon(collapsed))
 
     def set_collapsed(self, collapsed: bool):
         self._update_icon(collapsed)
@@ -287,6 +360,9 @@ class PhotoPage(QWidget):
         self._undo_stacks: dict[str, UndoStack] = {}
         self._proxy_path: str | None = None
         self._proxy_scale: float = 1.0
+        self._proxy_generation = 0
+        self._proxy_signals = _ProxySignals(self)
+        self._proxy_signals.ready.connect(self._on_proxy_ready)
         self._undo_stack: UndoStack | None = None
         self._suppress_angle = False
         self._strip_positions: list[int] = []
@@ -313,27 +389,28 @@ class PhotoPage(QWidget):
         strip_container = QWidget()
         strip_l = QHBoxLayout(strip_container)
         strip_l.setContentsMargins(0, 0, 0, 0)
-        strip_l.setSpacing(4)
+        strip_l.setSpacing(8)  # компактный, но видимый зазор до карусели
 
-        self.prev_btn = PushButton()
+        # Обычный QPushButton вместо qfluentwidgets: он honors QSS, поэтому
+        # hover/pressed/disabled состояния работают предсказуемо.
+        self.prev_btn = QPushButton()
         self.prev_btn.setObjectName("navBtn")
         self.prev_btn.setFixedSize(36, 72)
-        self.prev_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowLeft))
         self.prev_btn.setIconSize(QSize(18, 18))
-        self.prev_btn.setToolTip("Предыдущее фото (←)")
+        self.prev_btn.setToolTip("Предыдущее фото")
         self.prev_btn.clicked.connect(lambda: self.navigate(-1))
         strip_l.addWidget(self.prev_btn)
 
         strip_l.addWidget(self.strip, 1)
 
-        self.next_btn = PushButton()
+        self.next_btn = QPushButton()
         self.next_btn.setObjectName("navBtn")
         self.next_btn.setFixedSize(36, 72)
-        self.next_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowRight))
         self.next_btn.setIconSize(QSize(18, 18))
-        self.next_btn.setToolTip("Следующее фото (→)")
+        self.next_btn.setToolTip("Следующее фото")
         self.next_btn.clicked.connect(lambda: self.navigate(1))
         strip_l.addWidget(self.next_btn)
+        self._apply_nav_style()
 
         top_l.addWidget(strip_container, 1)
 
@@ -504,6 +581,7 @@ class PhotoPage(QWidget):
         panel_scroll.setMinimumWidth(320)
 
         body = CollapsibleSplitter(Qt.Orientation.Horizontal)
+        self._body = body
         body.addWidget(panel_scroll)
         body.addWidget(self._view_stack)
         body.setStretchFactor(0, 0)
@@ -683,9 +761,39 @@ class PhotoPage(QWidget):
             # happens on release.
             pass
 
+    def _apply_nav_style(self):
+        """Перерисовать стрелки и состояние кнопок под текущую тему/позицию."""
+        self.prev_btn.setStyleSheet(_nav_button_style())
+        self.next_btn.setStyleSheet(_nav_button_style())
+        self.prev_btn.setIcon(
+            _themed_arrow_icon(left=True, muted=not self.prev_btn.isEnabled())
+        )
+        self.next_btn.setIcon(
+            _themed_arrow_icon(left=False, muted=not self.next_btn.isEnabled())
+        )
+
+    def _update_nav_buttons(self):
+        """Упёрлись в начало/конец ленты — приглушаем соответствующую стрелку."""
+        count = self.model.photoCount() if self.model is not None else 0
+        prev_enabled = self._pos > 0
+        next_enabled = 0 <= self._pos < count - 1
+        if (self.prev_btn.isEnabled() == prev_enabled
+                and self.next_btn.isEnabled() == next_enabled):
+            return
+        self.prev_btn.setEnabled(prev_enabled)
+        self.next_btn.setEnabled(next_enabled)
+        self._apply_nav_style()
+
     def applyTheme(self):
-        """Перечитать палитру темы (фон просмотрщика и т.п.)."""
+        """Перечитать палитру темы (фон просмотрщика и иконки стрелок)."""
         self.view.setBackgroundBrush(theme.color("viewer_bg"))
+        self._apply_nav_style()
+        # Иконки рисуются цветом текста текущей темы — при переключении
+        # светлая/тёмная их нужно пересоздать, иначе они станут невидимыми.
+        for i in range(1, self._body.count()):
+            handle = self._body.handle(i)
+            if isinstance(handle, CollapsibleSplitterHandle):
+                handle._update_icon(handle._collapsed)
 
     def shutdown(self, ms: int = 5000):
         """Отменить и дождаться экспорта (вызывается при выходе из приложения)."""
@@ -766,6 +874,7 @@ class PhotoPage(QWidget):
 
     def _load(self, pos: int):
         self._pos = pos
+        self._update_nav_buttons()
         photos = self.model.photoList()
         if not (0 <= pos < len(photos)):
             return
@@ -783,11 +892,15 @@ class PhotoPage(QWidget):
         else:
             self._view_stack.setCurrentWidget(self.view)
             self.video_player.stop()
-            # Proxy-пайплайн (T2.4): для больших фото создаём уменьшенную копию
-            # для предпросмотра, чтобы не декодировать оригинал при каждом кадре.
+            # Читаем только заголовок изображения (быстро): LANCZOS-уменьшение
+            # для больших фото раньше шло в GUI-потоке и вешало интерфейс.
             view_path = path
             self._proxy_path = None
             self._proxy_scale = 1.0
+            self._proxy_generation += 1
+            generation = self._proxy_generation
+            proxy_path = None
+            w0 = h0 = 0
             try:
                 from PIL import Image
                 with Image.open(path) as im:
@@ -797,19 +910,26 @@ class PhotoPage(QWidget):
                     os.makedirs(proxy_dir, exist_ok=True)
                     key = hashlib.sha1((path + str(os.path.getmtime(path))).encode()).hexdigest()[:16]
                     proxy_path = os.path.join(proxy_dir, f"{key}.jpg")
-                    if not os.path.exists(proxy_path):
-                        with Image.open(path) as im:
-                            im.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
-                            im.convert("RGB").save(proxy_path, "JPEG", quality=85)
-                    self._proxy_path = proxy_path
                     self._proxy_scale = max(w0, h0) / 2048.0
-                    view_path = proxy_path
+                    if os.path.exists(proxy_path):
+                        self._proxy_path = proxy_path
+                        view_path = proxy_path
             except Exception:
-                logger.debug("proxy creation failed", exc_info=True)
-                view_path = path
+                logger.debug("proxy header read failed", exc_info=True)
                 self._proxy_scale = 1.0
+                proxy_path = None
 
-            ok = self.view.load(view_path)
+            if proxy_path and not os.path.exists(proxy_path):
+                # Пока фон считает proxy, показываем уменьшенную копию через Qt
+                # (setScaledSize — декодирование сразу в нужном размере).
+                ok = self.view.load(path, max_side=2048)
+                QThreadPool.globalInstance().start(
+                    _ProxyTask(self._proxy_signals, path, proxy_path, w0, h0, generation)
+                )
+            else:
+                ok = self.view.load(view_path)
+                if not ok and view_path != path:
+                    ok = self.view.load(path)
             if ok:
                 # crop в координатах оригинала → масштабируем для proxy
                 crop = self._crops.get(path)
@@ -856,6 +976,17 @@ class PhotoPage(QWidget):
 
         self._sync_strip()
         self._update_crop_buttons(False)
+
+    def _on_proxy_ready(self, path: str, proxy_path: str, scale: float, generation: int):
+        """Proxy готов — просто запоминаем его для следующих открытий.
+
+        Картинку НЕ перезагружаем: это сбросило бы поворот/framecrop и дёрнуло
+        бы UI. Текущий показ уже использует уменьшенную копию через Qt.
+        """
+        if generation != self._proxy_generation or path != self._current_path:
+            return  # пользователь уже ушёл на другое фото
+        self._proxy_path = proxy_path
+        self._proxy_scale = scale
 
     def _on_loop_toggled(self, checked: bool):
         self.video_player.set_loop(checked)
@@ -1172,6 +1303,8 @@ class PhotoPage(QWidget):
         for row in range(topLeft.row(), bottomRight.row() + 1):
             if row in rows:
                 self._update_strip_icon(rows.index(row))
+        # после догрузки страницы «вправо» мог появиться следующий фото
+        self._update_nav_buttons()
 
     def _update_strip_icon(self, pos: int):
         if pos not in self._strip_positions:

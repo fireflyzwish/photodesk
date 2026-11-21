@@ -16,41 +16,43 @@ class PhotoRepositoryMixin(CatalogBase):
         if not photos:
             return
         conn = self._conn()
-        conn.executemany(
-            "INSERT INTO photos(path,folder,name,size,mtime) VALUES(?,?,?,?,?) "
-            "ON CONFLICT(path) DO UPDATE SET "
-            "folder=excluded.folder, name=excluded.name, "
-            "size=excluded.size, mtime=excluded.mtime, "
-            "width=CASE WHEN photos.size!=excluded.size OR photos.mtime!=excluded.mtime "
-            "THEN NULL ELSE photos.width END, "
-            "height=CASE WHEN photos.size!=excluded.size OR photos.mtime!=excluded.mtime "
-            "THEN NULL ELSE photos.height END, "
-            "exif_dt=CASE WHEN photos.size!=excluded.size OR photos.mtime!=excluded.mtime "
-            "THEN NULL ELSE photos.exif_dt END, "
-            "duration=CASE WHEN photos.size!=excluded.size OR photos.mtime!=excluded.mtime "
-            "THEN NULL ELSE photos.duration END, "
-            "thumb=CASE WHEN photos.size!=excluded.size OR photos.mtime!=excluded.mtime "
-            "THEN NULL ELSE photos.thumb END",
-            [
-                (_norm(p["path"]), _norm(p["folder"]), p["name"], p["size"], p["mtime"])
-                for p in photos
-            ],
-        )
-        # новые файлы могут лежать в папке, которой ещё нет в folders —
-        # иначе поддерево и секции её не увидят
-        folders = sorted({_norm(p["folder"]) for p in photos if p.get("folder")})
-        for folder in folders:
-            conn.execute(
-                "INSERT OR IGNORE INTO folders(path,parent,name,photo_count) VALUES(?,?,?,0)",
-                (folder, os.path.dirname(folder), os.path.basename(folder)),
+        try:
+            conn.executemany(
+                "INSERT INTO photos(path,folder,name,size,mtime) VALUES(?,?,?,?,?) "
+                "ON CONFLICT(path) DO UPDATE SET "
+                "folder=excluded.folder, name=excluded.name, "
+                "size=excluded.size, mtime=excluded.mtime, "
+                "width=CASE WHEN photos.size!=excluded.size OR photos.mtime!=excluded.mtime "
+                "THEN NULL ELSE photos.width END, "
+                "height=CASE WHEN photos.size!=excluded.size OR photos.mtime!=excluded.mtime "
+                "THEN NULL ELSE photos.height END, "
+                "exif_dt=CASE WHEN photos.size!=excluded.size OR photos.mtime!=excluded.mtime "
+                "THEN NULL ELSE photos.exif_dt END, "
+                "duration=CASE WHEN photos.size!=excluded.size OR photos.mtime!=excluded.mtime "
+                "THEN NULL ELSE photos.duration END, "
+                "thumb=CASE WHEN photos.size!=excluded.size OR photos.mtime!=excluded.mtime "
+                "THEN NULL ELSE photos.thumb END",
+                [
+                    (_norm(p["path"]), _norm(p["folder"]), p["name"], p["size"], p["mtime"])
+                    for p in photos
+                ],
             )
-            conn.execute(
-                "UPDATE folders SET photo_count=(SELECT COUNT(*) FROM photos WHERE folder=?) "
-                "WHERE path=?",
-                (folder, folder),
-            )
-        conn.commit()
-        conn.close()
+            # новые файлы могут лежать в папке, которой ещё нет в folders —
+            # иначе поддерево и секции её не увидят
+            folders = sorted({_norm(p["folder"]) for p in photos if p.get("folder")})
+            for folder in folders:
+                conn.execute(
+                    "INSERT OR IGNORE INTO folders(path,parent,name,photo_count) VALUES(?,?,?,0)",
+                    (folder, os.path.dirname(folder), os.path.basename(folder)),
+                )
+                conn.execute(
+                    "UPDATE folders SET photo_count=(SELECT COUNT(*) FROM photos WHERE folder=?) "
+                    "WHERE path=?",
+                    (folder, folder),
+                )
+            conn.commit()
+        finally:
+            conn.close()
 
     def sync_folder(self, folder: str, photos: list[dict]) -> tuple[int, int, int]:
         """Incrementally reconcile one folder's DB rows with disk.

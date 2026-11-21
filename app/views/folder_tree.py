@@ -630,7 +630,13 @@ class FolderTree(QTreeWidget):
             self.folderSelected.emit(path)
 
     def mouseDoubleClickEvent(self, event):
-        # раскрытие — только стрелкой (или клавишами), не двойным кликом
+        # Стандартный жест файлового менеджера: двойной клик по строке с
+        # детьми раскрывает/сворачивает ветку. Placeholder-строки (без детей)
+        # остаются только выбираемыми.
+        pos = event.position().toPoint()
+        item = self.itemAt(pos)
+        if item is not None and item.childCount() > 0:
+            item.setExpanded(not item.isExpanded())
         event.accept()
 
     # ------------------------------------------------------------- drag & drop

@@ -1,0 +1,403 @@
+"""Оркестрация фоновых подсистем: сканирование, хеширование, бэкап, очередь задач.
+
+Вынесено из ``MainWindow`` на этапе 3 архитектурного рефакторинга.
+Методы остаются методами того же объекта (миксин), поэтому обращения
+к UI-атрибутам и сигналам работают как раньше.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from pathlib import Path
+
+from PySide6.QtCore import Q_ARG, QCoreApplication, QMetaObject, Qt
+from PySide6.QtWidgets import QMessageBox
+
+from app import scan_settings
+from app.config import as_bool
+from app.mixins_base import MixinBase
+from app.paths import _is_under
+from app.ui.task_queue import TaskPriority
+
+logger = logging.getLogger(__name__)
+
+
+class BackgroundCoordinatorMixin(MixinBase):
+    def _on_scan_cancelled(self, root: str):
+        if self._closing:
+            return
+        self._unmark_scanning(root)
+        self._scan_modes.pop(root, None)
+        self._scan_visited.pop(root, None)
+        self._refresh_hash_pause_state()
+        self._update_scan_indicator()
+        # хеширование ждало окончания скана: если скан отменён, его нужно либо
+        # запустить, либо убрать «вечную» строку ожидания из очереди
+        if not self._scanning_roots_snapshot():
+            # строка скана снимается только здесь: при отмене foldersScanned
+            # уже не придёт, и задача осталась бы «выполняющейся» навсегда
+            self._task_queue.remove_task("scan")
+            if self._hash_cancel_requested or not self._hash_enabled():
+                self._task_queue.remove_task("hash")
+            elif not self._hash_svc.running:
+                self._maybe_start_hashing()
+        self.statusBar().showMessage(f"Сканирование отменено: {root}", 5000)
+    def _cancel_active_scans(self):
+        """Попросить воркер прервать все идущие сканы (кнопка «Отмена»).
+
+        Именно прямой вызов, а не ``invokeMethod``: пока ``_scan`` работает,
+        цикл событий потока воркера занят, и отложенный слот выполнится только
+        после завершения скана — то есть «Отмена» опоздала бы.
+        """
+        for root in self._scanning_roots_snapshot():
+            self._worker.request_cancel(root)
+    def _on_task_cancelled(self, key: str):
+        # Отмена в очереди должна дойти и до фонового потока операции:
+        # иначе строка исчезнет, а поток продолжит сканировать/оптимизировать
+        op_thread = getattr(self, "_op_thread", None)
+        if op_thread is not None and op_thread.isRunning():
+            expected = "scan" if op_thread.op == "scan" else f"op_{op_thread.op}"
+            if key == expected:
+                op_thread.cancel()
+        if key == "scan":
+            self._cancel_active_scans()
+            # строку убирает _on_scan_cancelled, когда воркер реально прервался:
+            # иначе запоздавший прогресс успел бы вернуть её обратно
+        elif key == "hash":
+            self._hash_cancel_requested = True
+            self._hash_svc.stop()
+            self._task_queue.remove_task("hash")
+            # Hash service stopped - check if we can resume other tasks
+            self._task_queue.set_status("hash", "cancelled")
+        elif key == "duplicates":
+            if self._dup_page is not None:
+                self._dup_page._stop_search()
+            self._task_queue.remove_task("duplicates")
+            # Duplicates search cancelled - resume any paused high-priority tasks
+            self._task_queue.set_status("duplicates", "cancelled")
+    def _on_task_pause_requested(self, key: str):
+        """Handle user clicking pause/resume on a task."""
+        if key == "hash":
+            if self._hash_svc.running:
+                # Check if paused - if so, resume; if running, pause
+                if self._hash_svc.paused:
+                    self._hash_svc.update_pause_state(False)
+                    self._task_queue.set_status("hash", "running")
+                else:
+                    self._hash_svc.update_pause_state(True)
+                    self._task_queue.set_status("hash", "paused")
+        elif key == "duplicates":
+            ctrl = self._dup_page._new_ctrl if self._dup_page is not None else None
+            if ctrl is not None and ctrl.searching:
+                if ctrl.is_paused:
+                    ctrl.resume()
+                    self._task_queue.set_status("duplicates", "running")
+                else:
+                    ctrl.pause()
+                    self._task_queue.set_status("duplicates", "paused")
+        elif key == "scan":
+            if self._worker is not None:
+                if self._worker.is_paused:
+                    self._worker.resume_scan()
+                    self._task_queue.set_status("scan", "running")
+                else:
+                    self._worker.pause_scan()
+                    self._task_queue.set_status("scan", "paused")
+    def _on_task_queue_closed(self):
+        """User clicked close button on task queue - disable auto-hide so it stays closed."""
+        self._task_queue.set_auto_hide(False)
+    def _stop_worker(self):
+        worker = getattr(self, "_worker", None)
+        if worker is not None:
+            try:
+                worker.shutdown()
+            except Exception:
+                logger.debug("worker shutdown failed", exc_info=True)
+        thread = getattr(self, "_thread", None)
+        if thread is not None and thread.isRunning():
+            thread.quit()
+            # quit() не прерывает уже выполняющийся слот: активный скан
+            # завершается только по флагу отмены из worker.shutdown().
+            # Ждём реального выхода — иначе QThread уничтожится работающим,
+            # и Qt аварийно завершит процесс ("Destroyed while running").
+            deadline = time.monotonic() + 15.0
+            while thread.isRunning() and time.monotonic() < deadline:
+                thread.wait(50)
+                QCoreApplication.processEvents()
+            if thread.isRunning():
+                logger.error("worker thread did not stop in 15 s — terminating")
+                thread.terminate()
+                thread.wait(1000)
+    def _wait_background_thread(self, thread, timeout: float, label: str):
+        """Дождаться/остановить QThread, запущенный из меню (скан, оптимизация).
+
+        Такие потоки не имеют родителя и держатся только ссылкой из окна —
+        без ожидания они уничтожались работающими и валили приложение.
+        """
+        if thread is None or not thread.isRunning():
+            return
+        thread.quit()
+        deadline = time.monotonic() + timeout
+        while thread.isRunning() and time.monotonic() < deadline:
+            thread.wait(50)
+            QCoreApplication.processEvents()
+        if thread.isRunning():
+            logger.error("%s thread did not stop in %.0f s — terminating", label, timeout)
+            thread.terminate()
+            thread.wait(1000)
+    def _mark_scanning(self, root: str):
+        with self._scanning_roots_lock:
+            self._scanning_roots.add(root)
+    def _unmark_scanning(self, root: str):
+        with self._scanning_roots_lock:
+            self._scanning_roots.discard(root)
+    def _is_scanning(self, root: str) -> bool:
+        with self._scanning_roots_lock:
+            return root in self._scanning_roots
+    def _scanning_roots_snapshot(self) -> list[str]:
+        with self._scanning_roots_lock:
+            return list(self._scanning_roots)
+    def _scan_root(self, root: str, full: bool = False, select: bool = True):
+        if self._closing or self._is_scanning(root):
+            return
+        if select:
+            # открытие папки пользователем делает её отслеживаемым корнем
+            root_n = os.path.normpath(root)
+            known = {os.path.normpath(r["path"]) for r in self.catalog.list_roots()}
+            if root_n not in known:
+                self.catalog.add_root(root_n, "always")
+                self._rebuild_tree()
+        self._mark_scanning(root)
+        self._scan_modes[root] = full
+        self._scan_visited[root] = 0
+        # Показать результат скана в сетке, только если пользователь ещё не
+        # выбрал папку (фоновый авто-скан не должен перехватывать выбор).
+        if select and self._current_folder is None:
+            self._pending_select_root: str | None = root
+        self._update_scan_indicator()
+        QMetaObject.invokeMethod(
+            self._worker, "scanRoot", Qt.ConnectionType.QueuedConnection,
+            Q_ARG(str, root), Q_ARG(bool, full),
+        )
+        self._task_queue.add_task("scan", f"Сканирование: {root}", priority=TaskPriority.HIGH, pausable=True)
+    def _auto_scan(self):
+        """Фоновое обновление корней в режиме «сканировать всегда»."""
+        self._scan_ctrl.auto_scan()
+    def _scan_all(self, full: bool):
+        if self._closing:
+            return
+        roots = self.catalog.list_roots()
+        if not roots:
+            return
+        for r in roots:
+            self._scan_root(r["path"], full)
+            if full:
+                scan_settings.mark_full_done(self.settings, r["path"])
+        if full:
+            self.settings.sync()
+        self._task_queue.add_task("scan", "Полное сканирование" if full else "Быстрое сканирование", priority=TaskPriority.HIGH, pausable=True)
+    def _on_folder_scanned(self, root: str, folders: dict[str, int]):
+        self.catalog.replace_root_scan(root, folders)
+        self._scan_visited[root] = len(folders)
+        self._task_queue.update_task("scan", self._scan_visited[root], 0, f"Сканирование: {root} · папок: {len(folders)}")
+        self._rebuild_tree()
+        # Если открыта папка внутри этого корня — подтянуть изменения с диска
+        # (новые фото/подпапки). Поиск и лента тегов не перетираются.
+        cur = self._current_folder
+        if (
+            cur
+            and not self._search_text.strip()
+            and not self._current_tag
+            and not self._all_tags_view
+            and (
+                os.path.normpath(cur) == os.path.normpath(root)
+                or _is_under(cur, root)
+            )
+        ):
+            self._reload_current_folder()
+        elif (
+            not cur
+            and not self._pending_select_root
+            and not self._search_text.strip()
+            and not self._current_tag
+            and not self._all_tags_view
+        ):
+            # обзор открыт — подтянуть новые фото из просканированного корня
+            self._load_overview()
+    def _on_root_folders_scanned(self, root: str):
+        if self._closing:
+            return
+        self._unmark_scanning(root)
+        self._scan_modes.pop(root, None)
+        self._scan_visited.pop(root, None)
+        self._reading_dirs.discard(root)
+        self._last_scan_done = root
+        self._update_scan_indicator()
+        self._task_queue.remove_task("scan")
+        # показать просканированную папку, если её ждали (открытие/добавление)
+        pending = self._pending_select_root
+        if pending and os.path.normpath(pending) == os.path.normpath(root):
+            self._pending_select_root = None
+            if self._current_folder is None and not self.tree.select_path(pending):
+                # папки может не быть в дереве (например, сканирование вне
+                # отслеживаемых корней) — показать её содержимое напрямую
+                self._on_folder_selected(pending)
+        if not self._scanning_roots_snapshot():
+            if self._hash_cancel_requested or not self._hash_enabled():
+                self._task_queue.remove_task("hash")
+            elif not self._hash_svc.running:
+                self._maybe_start_hashing()
+    def _on_photos_scanned(self, root: str, photos: list):
+        count = len(photos or [])
+        self._task_queue.update_task("scan", count, 0, f"Сканирование: {root} · фото: {count}")
+    def _on_worker_progress(self, *args):
+        # Handle both signal emission (single string) and direct calls (done, total, msg)
+        if len(args) == 1 and isinstance(args[0], str):
+            # Signal emission: just a message
+            msg = args[0]
+            self._task_queue.update_task("scan", 0, 0, msg)
+        elif len(args) >= 3:
+            # Direct call: done, total, msg
+            done, total, msg = args[0], args[1], args[2]
+            self._task_queue.update_task("scan", done, total, msg)
+    def _hash_enabled(self) -> bool:
+        return as_bool(self.settings.value("hash/enabled", True), True)
+    def _on_hash_toggled(self, enabled: bool):
+        self.settings.setValue("hash/enabled", enabled)
+        self.settings.sync()
+        if enabled:
+            # включение тумблера — это и есть команда «продолжай»: снимаем
+            # прошлую отмену, иначе галочка выглядела бы мёртвой
+            self._hash_cancel_requested = False
+            if not self._hash_svc.running:
+                self._maybe_start_hashing()
+        elif self._hash_svc.running:
+            self._hash_svc.stop()
+            self._task_queue.remove_task("hash")
+    def _maybe_start_hashing(self):
+        if self._closing:
+            return
+        if self._hash_svc.running or not self._hash_enabled() or self._hash_cancel_requested:
+            return
+        self._hash_svc.start()
+        self._task_queue.add_task("hash", "Хеширование", priority=TaskPriority.HIGH, pausable=True)
+    def _on_hash_progress(self, done: int, total: int, current: str):
+        if self._hash_cancel_requested:
+            # запоздавший сигнал из уже остановленного потока
+            return
+        self._hash_done_total = (done, total)
+        self._task_queue.update_task("hash", done, total, f"Обработано: {done} из {total}")
+    def _on_hash_state(self, state: str):
+        # HashService отдаёт running | paused | idle | error (см. hashservice.py)
+        if state == "idle":
+            self._task_queue.set_status("hash", "completed")
+            self._task_queue.remove_task("hash")
+            self._last_hash_done = time.strftime("%Y-%m-%d %H:%M")
+        elif state == "error":
+            self._task_queue.set_status("hash", "failed")
+            self._task_queue.remove_task("hash")
+            self.statusBar().showMessage("Хеширование прервано ошибкой (см. журнал)", 8000)
+        elif state == "running":
+            self._task_queue.set_status("hash", "running")
+        elif state == "paused":
+            self._task_queue.set_status("hash", "paused")
+    def _rehash_all(self):
+        if self._hash_svc.running:
+            self._hash_svc.stop()
+        self._hash_cancel_requested = False
+        self.settings.setValue("hash/rebuild_only_new", False)
+        self.settings.sync()
+        self._hash_svc.start()
+        self._task_queue.add_task("hash", "Полное хеширование", priority=TaskPriority.HIGH, pausable=True)
+    def _refresh_hash_pause_state(self):
+        if self._dup_page is not None and self._dup_page.searching:
+            if self._hash_svc.running:
+                self._hash_svc.pause()
+        else:
+            if self._hash_svc.paused:
+                self._hash_svc.resume()
+    def _apply_scan_settings(self):
+        self._scan_ctrl.apply_settings()
+    def _backup_now(self):
+        self._backup_service.backup_now()
+        self.statusBar().showMessage("Бэкап запущен…", 3000)
+    def _restore_backup(self):
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Выбрать файл бэкапа БД", str(Path.home()), "SQLite DB (*.db)"
+        )
+        if not path:
+            return
+        reply = QMessageBox.question(
+            self, "Восстановление",
+            "Восстановить БД из выбранного файла? Приложение будет закрыто. "
+            "Текущая БД будет перезаписана.",
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        # Перед подменой файлов ОБЯЗАТЕЛЬно остановить всех писателей:
+        # иначе фоновые потоки продолжат писать в уже заменённую БД, а старые
+        # WAL-фреймы применятся к чужому файлу. Восстановление должно чинить
+        # данные, а не добивать их.
+        self._closing = True
+        for stop in (
+            lambda: self._scan_ctrl.stop(),
+            lambda: self._backup_service.stop(),
+            lambda: self._hash_svc.stop_and_wait(10.0),
+            lambda: self._lib_ctrl.stop(),
+            lambda: self._search_ctrl.stop(),
+            lambda: self.model.stop_fetching(),
+            lambda: self.photo_page.shutdown(5.0),
+            lambda: self._stop_worker(),
+            lambda: self._lib_ctrl.loader.wait(8000),
+            lambda: self._search_ctrl.loader.wait(8000),
+            lambda: self._wait_background_thread(
+                getattr(self, "_op_thread", None), 10.0, "operation"
+            ),
+        ):
+            try:
+                stop()
+            except Exception:
+                logger.debug("shutdown step before restore failed", exc_info=True)
+        if self._dup_page is not None:
+            try:
+                self._dup_page.shutdown()
+            except Exception:
+                logger.debug("duplicates shutdown before restore failed", exc_info=True)
+
+        # резервная копия текущего (ещё не тронутого) состояния
+        try:
+            self.catalog.backup()
+        except Exception:
+            logger.debug("pre-restore backup failed", exc_info=True)
+
+        sim_src = Path(path).with_name(Path(path).stem.replace("catalog", "similarity") + ".db")
+        try:
+            self.catalog.restore_from_backup(
+                path, sim_src if sim_src.is_file() else None
+            )
+        except Exception as exc:
+            # Сервисы уже остановлены — продолжать работу с полумёртвым
+            # приложением нельзя, поэтому закрываемся в любом случае.
+            QMessageBox.critical(
+                self, "Ошибка", f"Не удалось восстановить: {exc}\nПриложение будет закрыто."
+            )
+            self.close()
+            return
+        QMessageBox.information(self, "Готово", "БД восстановлена. Приложение закроется.")
+        self.close()
+    def _on_dup_phase(self, text: str):
+        self._dup_phase = text
+        self._task_queue.add_task("duplicates", "Поиск дубликатов", priority=TaskPriority.NORMAL, pausable=True)
+        self._task_queue.update_task("duplicates", 0, 0, text)
+    def _on_dup_progress(self, done: int, total: int, name: str):
+        phase = self._dup_phase or "Поиск"
+        self._task_queue.add_task("duplicates", "Поиск дубликатов", priority=TaskPriority.NORMAL, pausable=True)
+        # Контроллер этапа А передаёт в name оценку времени; старые этапы
+        # передают просто файлы/пары — их тоже показываем как подсказку.
+        suffix = f" · {name}" if name and not name.startswith("/") else ""
+        self._task_queue.update_task(
+            "duplicates", done, total, f"{phase} · обработано: {done} из {total}{suffix}"
+        )

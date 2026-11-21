@@ -105,6 +105,10 @@ class ThumbnailManager:
     def clear(self):
         self._cache.clear()
         self._current_bytes = 0
+        # Версии хранятся по каждому пути, у которого когда-либо менялся
+        # mtime. Без очистки этот словарь рос бы весь сеанс, даже когда
+        # сами pixmap уже вытеснены ( утечка на большой библиотеке).
+        self._version.clear()
 
     @staticmethod
     def process_rss_mb() -> float:

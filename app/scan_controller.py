@@ -53,6 +53,13 @@ class ScanController(QObject):
             else:
                 due = full
             self._scan_root(root["path"], select=False, full=due)
+            if due:
+                # Отметить запуск полного скана: без этой записи last_full_times()
+                # всегда пуст и полный скан стартовал при каждом автозапуске.
+                # Отметка ставится на момент запуска — скан может идти минуты,
+                # но это всё равно лучше, чем полный обход каждые interval_min.
+                scan_settings.mark_full_done(self.settings, root["path"])
+                self.settings.sync()
 
     def schedule_startup(self, delay_ms):
         """Отложить первый фоновый скан на delay_ms после открытия окна."""

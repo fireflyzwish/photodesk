@@ -19,25 +19,39 @@ class BackupService(QObject):
         self._catalog = catalog
         self._keep = int(keep)
         self._timer = QTimer(self)
-        self._timer.setInterval(interval_ms)
+        self._timer.setInterval(max(1000, interval_ms))
         self._timer.timeout.connect(self.backup_now)
+        # Отложенный первый запуск храним как члена: иначе stop() не может
+        # его отменить и бэкап стартует уже после закрытия окна.
+        self._first_timer = QTimer(self)
+        self._first_timer.setSingleShot(True)
+        self._first_timer.setInterval(5 * 60 * 1000)
+        self._first_timer.timeout.connect(self.backup_now)
         self._running = False
+        self._closing = False
 
     def start(self):
         if self._running:
             return
         self._running = True
+        self._closing = False
         # первый бэкап через 5 минут после старта
-        QTimer.singleShot(5 * 60 * 1000, self.backup_now)
+        self._first_timer.start()
         self._timer.start()
 
     def stop(self):
-        self._timer.stop()
         self._running = False
+        self._closing = True
+        self._timer.stop()
+        self._first_timer.stop()
         # закрытие: не оставлять незавершённый бэкап висящим в фоне
         self.wait()
 
     def backup_now(self):
+        # Ручной вызов разрешён и без start() (тесты, кнопка «Бэкап сейчас»),
+        # но после stop() никакой таймер не должен запускать запись в БД.
+        if self._closing:
+            return
         # если предыдущий бэкап ещё идёт, новый тик/кнопка не должны
         # плодить потоки и перезаписывать тот же файл с секундным stamp'ом
         current = getattr(self, "_thread", None)
