@@ -388,11 +388,22 @@ class BackgroundCoordinatorMixin(MixinBase):
             return
         QMessageBox.information(self, "Готово", "БД восстановлена. Приложение закроется.")
         self.close()
+    def _show_duplicates_queue(self):
+        """Поиск дубликатов всегда показывает очередь, даже после визита в просмотрщик."""
+        panel = self._task_queue
+        panel._viewer_active = False
+        if not panel.isVisible():
+            panel.show()
+        self._position_task_queue()
+
     def _on_dup_phase(self, text: str):
         self._dup_phase = text
+        self._show_duplicates_queue()
         self._task_queue.add_task("duplicates", "Поиск дубликатов", priority=TaskPriority.NORMAL, pausable=True)
         self._task_queue.update_task("duplicates", 0, 0, text)
+
     def _on_dup_progress(self, done: int, total: int, name: str):
+        self._show_duplicates_queue()
         phase = self._dup_phase or "Поиск"
         self._task_queue.add_task("duplicates", "Поиск дубликатов", priority=TaskPriority.NORMAL, pausable=True)
         # Контроллер этапа А передаёт в name оценку времени; старые этапы

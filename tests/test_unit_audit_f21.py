@@ -445,6 +445,32 @@ def test_task_queue_scrolls_instead_of_growing_above_window(tmp_path):
         win.close()
 
 
+def test_duplicate_search_queue_reappears_after_return(tmp_path):
+    """Возврат на главный экран и повторный поиск обязаны показать очередь."""
+    from app.main_window import MainWindow
+
+    win = MainWindow(tmp_path / "data")
+    win.resize(1100, 720)
+    win.show()
+    try:
+        win._open_duplicates()
+        page = win._dup_page
+        panel = win._task_queue
+        # состояние после визита в просмотрщик: панель скрыта
+        panel._viewer_active = True
+        panel.hide()
+        app.processEvents()
+        assert not panel.isVisible()
+
+        page._new_ctrl.phaseChanged.emit("Этап А: индексация")
+        app.processEvents()
+        assert panel.isVisible()
+        assert "duplicates" in panel._tasks
+        assert not panel._viewer_active
+    finally:
+        win.close()
+
+
 def test_task_queue_width_restored_after_viewer(tmp_path):
     """После возврата из просмотра панель не должна остаться узкой."""
     from app.main_window import MainWindow

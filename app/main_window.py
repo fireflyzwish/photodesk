@@ -1122,7 +1122,7 @@ class MainWindow(
         if self.pages.currentWidget() is not self._dup_page:
             self._page_before_dup = self.pages.currentWidget()
         self.pages.setCurrentWidget(self._dup_page)
-        self._position_task_queue()
+        self._show_duplicates_queue()
 
     def _close_duplicates(self):
         if self._dup_page is not None:
@@ -1133,7 +1133,7 @@ class MainWindow(
             self.pages.setCurrentWidget(self._page_before_dup)
         else:
             self.pages.setCurrentIndex(0)
-        self._position_task_queue()
+        self._show_duplicates_queue()
 
     def _show_duplicates_folder(self, folder: str):
         """«Показать в библиотеке» из дубликатов: вернуться и открыть папку."""
