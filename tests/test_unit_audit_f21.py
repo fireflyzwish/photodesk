@@ -277,6 +277,27 @@ def test_stage_a_skips_video_embedding_and_per_file_hash_queries(tmp_path, monke
     assert by_path[str(video)]["embedding"] is None
 
 
+def test_embedding_accepts_preloaded_image(tmp_path):
+    """compute_embedding должен работать с уже декодированным кадром."""
+    import cv2
+    import numpy as np
+    from app.semantic import compute_embedding
+    from PIL import Image
+
+    src = tmp_path / "img.jpg"
+    # Однородная картинка отбрасывается как неинформативная — нужна текстура.
+    im = Image.new("RGB", (320, 240))
+    im.putdata([((x * 7) % 256, (y * 11) % 256, (x + y) % 256)
+                for y in range(240) for x in range(320)])
+    im.save(src)
+    img = cv2.imread(str(src))
+    assert img is not None
+    a = compute_embedding(str(src))
+    b = compute_embedding(str(src), img)
+    assert a is not None and b is not None
+    assert np.allclose(a, b)
+
+
 def test_eta_formatting():
     from app.duplicate_search import _format_eta
 

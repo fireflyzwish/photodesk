@@ -23,6 +23,24 @@ class HashRepositoryMixin(CatalogBase):
         conn.close()
         return {r["path"]: dict(r) for r in rows}
 
+    def duplicate_sha256_map(self) -> dict[str, str]:
+        """Пути точных копий → их SHA-256.
+
+        У копий идентичны байты, поэтому pHash можно посчитать один раз на
+        всю группу, а семантический эмбеддинг не нужен вовсе (копии находит
+        pHash/dHash).
+        """
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT path, sha256 FROM sim.file_hashes WHERE sha256 IS NOT NULL AND sha256 IN "
+                "(SELECT sha256 FROM sim.file_hashes WHERE sha256 IS NOT NULL "
+                "GROUP BY sha256 HAVING COUNT(*) > 1)"
+            ).fetchall()
+        finally:
+            conn.close()
+        return {r["path"]: r["sha256"] for r in rows}
+
     def paths_missing_dhash(self) -> set[str]:
         """Пути файлов, у которых ещё нет dHash в кэше.
 

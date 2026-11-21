@@ -168,7 +168,7 @@ def _l2_normalize(vec: np.ndarray, eps: float = 1e-8) -> np.ndarray:
     return vec
 
 
-def compute_embedding(path: str) -> np.ndarray | None:
+def compute_embedding(path: str, img=None) -> np.ndarray | None:
     """Возвращает нормализованный вектор семантических признаков (EMBEDDING_DIM,).
 
     Компоненты:
@@ -185,7 +185,10 @@ def compute_embedding(path: str) -> np.ndarray | None:
     возвращает None — такие файлы исключаются из семантического поиска.
     """
     try:
-        img = cv2.imread(path)
+        # Вызывающая сторона может передать уже декодированное изображение —
+        # тогда imread не вызывается повторно (этап А индексации дубликатов).
+        if img is None:
+            img = cv2.imread(path)
         if img is None:
             logger.warning("compute_embedding: не удалось прочитать изображение %s", path)
             return None

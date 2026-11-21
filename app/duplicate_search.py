@@ -461,6 +461,11 @@ class DuplicateSearchController(QObject):
                 set(missing_list) if rebuild
                 else self.catalog.paths_missing_dhash() & set(missing_list)
             )
+            # Точные копии по SHA-256 не требуют эмбеддинга: они попадут в
+            # результат по pHash. Один запрос вместо compute_embedding на файл.
+            sha_by_path = self.catalog.duplicate_sha256_map()
+            exact_copies = set(sha_by_path)
+            phash_by_sha: dict[str, str | None] = {}
 
             def compute_one(path: str):
                 if is_video(path):
@@ -472,8 +477,18 @@ class DuplicateSearchController(QObject):
                     except OSError:
                         exif_dt = 0.0
                 else:
-                    phash = compute_phash(path)
-                    emb = compute_embedding(path)
+                    # pHash считается из IMREAD_GRAYSCALE — это контракт
+                    # Exact-групп в интеграционных тестах; подмена на BGR→GRAY
+                    # меняет отпечатки на 1–2 бита и ломает группировку.
+                    sha = sha_by_path.get(path)
+                    if sha is not None and sha in phash_by_sha:
+                        phash = phash_by_sha[sha]
+                    else:
+                        phash = compute_phash(path)
+                        if sha is not None:
+                            phash_by_sha[sha] = phash
+                    # Для точных копий embedding не нужен — их находит pHash.
+                    emb = None if path in exact_copies else compute_embedding(path)
                     exif_dt = _exif_dt(path)
                 try:
                     mtime = int(os.path.getmtime(path))
@@ -495,7 +510,12 @@ class DuplicateSearchController(QObject):
                         logger.debug("dhash failed for %s", path, exc_info=True)
                 return row, hash_item
 
-            workers = max(2, min(8, (os.cpu_count() or 2)))
+            # Число потоков можно поднять на сетевых дисках (там узкое место I/O)
+            # переменной PHOTODESK_INDEX_WORKERS без правки кода.
+            try:
+                workers = max(2, min(64, int(os.environ.get("PHOTODESK_INDEX_WORKERS", "8"))))
+            except ValueError:
+                workers = max(2, min(8, (os.cpu_count() or 2)))
             window = workers * 3  # ограничить число futures в памяти
             it = iter(missing_list)
             new_rows: list[tuple] = []
