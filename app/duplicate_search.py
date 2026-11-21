@@ -654,6 +654,18 @@ class DuplicateSearchController(QObject):
             else {r["path"]: r["embedding"] for r in items if r["embedding"] is not None}
         )
         get_emb = self._embedding if self._lazy_semantic else embeddings.get
+        # При 100k+ эмбеддингов порог 0.85 даёт миллиарды «похожих» пар —
+        # физически не обходимых. Для больших библиотек используем строгий
+        # порог 0.95: остаются реальные варианты одного кадра, а ANN держит
+        # полноту >0.98.
+        threshold = config.semantic_threshold
+        if self._lazy_semantic and threshold < 0.95:
+            logger.warning(
+                "Большая библиотека (%d записей): семантический порог поднят "
+                "%.2f → 0.95, иначе число пар необъятно",
+                len(items), threshold,
+            )
+            threshold = 0.95
         verified: list[tuple[str, str, float]] = []
 
         pairs = list(candidate_pairs)
@@ -670,7 +682,7 @@ class DuplicateSearchController(QObject):
             if ea is None or eb is None:
                 continue
             sim = cosine_similarity(ea, eb)
-            if sim >= config.semantic_threshold:
+            if sim >= threshold:
                 verified.append((a, b, sim))
                 self.pair_pct[(a, b)] = sim
                 self.pair_pct[(b, a)] = sim
@@ -684,7 +696,9 @@ class DuplicateSearchController(QObject):
         logger.info("Этап Б: %d/%d пар прошли семантический порог", len(verified), total)
 
         # Этап Б-2: семантический фоллбэк для пар с эмбеддингами, не прошедших pHash
-        fallback_verified = self._stage_b_fallback_semantic(items, candidate_pairs, verified, config)
+        fallback_verified = self._stage_b_fallback_semantic(
+            items, candidate_pairs, verified, config, threshold=threshold
+        )
         verified.extend(fallback_verified)
         logger.info("Этап Б-2 (fallback): добавлено %d пар", len(fallback_verified))
 
@@ -696,6 +710,7 @@ class DuplicateSearchController(QObject):
         candidate_pairs: set[tuple[str, str]],
         verified_pairs: list[tuple[str, str, float]],
         config: SearchConfig,
+        threshold: float | None = None,
     ) -> list[tuple[str, str, float]]:
         """Фоллбэк: семантическое сравнение для пар с эмбеддингами, не прошедших pHash.
 
@@ -773,7 +788,7 @@ class DuplicateSearchController(QObject):
             if ea is None or eb is None:
                 continue
             sim = cosine_similarity(ea, eb)
-            if sim >= config.semantic_threshold:
+            if sim >= (threshold if threshold is not None else config.semantic_threshold):
                 fallback_verified.append((a, b, sim))
                 self.pair_pct[(a, b)] = sim
                 self.pair_pct[(b, a)] = sim

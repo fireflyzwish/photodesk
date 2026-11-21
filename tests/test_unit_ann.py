@@ -64,6 +64,24 @@ def test_ann_works_with_lazy_loader(tmp_path):
     assert calls <= len(vectors)
 
 
+def test_large_library_adaptive_threshold(tmp_path, caplog):
+    """На больших библиотеках мягкий порог 0.85 заменяется на 0.95."""
+    import numpy as np
+    from app.catalog import Catalog
+    from app.duplicate_search import DuplicateSearchController, SearchConfig
+
+    ctrl = DuplicateSearchController(Catalog(tmp_path / "c.db"), str(tmp_path / "t"))
+    ctrl._lazy_semantic = True
+    items = [
+        {"path": f"/p/{i}.jpg", "embedding": np.ones(424, dtype=np.float32) * i,
+         "phash": "abcd"}
+        for i in range(3)
+    ]
+    with caplog.at_level("WARNING", logger="app.duplicate_search"):
+        ctrl._stage_b_semantic(items, set(), SearchConfig(semantic_threshold=0.85))
+    assert "порог поднят" in caplog.text
+
+
 def test_ann_respects_cancellation_and_minimal_input():
     assert ann_candidates({}) == set()
     assert ann_candidates({"a": np.zeros(424, dtype=np.float32)}) == set()
