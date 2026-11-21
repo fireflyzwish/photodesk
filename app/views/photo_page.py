@@ -55,8 +55,10 @@ class ThumbStrip(QWidget):
         self._row_l = QHBoxLayout(self._row)
         self._row_l.setContentsMargins(0, 0, 0, 0)
         self._row_l.setSpacing(6)
-        self._row_l.addStretch(1)
-        self._row_l.addStretch(1)
+        # Stretch items are inserted around the thumbnails in _sync_stretches(),
+        # keeping the row centred instead of pushing thumbnails to the right.
+        self._left_stretch = None
+        self._right_stretch = None
 
         self._scroll = QScrollArea()
         self._scroll.setWidget(self._row)
@@ -80,8 +82,21 @@ class ThumbStrip(QWidget):
             self._update_row_width()
         return super().eventFilter(obj, event)
 
+    def _sync_stretches(self):
+        """Keep one stretch on each side of the thumbnails, never between them."""
+        for item in (self._left_stretch, self._right_stretch):
+            if item is not None:
+                self._row_l.removeItem(item)
+        self._left_stretch = self._row_l.insertStretch(0, 1)
+        self._right_stretch = self._row_l.addStretch(1)
+
     def _update_row_width(self):
-        hint = self._row_l.sizeHint().width()
+        self._sync_stretches()
+        hint = max(
+            self._scroll.viewport().width(),
+            sum(b.width() for b in self._buttons)
+            + self._row_l.spacing() * max(0, len(self._buttons) - 1),
+        )
         self._row.setFixedSize(hint, STRIP_BTN.height())
         self._row_l.activate()
         sb = self._scroll.horizontalScrollBar()
@@ -108,6 +123,8 @@ class ThumbStrip(QWidget):
             btn.setParent(None)
             btn.deleteLater()
         self._buttons.clear()
+        self._left_stretch = None
+        self._right_stretch = None
         self._update_row_width()
 
     def addPhoto(self, icon: QIcon | None, tooltip: str = ""):
@@ -123,7 +140,9 @@ class ThumbStrip(QWidget):
         btn.clicked.connect(lambda _=False, i=row: self.photoChosen.emit(i))
         self._group.addButton(btn)
         self._buttons.append(btn)
-        self._row_l.insertWidget(self._row_l.count() - 1, btn)
+        # insert before the trailing stretch so thumbnails stay grouped
+        pos = self._row_l.count() - 1 if self._right_stretch is not None else self._row_l.count()
+        self._row_l.insertWidget(pos, btn)
         self._update_row_width()
 
     def setIcon(self, row: int, icon: QIcon):
@@ -268,7 +287,6 @@ class PhotoPage(QWidget):
         self._undo_stacks: dict[str, UndoStack] = {}
         self._proxy_path: str | None = None
         self._proxy_scale: float = 1.0
-        self._compare_view: PhotoGraphicsView | None = None
         self._undo_stack: UndoStack | None = None
         self._suppress_angle = False
         self._strip_positions: list[int] = []
@@ -445,13 +463,9 @@ class PhotoPage(QWidget):
         self.reveal_btn.clicked.connect(self._reveal_in_explorer)
         panel_l.addWidget(self.reveal_btn)
 
-        # Undo/Redo доступны с кнопок: клавиатурные шорткаты удалены
         self.undo_btn = PushButton("Отменить")
         self.undo_btn.clicked.connect(self._undo)
         panel_l.addWidget(self.undo_btn)
-        self.redo_btn = PushButton("Повторить")
-        self.redo_btn.clicked.connect(self._redo)
-        panel_l.addWidget(self.redo_btn)
 
         self.apply_btn = PushButton("Применить изменения")
         self.apply_btn.setObjectName("applyBtn")
@@ -461,16 +475,12 @@ class PhotoPage(QWidget):
         self.discard_btn = PushButton("Сбросить")
         self.discard_btn.clicked.connect(self._discard_changes)
         panel_l.addWidget(self.discard_btn)
-        self.compare_btn = PushButton("До/После")
-        self.compare_btn.setCheckable(True)
-        self.compare_btn.toggled.connect(self._toggle_compare)
-        panel_l.addWidget(self.compare_btn)
 
         # кнопки панели редактирования: по ширине панели, не выходят за пределы
         for b in (
             self.crop_btn, self.crop_apply_btn, self.crop_cancel_btn,
             self.reveal_btn, self.apply_btn, self.discard_btn,
-            self.undo_btn, self.redo_btn,
+            self.undo_btn,
             self.rot_l_btn, self.rot_r_btn, self.rot_180_btn,
             self.flip_h_btn, self.flip_v_btn,
         ):
@@ -576,10 +586,6 @@ class PhotoPage(QWidget):
 
     def _undo(self):
         if self._undo_stack is not None and self._undo_stack.undo():
-            self._sync_from_undo_stack()
-
-    def _redo(self):
-        if self._undo_stack is not None and self._undo_stack.redo():
             self._sync_from_undo_stack()
 
     def _sync_from_undo_stack(self):
@@ -1079,23 +1085,6 @@ class PhotoPage(QWidget):
 
     def _on_export_cancelled(self):
         self.apply_btn.setEnabled(True)
-
-    def _toggle_compare(self, checked: bool):
-        if checked:
-            photo = self._current_photo()
-            if photo is None:
-                self.compare_btn.setChecked(False)
-                return
-            path = photo["path"]
-            if self._compare_view is None:
-                from app.views.photo_view import PhotoGraphicsView
-                self._compare_view = PhotoGraphicsView()
-                self._compare_view.load(path)
-            # показать рядом: добавить в стек? Просто скрыть/показать
-            self._compare_view.show()
-        else:
-            if self._compare_view is not None:
-                self._compare_view.hide()
 
     def _discard_changes(self):
         photo = self._current_photo()

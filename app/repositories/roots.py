@@ -33,6 +33,77 @@ class RootRepositoryMixin(CatalogBase):
         conn.commit()
         conn.close()
 
+    def rename_folder(self, old: str, new: str) -> int:
+        """Переименовать папку в каталоге: сдвинуть все вложенные пути.
+
+        Работает и для корня, и для обычной папки. Возвращает число
+        затронутых строк photos; файлы на диске не трогает.
+        """
+        old_n = _norm(old)
+        new_n = _norm(new)
+        if old_n == new_n or not old_n or not new_n:
+            return 0
+
+        def cond(col: str):
+            if os.name == "nt":
+                return (
+                    f"(lower({col}) = lower(?) OR "
+                    f"(substr(lower({col}), 1, ?) = lower(?) "
+                    f"AND substr(lower({col}), ? + 1, 1) IN ('\\', '/')))"
+                )
+            return (
+                f"({col} = ? OR "
+                f"(substr({col}, 1, ?) = ? "
+                f"AND substr({col}, ? + 1, 1) IN ('/', '\\')))"
+            )
+
+        def params():
+            if os.name == "nt":
+                return (old_n, len(old_n), old_n, len(old_n))
+            return (old_n, len(old_n), old_n, len(old_n))
+
+        def shift(col: str):
+            # path is a SQL string literal: quote single quotes
+            literal = new_n.replace("'", "''")
+            return f"'{literal}' || substr({col}, ?)", (len(old_n) + 1,)
+
+        conn = self._conn()
+        try:
+            # don't overwrite an existing folder
+            clash = conn.execute(
+                "SELECT 1 FROM folders WHERE path=? LIMIT 1", (new_n,)
+            ).fetchone()
+            if clash:
+                raise ValueError("папка с таким именем уже есть в каталоге")
+
+            shifted_count = conn.execute(
+                f"SELECT COUNT(*) FROM photos WHERE {cond('path')}", params()
+            ).fetchone()[0]
+
+            replacements = [
+                ("photos", "path"),
+                ("photos", "folder"),
+                ("folders", "path"),
+                ("folders", "parent"),
+                ("folder_scan", "path"),
+                ("photo_tags", "path"),
+                ("roots", "path"),
+                ("sim.file_hashes", "path"),
+                ("corrupted_files", "path"),
+            ]
+            for table, col in replacements:
+                expr, extra = shift(col)
+                # sim.* — attached schema, its name must be quoted
+                qualified = ".".join(f'"{part}"' for part in table.split("."))
+                conn.execute(
+                    f"UPDATE {qualified} SET {col}={expr} WHERE {cond(col)}",
+                    extra + params(),
+                )
+            conn.commit()
+            return int(shifted_count)
+        finally:
+            conn.close()
+
     def delete_root_content(self, path: str):
         """Remove catalog rows for a root (files on disk are untouched).
 

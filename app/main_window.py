@@ -379,6 +379,7 @@ class _TaskQueuePanel(QFrame):
         self._task_pausable: dict[str, bool] = {}
         self._expanded = True
         self._auto_hide = True  # auto-hide when no active tasks
+        self._viewer_active = False  # photo/video viewer hides the panel
         self._pause_lock = threading.Lock()
         self._currently_running_high_priority = False
         self.setObjectName("taskQueuePanel")
@@ -460,6 +461,20 @@ class _TaskQueuePanel(QFrame):
         if callable(callback):
             callback()
 
+    def isExpanded(self) -> bool:
+        return self._expanded
+
+    def collapsedWidth(self) -> int:
+        """Natural width of the collapsed header: label, count and two buttons."""
+        widths = [
+            self._count.sizeHint().width(),
+            self._toggle.sizeHint().width(),
+            self._close_btn.sizeHint().width(),
+        ]
+        margins = self._root.contentsMargins()
+        spacing = self._header.spacing() * 2
+        return int(sum(widths) + margins.left() + margins.right() + spacing + 8)
+
     def _on_toggle(self):
         self._expanded = not self._expanded
         self._toggle.setText("▾" if self._expanded else "▸")
@@ -508,7 +523,9 @@ class _TaskQueuePanel(QFrame):
         if priority < TaskPriority.HIGH and self._currently_running_high_priority:
             row.set_status("paused")
         
-        self.show()
+        # The floating panel would overlap video controls in the viewer.
+        if not self._viewer_active:
+            self.show()
         self._update_count()
         self._fit()
         self._reorder_tasks()
@@ -789,8 +806,12 @@ class MainWindow(QMainWindow):
             return
         panel = self._task_queue
         margin = 12
-        # 30–40% ширины окна, ограниченные min/max виджета
-        panel_width = max(panel.minimumWidth(), min(panel.maximumWidth(), int(self.width() * 0.38)))
+        if panel.isExpanded():
+            # 30–40% ширины окна, ограниченные min/max виджета
+            panel_width = max(panel.minimumWidth(), min(panel.maximumWidth(), int(self.width() * 0.38)))
+        else:
+            # collapsed: only the header ("Очередь задач" + two buttons)
+            panel_width = panel.collapsedWidth()
         panel.setFixedWidth(panel_width)
         x = max(margin, self.width() - panel.width() - margin)
         # above status bar
@@ -2052,22 +2073,30 @@ class MainWindow(QMainWindow):
                 logger.debug("prefetch failed", exc_info=True)
 
     def _open_photo(self, row: int):
+        self._task_queue._viewer_active = True
+        self._task_queue.hide()
         self.pages.setCurrentWidget(self.photo_page)
         self.photo_page.open(row)
 
     def _back_to_library(self):
+        # Photos viewed in the carousel must not stay selected in the grid
+        self.grid.clearSelection()
+        self.grid.setCurrentIndex(QModelIndex())
+        self._task_queue._viewer_active = False
+        if self._task_queue._tasks:
+            self._task_queue.show()
         self.pages.setCurrentWidget(self.pages.widget(0))
 
     def _on_photo_index_changed(self, idx: int):
-        # подсветка в сетке при навигации стрелками
+        # Move the current item without selecting it: selection is reserved
+        # for explicit user actions in the grid and survives the carousel.
         model = self.grid.model()
         if model:
             index = model.index(idx, 0)
             if index.isValid():
                 self.grid.selectionModel().setCurrentIndex(
                     index,
-                    QItemSelectionModel.SelectionFlag.Select
-                    | QItemSelectionModel.SelectionFlag.Rows,
+                    QItemSelectionModel.SelectionFlag.NoUpdate,
                 )
 
     def _on_photo_edited(self, path: str):
@@ -2188,6 +2217,7 @@ class MainWindow(QMainWindow):
             ) if path else None,
             on_tags=lambda: self._open_tags_dialog(selected),
             on_delete=self._delete_selected,
+            on_rename=lambda: self._rename_photo(path),
         )
         _safe_exec(menu, self.grid.mapToGlobal(pos))
 
@@ -2639,12 +2669,8 @@ class MainWindow(QMainWindow):
         self._update_db_info_label()
         db_layout.addWidget(self._db_info_label)
 
-        b1 = PushButton("Быстрое обновление базы")
-        b1.clicked.connect(lambda: start_operation("scan", False, "Быстрое обновление базы"))
-        db_layout.addWidget(b1)
-
-        b2 = PushButton("Полное обновление базы")
-        b2.clicked.connect(lambda: start_operation("scan", True, "Полное обновление базы"))
+        b2 = PushButton("Обновить базу (полное сканирование)")
+        b2.clicked.connect(lambda: start_operation("scan", True, "Обновление базы"))
         db_layout.addWidget(b2)
 
         b3 = PushButton("Оптимизация базы данных…")
@@ -3682,11 +3708,133 @@ class MainWindow(QMainWindow):
         menu = ContextMenuFactory.create_folder_tree_menu(
             self,
             path,
-            on_scan_quick=lambda: self._scan_root(path, full=False),
-            on_scan_full=lambda: self._scan_root(path, full=True),
+            on_scan=lambda: self._scan_root(path, full=True),
             on_remove=lambda: self._remove_root(path),
+            on_rename=lambda: self._rename_folder(path),
+            on_delete=lambda: self._delete_folder(path),
         )
         _safe_exec(menu, pos)
+
+    def _rename_photo(self, path: str):
+        """Переименовать фото: файл + запись каталога, с откатом при ошибке БД."""
+        if not path or not os.path.isfile(path):
+            return
+        from PySide6.QtWidgets import QInputDialog
+
+        old = os.path.abspath(path)
+        name, ok = QInputDialog.getText(
+            self, "Переименовать фото", "Новое имя файла:", text=os.path.basename(old)
+        )
+        if not ok or not name.strip():
+            return
+        name = name.strip()
+        if os.sep in name or (os.altsep and os.altsep in name):
+            QMessageBox.warning(self, "Переименовать", "Имя не должно содержать разделитель пути.")
+            return
+        new = os.path.join(os.path.dirname(old), name)
+        if new == old:
+            return
+        if os.path.exists(new):
+            QMessageBox.warning(self, "Переименовать", "Файл с таким именем уже существует.")
+            return
+        try:
+            os.rename(old, new)
+        except OSError as exc:
+            QMessageBox.warning(self, "Переименовать", f"Не удалось переименовать файл: {exc}")
+            return
+        try:
+            self.catalog.move_photos([(old, new)])
+        except Exception as exc:
+            try:
+                os.rename(new, old)  # вернуть файл на место
+            except OSError:
+                logger.warning("rename rollback failed: %s", new, exc_info=True)
+            QMessageBox.warning(self, "Переименовать", f"Не удалось обновить каталог: {exc}")
+            return
+        st = os.stat(new)
+        self.catalog.upsert_photos([{
+            "path": new,
+            "folder": os.path.dirname(new),
+            "name": name,
+            "size": int(st.st_size),
+            "mtime": int(st.st_mtime),
+        }])
+        self._refresh_current_view()
+        self.statusBar().showMessage(f"Переименовано: {name}", 5000)
+
+    def _rename_folder(self, path: str):
+        """Переименовать папку: диск + все пути в каталоге."""
+        if not path or not os.path.isdir(path):
+            return
+        from PySide6.QtWidgets import QInputDialog
+
+        old = os.path.abspath(path)
+        name, ok = QInputDialog.getText(
+            self, "Переименовать папку", "Новое имя папки:", text=os.path.basename(old)
+        )
+        if not ok or not name.strip():
+            return
+        name = name.strip()
+        if os.sep in name or (os.altsep and os.altsep in name):
+            QMessageBox.warning(self, "Переименовать", "Имя не должно содержать разделитель пути.")
+            return
+        new = os.path.join(os.path.dirname(old), name)
+        if new == old:
+            return
+        if os.path.exists(new):
+            QMessageBox.warning(self, "Переименовать", "Папка с таким именем уже существует.")
+            return
+        try:
+            os.rename(old, new)
+        except OSError as exc:
+            QMessageBox.warning(self, "Переименовать", f"Не удалось переименовать папку: {exc}")
+            return
+        try:
+            self.catalog.rename_folder(old, new)
+        except Exception as exc:
+            try:
+                os.rename(new, old)
+            except OSError:
+                logger.warning("folder rename rollback failed: %s", new, exc_info=True)
+            QMessageBox.warning(self, "Переименовать", f"Не удалось обновить каталог: {exc}")
+            return
+        if self._current_folder and _is_under(self._current_folder, old):
+            self._current_folder = new + self._current_folder[len(old):]
+        self._rebuild_tree()
+        self._refresh_current_view()
+        self.statusBar().showMessage(f"Папка переименована: {name}", 5000)
+
+    def _delete_folder(self, path: str):
+        """Удалить папку с содержимым в корзину и убрать её из каталога."""
+        if not path or not os.path.isdir(path):
+            return
+        reply = QMessageBox.question(
+            self, "Удалить папку",
+            f"Удалить папку «{os.path.basename(path)}» и её содержимое в Корзину?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        from app.fsutil import move_to_recycle_bin
+
+        succeeded, failed = move_to_recycle_bin([path])
+        if not succeeded:
+            QMessageBox.warning(self, "Удалить", "Не удалось удалить папку.")
+            return
+        self.catalog.delete_root_content(path)
+        self.catalog.remove_root(path)
+        if self._current_folder and _is_under(self._current_folder, path):
+            self._current_folder = None
+        self._rebuild_tree()
+        if self._current_folder:
+            self._reload_current_folder()
+        else:
+            self._load_overview()
+        msg = f"Удалено в Корзину: {os.path.basename(path)}"
+        if failed:
+            msg += f" (не удалось: {len(failed)})"
+        self.statusBar().showMessage(msg, 8000)
 
     def _remove_root(self, path: str):
         """Remove a root folder from tracking."""

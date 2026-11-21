@@ -172,14 +172,19 @@ class ContextMenuFactory:
         return ContextMenuFactory._add_action(menu, "Сравнить с эталоном…", callback)
 
     @staticmethod
-    def add_scan_quick(menu: QMenu, callback: Callable[[], None]) -> QAction:
-        """Быстрое сканирование папки."""
-        return ContextMenuFactory._add_action(menu, "Сканировать папку", callback)
+    def add_scan(menu: QMenu, callback: Callable[[], None]) -> QAction:
+        """Сканирование папки (полное, единая кнопка)."""
+        return ContextMenuFactory._add_action(menu, "Обновить базу папки", callback)
 
     @staticmethod
-    def add_scan_full(menu: QMenu, callback: Callable[[], None]) -> QAction:
-        """Полное сканирование папки."""
-        return ContextMenuFactory._add_action(menu, "Полное сканирование", callback)
+    def add_rename(menu: QMenu, callback: Callable[[], None]) -> QAction:
+        """Переименовать файл или папку."""
+        return ContextMenuFactory._add_action(menu, "Переименовать", callback)
+
+    @staticmethod
+    def add_delete_folder(menu: QMenu, callback: Callable[[], None]) -> QAction:
+        """Удалить папку в корзину."""
+        return ContextMenuFactory._add_action(menu, "Удалить", callback)
 
     @staticmethod
     def add_remove_root(menu: QMenu, callback: Callable[[], None]) -> QAction:
@@ -200,9 +205,10 @@ class ContextMenuFactory:
         cls,
         parent: QWidget,
         path: str,
-        on_scan_quick: Callable,
-        on_scan_full: Callable,
+        on_scan: Callable,
         on_remove: Callable,
+        on_rename: Callable,
+        on_delete: Callable,
     ) -> BaseContextMenu:
         """Меню для дерева папок (левая панель главного окна)."""
         menu = BaseContextMenu(parent)
@@ -211,12 +217,13 @@ class ContextMenuFactory:
         cls.add_open_in_explorer(menu, path)
         cls._add_separator(menu)
 
-        # 2. Сканирование
-        cls.add_scan_quick(menu, on_scan_quick)
-        cls.add_scan_full(menu, on_scan_full)
+        # 2. Сканирование (одна кнопка) и переименование
+        cls.add_scan(menu, on_scan)
+        cls.add_rename(menu, on_rename)
         cls._add_separator(menu)
 
-        # 3. Удалить из отслеживаемых
+        # 3. Удалить папку в корзину / из отслеживаемых
+        cls.add_delete_folder(menu, on_delete)
         cls.add_remove_root(menu, on_remove)
 
         return menu
@@ -228,14 +235,13 @@ class ContextMenuFactory:
         on_open_folder: Callable,
         on_tags: Callable,
         on_delete: Callable,
+        on_rename: Callable,
     ) -> BaseContextMenu:
-        """Меню для сетки фото (главная библиотека).
-
-        Три пункта, как в PhotoScape/Picasa: открыть папку фото, теги, удалить.
-        """
+        """Меню для сетки фото (главная библиотека)."""
         menu = BaseContextMenu(parent)
         cls._add_action(menu, "Открыть папку", on_open_folder)
         cls._add_action(menu, "Теги", on_tags)
+        cls.add_rename(menu, on_rename)
         cls._add_action(menu, "Удалить", on_delete)
         return menu
 

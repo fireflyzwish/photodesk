@@ -106,7 +106,7 @@ check(
     f"ПКМ по другому фото: выделение перешло на него (got {win._selected_photo_paths()})",
 )
 check(
-    menus and menus[-1] == ["Открыть папку", "Теги", "Удалить"],
+    menus and menus[-1] == ["Открыть папку", "Теги", "Переименовать", "Удалить"],
     f"пункты меню (got {menus[-1] if menus else None})",
 )
 

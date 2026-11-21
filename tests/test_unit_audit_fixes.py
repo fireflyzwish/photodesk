@@ -128,6 +128,49 @@ def test_semantic_fallback_is_bounded(tmp_path, caplog):
     assert "пропущен" in caplog.text
 
 
+def test_rename_folder_updates_all_catalog_paths(tmp_path):
+    data = tmp_path / "data"
+    old = tmp_path / "old"
+    (old / "sub").mkdir(parents=True)
+    win = MainWindow(data)
+    try:
+        win.catalog.add_root(str(old))
+        win.catalog.upsert_photos([
+            {"path": str(old / "a.jpg"), "folder": str(old), "name": "a.jpg", "size": 1, "mtime": 1},
+            {"path": str(old / "sub" / "b.jpg"), "folder": str(old / "sub"), "name": "b.jpg", "size": 1, "mtime": 1},
+        ])
+        win.catalog.replace_root_scan(str(old), {str(old): 1, str(old / "sub"): 1})
+        win.catalog.save_folder_scan([(str(old), 123)])
+        new = tmp_path / "new"
+        old.rename(new)
+        win.catalog.rename_folder(str(old), str(new))
+        assert [r["path"] for r in win.catalog.list_roots()] == [str(new)]
+        photos = win.catalog.get_photos_subtree(str(new))
+        assert all(p["path"].startswith(str(new)) for p in photos)
+        assert len(photos) == 2
+        conn = win.catalog._conn()
+        row = conn.execute("SELECT path FROM folder_scan").fetchone()
+        conn.close()
+        assert row[0] == str(new)
+    finally:
+        win.close()
+
+
+def test_collapsed_task_queue_is_compact(tmp_path):
+    win = MainWindow(tmp_path / "data")
+    try:
+        panel = win._task_queue
+        panel._expanded = False
+        panel._toggle.setText("▸")
+        panel._container.hide()
+        panel._fit()
+        win._position_task_queue()
+        assert panel.width() < 300, f"свёрнутая панель слишком широкая: {panel.width()}"
+        assert not panel.isExpanded()
+    finally:
+        win.close()
+
+
 def test_current_folder_survives_restart(tmp_path):
     data = tmp_path / "data"
     photos = tmp_path / "photos"
