@@ -445,6 +445,32 @@ def test_task_queue_scrolls_instead_of_growing_above_window(tmp_path):
         win.close()
 
 
+def test_task_queue_width_restored_after_viewer(tmp_path):
+    """После возврата из просмотра панель не должна остаться узкой."""
+    from app.main_window import MainWindow
+    from app.ui.task_queue import TaskPriority
+
+    win = MainWindow(tmp_path / "data")
+    win.resize(1100, 720)
+    win.show()
+    try:
+        q = win._task_queue
+        expected = max(420, int(win.width() * 0.38))
+        q._expanded = False  # эмулируем stale-состояние свёрнутой панели
+        win._position_task_queue()
+        assert q.width() < expected
+
+        q._expanded = True
+        q.add_task("scan", "Сканирование", priority=TaskPriority.HIGH, pausable=True)
+        q._viewer_active = True
+        q.hide()
+        win._back_to_library()
+        app.processEvents()
+        assert q.width() >= expected, f"панель осталась узкой: {q.width()}"
+    finally:
+        win.close()
+
+
 def test_task_queue_percent_is_not_clipped(tmp_path):
     """Проценты не должны уходить за правый край панели при скроллбаре."""
     from app.main_window import MainWindow, TaskPriority

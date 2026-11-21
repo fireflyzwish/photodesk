@@ -77,12 +77,17 @@ class MainWindowUIMixin(MixinBase):
             return
         panel = self._task_queue
         margin = 12
+        # setFixedWidth() в свёрнутом состоянии затирает minimum/maximumWidth —
+        # поэтому при каждом переходе восстанавливаем их явно, иначе панель
+        # навсегда остаётся шириной заголовка (~120 px).
         if panel.isExpanded():
-            # 30–40% ширины окна, ограниченные min/max виджета
-            panel_width = max(panel.minimumWidth(), min(panel.maximumWidth(), int(self.width() * 0.38)))
+            panel.setMinimumWidth(420)
+            panel.setMaximumWidth(900)
+            panel_width = max(420, min(900, int(self.width() * 0.38)))
         else:
-            # collapsed: only the header ("Очередь задач" + two buttons)
-            panel_width = panel.collapsedWidth()
+            panel.setMinimumWidth(0)
+            panel.setMaximumWidth(16777215)
+            panel_width = max(120, panel.collapsedWidth())
         panel.setFixedWidth(panel_width)
         panel.sync_scroll_width()
         x = max(margin, self.width() - panel.width() - margin)

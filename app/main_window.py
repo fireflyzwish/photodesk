@@ -624,6 +624,9 @@ class MainWindow(
         self._task_queue._viewer_active = False
         if self._task_queue._tasks:
             self._task_queue.show()
+            # Панель была скрыта в просмотрщике: без пересчёта она сохраняет
+            # старую (например, свёрнутую) ширину и заголовок обрезается.
+            self._position_task_queue()
         self.pages.setCurrentWidget(self.pages.widget(0))
 
     def _on_photo_index_changed(self, idx: int):
@@ -1119,6 +1122,7 @@ class MainWindow(
         if self.pages.currentWidget() is not self._dup_page:
             self._page_before_dup = self.pages.currentWidget()
         self.pages.setCurrentWidget(self._dup_page)
+        self._position_task_queue()
 
     def _close_duplicates(self):
         if self._dup_page is not None:
@@ -1129,6 +1133,7 @@ class MainWindow(
             self.pages.setCurrentWidget(self._page_before_dup)
         else:
             self.pages.setCurrentIndex(0)
+        self._position_task_queue()
 
     def _show_duplicates_folder(self, folder: str):
         """«Показать в библиотеке» из дубликатов: вернуться и открыть папку."""
