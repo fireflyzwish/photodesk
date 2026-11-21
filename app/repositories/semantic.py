@@ -108,6 +108,19 @@ class SemanticRepositoryMixin(CatalogBase):
             })
         return out
 
+    def get_embedding(self, path: str):
+        """Загрузить один эмбеддинг по пути (для ленивого доступа больших баз)."""
+        conn = self._conn()
+        try:
+            row = conn.execute(
+                "SELECT embedding FROM sim.photo_semantic WHERE path=?", (_norm(path),)
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is None or not row["embedding"]:
+            return None
+        return blob_to_embedding(row["embedding"])
+
     def get_stale_semantic_paths(self) -> list[str]:
         """Пути записей с устаревшей версией эмбеддинга (emb_ver < EMBEDDING_VERSION)."""
         conn = self._conn()

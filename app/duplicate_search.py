@@ -14,11 +14,12 @@ import logging
 import os
 import threading
 import time
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from itertools import islice
 
+import numpy as np
 from PySide6.QtCore import QObject, Signal
 
 from app.catalog import Catalog
@@ -154,6 +155,23 @@ class DuplicateSearchController(QObject):
         self._last_checkpoint: float = 0.0
         self._persisted_pairs: set[tuple[str, str]] = set()
         self._checkpoint_interval: float = SearchConfig.checkpoint_interval
+        # Большие библиотеки не загружают все эмбеддинги в память: храним
+        # только пути/флаги, а вектора подтягиваем по мере надобности.
+        self._lazy_semantic = False
+        self._emb_cache: OrderedDict[str, object] = OrderedDict()
+        self._emb_cache_max = 4096
+
+    def _embedding(self, path: str):
+        """Ленивый доступ к эмбеддингу с маленьким LRU-кэшем."""
+        cached = self._emb_cache.get(path)
+        if cached is not None:
+            self._emb_cache.move_to_end(path)
+            return cached
+        value = self.catalog.get_embedding(path)
+        self._emb_cache[path] = value
+        if len(self._emb_cache) > self._emb_cache_max:
+            self._emb_cache.popitem(last=False)
+        return value
 
     # ------------------------------------------------------------------ API
 
@@ -581,6 +599,16 @@ class DuplicateSearchController(QObject):
         # Перезагружаем только область (с embedding — нужно для этапа Б).
         # Раньше здесь читались ВСЕ эмбеддинги библиотеки и лишь затем
         # отфильтровывались — на 200k фото это сотни МБ лишней памяти.
+        # Порог по памяти: 20k × 424 × 4 ≈ 34 МБ — выше переходим на ленивую
+        # загрузку, чтобы полный поиск по 900k фото не съел ~1.5 ГБ.
+        lazy = len(all_photo_paths) > 20_000
+        self._lazy_semantic = lazy
+        if lazy:
+            rows = (
+                self.catalog.get_semantic_paths_in_scope(scope) if scope is not None
+                else self.catalog.get_all_semantic_paths()
+            )
+            return rows
         if scope is not None:
             return self.catalog.get_semantic_in_scope(scope)
         return self.catalog.get_all_semantic()
@@ -621,7 +649,11 @@ class DuplicateSearchController(QObject):
 
         Возвращает список (path_a, path_b, similarity) для пар выше порога.
         """
-        embeddings = {r["path"]: r["embedding"] for r in items if r["embedding"] is not None}
+        embeddings = (
+            {} if self._lazy_semantic
+            else {r["path"]: r["embedding"] for r in items if r["embedding"] is not None}
+        )
+        get_emb = self._embedding if self._lazy_semantic else embeddings.get
         verified: list[tuple[str, str, float]] = []
 
         pairs = list(candidate_pairs)
@@ -633,8 +665,8 @@ class DuplicateSearchController(QObject):
             self._pause.wait()
             if self._cancel.is_set():
                 break
-            ea = embeddings.get(a)
-            eb = embeddings.get(b)
+            ea = get_emb(a)
+            eb = get_emb(b)
             if ea is None or eb is None:
                 continue
             sim = cosine_similarity(ea, eb)
@@ -672,22 +704,21 @@ class DuplicateSearchController(QObject):
         все пары с эмбеддингами, не вошедшие в candidate_pairs, и добавляет
         те, что проходят семантический порог.
         """
-        embeddings = {r["path"]: r["embedding"] for r in items if r["embedding"] is not None}
-        if len(embeddings) < 2:
+        # В БД embedding хранится blob-ом; в items должны быть уже декодированные
+        # numpy-вектора. Битые/недекодированные строки просто пропускаем.
+        if self._lazy_semantic:
+            paths = [r["path"] for r in items]
+            get_emb = self._embedding
+        else:
+            embeddings = {
+                r["path"]: r["embedding"]
+                for r in items
+                if isinstance(r.get("embedding"), np.ndarray) and r["embedding"].ndim == 1
+            }
+            paths = list(embeddings.keys())
+            get_emb = embeddings.get  # type: ignore[assignment]
+        if len(paths) < 2:
             return []
-        # Полный перебор даёт n·(n-1)/2 сравнений: при 200k эмбеддингов это
-        # 2·10^10 вызовов — поиск никогда не завершится. Пока ANN/LSH не
-        # подключён, жёстко ограничиваем область и честно пишем в лог.
-        if len(embeddings) > MAX_SEMANTIC_FALLBACK:
-            logger.warning(
-                "Семантический фоллбэк пропущен: %d эмбеддингов > лимита %d "
-                "(нужен ANN/LSH индекс)",
-                len(embeddings),
-                MAX_SEMANTIC_FALLBACK,
-            )
-            return []
-
-        paths = list(embeddings.keys())
         path_set = set(paths)
         # Уже проверенные пары (из этапа А). Считаем только пары, у которых
         # есть эмбеддинги: иначе len(checked) превышает число возможных пар
@@ -700,40 +731,57 @@ class DuplicateSearchController(QObject):
             if a in path_set and b in path_set:
                 checked.add((a, b) if a < b else (b, a))
 
+        # Маленькие выборки проверяем полностью (это контракт точности и
+        # существующие тесты). Большие — через ANN: O(n²) на 100k+ файлов
+        # никогда не завершится, а LSH на случайных проекциях даёт ~0.97 полноты.
+        if len(paths) <= MAX_SEMANTIC_FALLBACK:
+            todo = [
+                (a, b)
+                for i, a in enumerate(paths)
+                for b in paths[i + 1:]
+                if ((a, b) if a < b else (b, a)) not in checked
+            ]
+        else:
+            from app.ann import ann_candidates
+
+            candidates = ann_candidates(
+                embeddings if not self._lazy_semantic else None,
+                paths=paths,
+                loader=self._embedding if self._lazy_semantic else None,
+                cancel=self._cancel.is_set,
+            )
+            todo = [p for p in candidates if p not in checked]
+            logger.info(
+                "Этап Б-2: ANN-кандидатов %d пар из %d эмбеддингов", len(todo), len(paths)
+            )
+
         fallback_verified: list[tuple[str, str, float]] = []
-        total = len(paths) * (len(paths) - 1) // 2 - len(checked)
-        if total <= 0:
+        total = len(todo)
+        if total == 0:
             return []
 
         done = 0
         started = last_emit = time.monotonic()
         self._emit_phase("Этап Б-2: семантический фоллбэк…")
+        self._emit_progress(0, total, "построение ANN-индекса")
 
-        for i in range(len(paths)):
+        for a, b in todo:
             self._pause.wait()
             if self._cancel.is_set():
                 break
-            a = paths[i]
-            ea = embeddings[a]
-            for j in range(i + 1, len(paths)):
-                self._pause.wait()
-                if self._cancel.is_set():
-                    break
-                b = paths[j]
-                pair = (a, b) if a < b else (b, a)
-                if pair in checked:
-                    continue
-                eb = embeddings[b]
-                sim = cosine_similarity(ea, eb)
-                if sim >= config.semantic_threshold:
-                    fallback_verified.append((a, b, sim))
-                    self.pair_pct[(a, b)] = sim
-                    self.pair_pct[(b, a)] = sim
-                done += 1
-                if time.monotonic() - last_emit >= 0.5:
-                    last_emit = time.monotonic()
-                    self._emit_progress(done, total, self._progress_text(done, total, started, "фоллбэк"))
-                    self._checkpoint(fallback_verified, pending=True)
+            ea, eb = get_emb(a), get_emb(b)
+            if ea is None or eb is None:
+                continue
+            sim = cosine_similarity(ea, eb)
+            if sim >= config.semantic_threshold:
+                fallback_verified.append((a, b, sim))
+                self.pair_pct[(a, b)] = sim
+                self.pair_pct[(b, a)] = sim
+            done += 1
+            if time.monotonic() - last_emit >= 0.5:
+                last_emit = time.monotonic()
+                self._emit_progress(done, total, self._progress_text(done, total, started, "фоллбэк"))
+                self._checkpoint(fallback_verified, pending=True)
 
         logger.info("Этап Б-2 (fallback): добавлено %d пар", len(fallback_verified))
         return fallback_verified

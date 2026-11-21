@@ -117,15 +117,24 @@ def test_backup_created_before_later_migrations(tmp_path):
 
 
 def test_semantic_fallback_is_bounded(tmp_path, caplog):
+    """Большой набор больше не пропускается — он идёт через ANN-кандидатов."""
+    import numpy as np
+
     cat = Catalog(tmp_path / "c.db")
     ctrl = DuplicateSearchController(cat, str(tmp_path / "thumbs"))
+    # недекодированные blob-ы должны просто игнорироваться, без падения
+    broken = [{"path": f"/x/{i}.jpg", "embedding": b"x"} for i in range(5)]
+    assert ctrl._stage_b_fallback_semantic(broken, set(), [], SearchConfig()) == []
+
+    rng = np.random.default_rng(3)
     items = [
-        {"path": f"/p/{i:05d}.jpg", "embedding": b"x"} for i in range(MAX_SEMANTIC_FALLBACK + 1)
+        {"path": f"/p/{i:05d}.jpg", "embedding": rng.normal(size=424).astype(np.float32)}
+        for i in range(MAX_SEMANTIC_FALLBACK + 1)
     ]
-    with caplog.at_level(logging.WARNING, logger="app.duplicate_search"):
+    with caplog.at_level(logging.INFO, logger="app.duplicate_search"):
         result = ctrl._stage_b_fallback_semantic(items, set(), [], SearchConfig())
-    assert result == []
-    assert "пропущен" in caplog.text
+    assert result == []  # случайные векторы не похожи при пороге 0.85
+    assert "ANN-кандидатов" in caplog.text
 
 
 def test_rename_folder_updates_all_catalog_paths(tmp_path):

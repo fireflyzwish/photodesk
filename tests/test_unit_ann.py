@@ -1,0 +1,71 @@
+"""ANN-кандидаты для этапа Б поиска дубликатов."""
+
+import itertools
+import os
+import sys
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import numpy as np
+from app.ann import ann_candidates
+
+
+def test_ann_recovers_similar_cluster():
+    """Похожие векторы должны попадать в кандидаты с высокой полнотой."""
+    rng = np.random.default_rng(7)
+    base_a = rng.normal(size=424)
+    base_b = rng.normal(size=424)
+    embeddings: dict[str, np.ndarray] = {}
+    for prefix, base in (("a", base_a), ("b", base_b)):
+        for i in range(120):
+            v = base + rng.normal(scale=0.05, size=424)
+            embeddings[f"{prefix}{i}"] = (v / np.linalg.norm(v)).astype(np.float32)
+
+    pairs = ann_candidates(embeddings)
+    a_pairs = {
+        p for p in pairs if p[0].startswith("a") and p[1].startswith("a")
+    }
+    true_a = set(itertools.combinations(sorted(k for k in embeddings if k.startswith("a")), 2))
+    recall = len(a_pairs) / len(true_a)
+    assert recall >= 0.9, f"полнота ANN {recall:.2f}"
+
+
+def test_ann_works_with_lazy_loader(tmp_path):
+    """Большие базы не держат вектора в памяти — ANN читает их по запросу."""
+    import numpy as np
+    from app.catalog import Catalog
+    from app.semantic import embedding_to_blob
+
+    cat = Catalog(tmp_path / "c.db")
+    rng = np.random.default_rng(5)
+    base = rng.normal(size=424).astype(np.float32)
+    vectors = {}
+    for i in range(60):
+        v = (base + rng.normal(scale=0.05, size=424)).astype(np.float32)
+        v /= np.linalg.norm(v)
+        path = f"/p/{i:03d}.jpg"
+        vectors[path] = v
+        cat.upsert_semantic([(
+            path, "abcd", embedding_to_blob(v), None, 1,
+        )])
+
+    calls = 0
+
+    def loader(path):
+        nonlocal calls
+        calls += 1
+        return cat.get_embedding(path)
+
+    ann_candidates(paths=list(vectors), loader=loader, bands=24, bits=6)
+    assert calls > 0
+    # каждый путь запрашивается не более одного раза на этапе кодирования
+    assert calls <= len(vectors)
+
+
+def test_ann_respects_cancellation_and_minimal_input():
+    assert ann_candidates({}) == set()
+    assert ann_candidates({"a": np.zeros(424, dtype=np.float32)}) == set()
+    embeddings = {"a": np.ones(424, dtype=np.float32), "b": np.ones(424, dtype=np.float32)}
+    assert ann_candidates(embeddings, cancel=lambda: True) == set()
