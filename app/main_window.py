@@ -3247,7 +3247,12 @@ class MainWindow(QMainWindow):
                 lambda t=t: self._after_regen_video_previews(t.done_total, cancelled=True)
             )
         t.finished_ok.connect(dlg.accept)
-        t.finished_err.connect(lambda e: (dlg.reject(), QMessageBox.critical(self, "Ошибка", e)))
+
+        def _on_operation_error(message: str):
+            dlg.reject()
+            QMessageBox.critical(self, "Ошибка", message)
+
+        t.finished_err.connect(_on_operation_error)
         t.start()
 
     def _clear_cache(self):

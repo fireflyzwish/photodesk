@@ -268,7 +268,7 @@ class PhotoPage(QWidget):
         self._undo_stacks: dict[str, UndoStack] = {}
         self._proxy_path: str | None = None
         self._proxy_scale: float = 1.0
-        self._compare_view = None
+        self._compare_view: PhotoGraphicsView | None = None
         self._undo_stack: UndoStack | None = None
         self._suppress_angle = False
         self._strip_positions: list[int] = []

@@ -9,6 +9,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 import numpy as np
 from PySide6.QtCore import QObject, Signal
@@ -111,7 +112,7 @@ class DuplicatesController(QObject):
         self._sort = "name"
         self._sort_desc = False
         self.current_folder = None
-        self.tabs = None
+        self.tabs: Any = None  # страница дубликатов подставляет QTabWidget
 
         # сигналы-прокси для совместимости со старым кодом страницы
         from app.views.duplicates import _SearchSignals
