@@ -67,7 +67,6 @@ from app.hashing import (
     DEFAULT_SIMILAR_THRESHOLD,
     SIMILAR_MAX_THRESHOLD,
     dhash_file,
-    min_hamming,
     similarity_pct,
 )
 from app.imaging import human_size, process_image
@@ -1217,44 +1216,27 @@ class DuplicatesPage(QWidget):
         Для остальных пар используется семантическое сходство из контроллера,
         либо dHash-расстояние как fallback.
         """
-        # 1. Точные дубликаты (dHash расстояние 0) — всегда 100%
-        h1 = h2 = None
-        d = None
-        try:
-            h1 = dhash_file(a)
-            h2 = dhash_file(b)
-            if h1 and h2:
-                d = min_hamming(h1, h2)
-                if d == 0:
-                    return 100.0
-        except Exception:
-            logger.debug("pair_pct dHash failed for %s, %s", a, b, exc_info=True)
-
-        # 2. Семантическое сходство из контроллера (если вычислено).
-        # pair_pct хранит косинус как долю 0..1 — переводим в проценты,
-        # иначе 0.89 отображается как «1 %» (баг единиц измерения).
+        # ВАЖНО: этот метод вызывается из GUI-потока для каждой пары каждой
+        # группы. Читать dHash с диска здесь нельзя — на 500 тыс. пар это
+        # часы блокировки интерфейса (фактический завис после поиска).
+        # Используем только уже посчитанные в памяти значения.
         if self._new_ctrl is not None:
             pct = self._new_ctrl.pair_pct.get((a, b))
             if pct is not None:
                 return pct * 100.0 if pct <= 1.0 else pct
+            # точные дубликаты: одинаковый pHash из контроллера
+            ph = self._new_ctrl.phash_by_path
+            ha, hb = ph.get(a), ph.get(b)
+            if ha and hb and ha == hb:
+                return 100.0
 
-        # 2.5. Реальные похожести из кэша результатов (после перезапуска,
-        # когда контроллера уже нет). Важно ДО dHash-fallback: dHash не видит
-        # перекодированные копии и даёт мусорные 50–60 % для пар, у которых
-        # семантика/ORB подтверждена на 90+ %.
+        # Реальные похожести из кэша результатов (после перезапуска).
         if self._cache_scores:
             va = self._cache_scores.get(a)
             if va is not None and va == self._cache_scores.get(b):
                 return va
 
-        # 3. dHash-расстояние как финальный fallback (из файла)
-        try:
-            if h1 and h2 and d is not None:
-                return similarity_pct(d)
-        except Exception:
-            pass
-
-        # 4. Fallback на старый снимок хешей (для тестов, где файлов на диске нет)
+        # Fallback на старый снимок хешей (уже в памяти, без диска)
         snap = getattr(self, "_snap", None)
         if snap is not None:
             d_snap = snap.distance_paths(a, b)

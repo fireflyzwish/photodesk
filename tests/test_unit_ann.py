@@ -195,6 +195,25 @@ def test_find_button_force_restarts_search(tmp_path, monkeypatch):
     assert started == [False]  # явный клик запустил поиск заново
 
 
+def test_pair_pct_never_reads_files_from_gui_thread(tmp_path, monkeypatch):
+    """Процент сходства берётся из памяти, без dHash с диска."""
+    from types import SimpleNamespace
+
+    from app.catalog import Catalog
+    from app.views.duplicates import DuplicatesPage
+
+    page = DuplicatesPage(Catalog(tmp_path / "c.db"), str(tmp_path / "t"))
+    page._new_ctrl = SimpleNamespace(
+        pair_pct={("/a.jpg", "/b.jpg"): 0.93},
+        phash_by_path={"/a.jpg": "ab", "/b.jpg": "ab"},
+    )
+    monkeypatch.setattr(
+        "app.views.duplicates.dhash_file",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("disk read")),
+    )
+    assert page._pair_pct("/a.jpg", "/b.jpg") == 93.0
+
+
 def test_verify_pair_limit_warns_once(tmp_path, caplog):
     """Лимит не должен заспамить лог каждые полсекунды."""
     import logging
