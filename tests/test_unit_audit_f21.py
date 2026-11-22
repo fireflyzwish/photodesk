@@ -264,7 +264,7 @@ def test_stage_a_skips_video_embedding_and_per_file_hash_queries(tmp_path, monke
     emb_calls: list[str] = []
     monkeypatch.setattr(
         "app.duplicate_search.compute_embedding",
-        lambda p: emb_calls.append(p) or None,
+        lambda p, reduced=False: emb_calls.append(p) or None,
     )
     monkeypatch.setattr("app.duplicate_search.compute_phash", lambda p: None)
 

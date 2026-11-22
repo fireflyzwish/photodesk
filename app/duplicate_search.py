@@ -506,7 +506,17 @@ class DuplicateSearchController(QObject):
                         if sha is not None:
                             phash_by_sha[sha] = phash
                     # Для точных копий embedding не нужен — их находит pHash.
-                    emb = None if path in exact_copies else compute_embedding(path)
+                    # Большие оригиналы читаем уменьшённо: дескриптору всё
+                    # равно нужны 128×128, а полный 50 Мп decode во много раз дороже.
+                    reduced = False
+                    if path not in exact_copies:
+                        try:
+                            reduced = os.path.getsize(path) > 4_000_000
+                        except OSError:
+                            pass
+                    emb = None if path in exact_copies else compute_embedding(
+                        path, reduced=reduced
+                    )
                     exif_dt = _exif_dt(path)
                 try:
                     mtime = int(os.path.getmtime(path))
@@ -582,10 +592,18 @@ class DuplicateSearchController(QObject):
                         smoothed_rate = rate if smoothed_rate == 0 else (
                             0.8 * smoothed_rate + 0.2 * rate
                         )
-                        eta = _format_eta((total_missing - done) / max(0.01, smoothed_rate))
-                        self._emit_progress(
-                            done, total_missing, f"≈{eta} · {smoothed_rate:.0f} файл/с"
-                        )
+                        # На старте первая пачка холодная и даёт бессмысленно
+                        # большой ETA (бывало 112 часов). Пока статистики мало,
+                        # показываем скорость без прогноза.
+                        speed = f"{smoothed_rate:.0f} файл/с"
+                        if done < 100 or time.monotonic() - started < 10:
+                            text = f"оценка времени… · {speed}"
+                        else:
+                            eta = _format_eta(
+                                (total_missing - done) / max(0.01, smoothed_rate)
+                            )
+                            text = f"≈{eta} · {speed}"
+                        self._emit_progress(done, total_missing, text)
                         last_emit = now
 
             # Сохраняем остатки ВСЕГДА (даже при отмене), чтобы уже вычисленные

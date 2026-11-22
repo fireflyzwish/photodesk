@@ -168,7 +168,7 @@ def _l2_normalize(vec: np.ndarray, eps: float = 1e-8) -> np.ndarray:
     return vec
 
 
-def compute_embedding(path: str, img=None) -> np.ndarray | None:
+def compute_embedding(path: str, img=None, reduced: bool = False) -> np.ndarray | None:
     """Возвращает нормализованный вектор семантических признаков (EMBEDDING_DIM,).
 
     Компоненты:
@@ -188,7 +188,11 @@ def compute_embedding(path: str, img=None) -> np.ndarray | None:
         # Вызывающая сторона может передать уже декодированное изображение —
         # тогда imread не вызывается повторно (этап А индексации дубликатов).
         if img is None:
-            img = cv2.imread(path)
+            # Для больших оригиналов дескриптору нужны 128×128 пикселей —
+            # декодировать 50 Мп впустую расточительно. IMREAD_REDUCED_* читает
+            # сразу уменьшенное изображение (на 8 Мп файлах ~4× быстрее).
+            flags = cv2.IMREAD_REDUCED_COLOR_8 if reduced else cv2.IMREAD_COLOR
+            img = cv2.imread(path, flags)
         if img is None:
             logger.warning("compute_embedding: не удалось прочитать изображение %s", path)
             return None
