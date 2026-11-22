@@ -36,14 +36,26 @@ def available_backends() -> list[str]:
 
 
 def _matrix(paths: list[str], loader, chunk: int = 4096) -> np.ndarray:
-    vectors = []
+    """Плотная матрица фиксированной размерности.
+
+    Часть записей в photo_semantic может не иметь эмбеддинга (embedding NULL):
+    loader возвращает None или вектор другой длины. np.asarray со смешанной
+    длиной падал ValueError и поиск завершался как «прерванный».
+    """
+    from app.semantic import EMBEDDING_DIM
+
+    dim = EMBEDDING_DIM
+    matrix = np.zeros((len(paths), dim), dtype=np.float32)
     for start in range(0, len(paths), chunk):
-        for p in paths[start:start + chunk]:
+        for i, p in enumerate(paths[start:start + chunk], start):
             v = loader(p)
             if v is None:
-                v = np.zeros(1, dtype=np.float32)
-            vectors.append(v)
-    return np.asarray(vectors, dtype=np.float32)
+                continue
+            arr = np.asarray(v, dtype=np.float32).ravel()
+            size = min(dim, arr.size)
+            if size:
+                matrix[i, :size] = arr[:size]
+    return matrix
 
 
 def topk_pairs(

@@ -330,6 +330,10 @@ class DuplicateSearchController(QObject):
             finish(False)
         except Exception:
             logger.exception("duplicate search failed")
+            # Иначе UI показывает «Поиск прерван», хотя это был сбой — и
+            # пользователь никак не видит, что нужно смотреть лог.
+            self._emit_phase("Ошибка поиска — см. photodesk.log")
+            self._emit_progress(0, 0, "ошибка индекса")
             finish(True)
         finally:
             self._searching = False

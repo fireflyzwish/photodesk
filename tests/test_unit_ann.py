@@ -15,6 +15,26 @@ from PySide6.QtWidgets import QApplication
 app = QApplication.instance() or QApplication([])
 
 
+def test_topk_handles_missing_embeddings():
+    """NULL/короткие эмбеддинги не должны ронять поиск."""
+    from app.vector_search import topk_pairs
+
+    rng = np.random.default_rng(31)
+    good = (rng.normal(size=424)).astype(np.float32)
+    good /= np.linalg.norm(good)
+    paths = [f"p{i:03d}" for i in range(40)]
+
+    def loader(p):
+        if p == "p000":
+            return None
+        if p == "p001":
+            return np.zeros(1, dtype=np.float32)
+        return good + rng.normal(scale=0.05, size=424)
+
+    pairs = topk_pairs(paths, loader, backend="lsh", k=4)
+    assert pairs
+
+
 def test_topk_backends_find_neighbours():
     """HNSW/FAISS/LSH возвращают пары ближайших векторов."""
     from app.vector_search import available_backends, topk_pairs
