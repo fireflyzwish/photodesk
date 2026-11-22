@@ -93,6 +93,19 @@ def test_duplicates_page_is_lazy_and_wired_to_task_queue(tmp_path):
         win.close()
 
 
+def test_window_title_contains_commit_tag(tmp_path):
+    """По заголовку окна всегда видно запущенную версию кода."""
+    from app.version import APP_TITLE, commit_tag
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        assert win.windowTitle() == APP_TITLE
+        assert commit_tag() in win.windowTitle()
+        assert win.windowTitle().startswith("PhotoDesk · ")
+    finally:
+        win.close()
+
+
 def test_mainwindow_stays_within_size_budget():
     """Предохранитель этапа 5: MainWindow не должен снова стать монолитом."""
     root = Path(__file__).resolve().parent.parent

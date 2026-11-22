@@ -53,6 +53,7 @@ from app.ui.task_queue import (
 from app.ui.task_queue import (
     _TaskQueuePanel as _TaskQueuePanel,
 )
+from app.version import APP_TITLE
 from app.views.tags import TagManagerDialog, TagsDialog
 from app.workers import Worker, thumb_dest_for
 
@@ -148,7 +149,7 @@ class MainWindow(
     def __init__(self, data_dir: Path):
         super().__init__()
         self.orphanThumbsRemoved.connect(self._on_orphan_thumbs_removed)
-        self.setWindowTitle("PhotoDesk")
+        self.setWindowTitle(APP_TITLE)
         self.resize(1280, 800)
         self.setMinimumSize(900, 600)
         self.data_dir = data_dir
