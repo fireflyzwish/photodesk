@@ -137,7 +137,19 @@ def test_large_stage_a_uses_ann_instead_of_pHash_buckets(tmp_path, monkeypatch, 
     with caplog.at_level(logging.WARNING, logger="app.duplicate_search"):
         pairs = ctrl._stage_a_candidates(items, SearchConfig())
     assert ("/p/1.jpg", "/p/2.jpg") in pairs
-    assert "pHash-бакетинг заменён ANN" in caplog.text
+    assert "pHash" in caplog.text and "ANN" in caplog.text
+
+
+def test_del_shortcut_calls_delete(tmp_path, monkeypatch):
+    """Del в дубликатах удаляет отмеченное (с подтверждением в слоте)."""
+    from app.catalog import Catalog
+    from app.views.duplicates import DuplicatesPage
+
+    page = DuplicatesPage(Catalog(tmp_path / "c.db"), str(tmp_path / "t"))
+    called: list[int] = []
+    monkeypatch.setattr(page, "_delete_checked", lambda: called.append(1))
+    page._del_shortcut.activated.emit()
+    assert called == [1]
 
 
 def test_ui_explains_adaptive_threshold(tmp_path):

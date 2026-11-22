@@ -33,6 +33,7 @@ from app.perceptual import (
     burst_candidate_pairs,
     compute_phash,
     phash_candidate_pairs,
+    phash_candidate_pairs_numpy,
 )
 from app.semantic import (
     EMBEDDING_VERSION,
@@ -653,13 +654,18 @@ class DuplicateSearchController(QObject):
                 tol = IDENTICAL_PHASH_TOLERANCE if config.mode == SEARCH_MODE_IDENTICAL else config.phash_tolerance
                 phash_pairs = phash_candidate_pairs(phashes, tolerance=tol)
             else:
-
+                # pHash даёт релевантные почти-дубли (в т.ч. JPEG→PNG),
+                # ANN — семантически похожие кадры с другим отпечатком.
+                # Раньше ANN полностью заменял pHash, из-за чего результатов
+                # было в разы меньше, чем в digiKam.
+                tol = IDENTICAL_PHASH_TOLERANCE if config.mode == SEARCH_MODE_IDENTICAL else config.phash_tolerance
+                phash_pairs = phash_candidate_pairs_numpy(phashes, tolerance=tol)
                 logger.warning(
-                    "Большая библиотека (%d хешей): pHash-бакетинг заменён ANN",
-                    len(phashes),
+                    "Большая библиотека: pHash %d пар + ANN-кандидаты",
+                    len(phash_pairs),
                 )
                 paths = list(phashes)
-                phash_pairs = ann_candidates(
+                ann_pairs = ann_candidates(
                     None if self._lazy_semantic else {
                         r["path"]: r["embedding"] for r in items
                         if r["embedding"] is not None
@@ -671,7 +677,8 @@ class DuplicateSearchController(QObject):
                         done, total, "ANN: построение индекса"
                     ),
                 )
-                self._ann_candidates = phash_pairs
+                self._ann_candidates = ann_pairs
+                phash_pairs |= ann_pairs
             candidates |= phash_pairs
             self._emit_progress(len(candidates), 0, f"pHash/ANN: {len(phash_pairs)} пар")
 
@@ -711,13 +718,13 @@ class DuplicateSearchController(QObject):
         # порог 0.95: остаются реальные варианты одного кадра, а ANN держит
         # полноту >0.98.
         threshold = config.semantic_threshold
-        if self._lazy_semantic and threshold < 0.95:
+        if self._lazy_semantic and threshold < 0.90:
             logger.warning(
                 "Большая библиотека (%d записей): семантический порог поднят "
-                "%.2f → 0.95, иначе число пар необъятно",
+                "%.2f → 0.90, иначе число пар необъятно",
                 len(items), threshold,
             )
-            threshold = 0.95
+            threshold = 0.90
         verified: list[tuple[str, str, float]] = []
 
         pairs = list(candidate_pairs)

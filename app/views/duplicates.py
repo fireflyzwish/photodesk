@@ -22,7 +22,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QPixmap
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -753,6 +753,11 @@ class DuplicatesPage(QWidget):
         self._del_btn = QPushButton("В Корзину (0)")
         self._del_btn.setEnabled(False)
         btn_box.addWidget(self._del_btn)
+        # Del удаляет отмеченные файлы — как в файловом менеджере. Само
+        # удаление остаётся подтверждаемым через _delete_checked.
+        self._del_shortcut = QShortcut(QKeySequence.Delete, self)
+        self._del_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._del_shortcut.activated.connect(self._delete_checked)
         left_l.addLayout(btn_box)
         splitter.addWidget(left)
 

@@ -144,6 +144,48 @@ def burst_candidate_pairs(
     return pairs
 
 
+def phash_candidate_pairs_numpy(
+    phashes: dict[str, str], tolerance: int = PHASH_TOLERANCE,
+    max_pairs: int = 3_000_000,
+) -> set[tuple[str, str]]:
+    """Векторизованный поиск пар с расстоянием Хэмминга ≤ tolerance.
+
+    На 900k хешей чисто-Python бакетинг делает ~1,6 млрд сравнений. Здесь
+    сравнение идёт numpy: XOR uint64 + bitwise_count внутри бакета по
+    старшему байту хеша. Ограничение на пары не даёт съесть память.
+    """
+    if len(phashes) < 2:
+        return set()
+    paths = list(phashes)
+    values = np.array([int(h, 16) for h in phashes.values()], dtype=np.uint64)
+    top = values >> np.uint64(56)
+    order = np.argsort(top, kind="stable")
+    sorted_top = top[order]
+    bounds = np.flatnonzero(np.diff(sorted_top)) + 1
+    starts = np.concatenate(([0], bounds))
+    ends = np.concatenate((bounds, [len(order)]))
+
+    result: set[tuple[str, str]] = set()
+    budget = max(1, max_pairs // max(1, len(starts)))
+    for s, e in zip(starts, ends, strict=False):
+        members = order[s:e]
+        if len(members) < 2:
+            continue
+        x = values[members]
+        a, b = np.triu_indices(len(x), 1)
+        if len(a) > budget:
+            step = max(1, len(a) // budget)
+            a, b = a[::step][:budget], b[::step][:budget]
+        dist = np.bitwise_count(x[a] ^ x[b]).astype(np.uint8)
+        keep = dist <= tolerance
+        for i, j in zip(a[keep], b[keep], strict=False):
+            pa, pb = paths[int(members[i])], paths[int(members[j])]
+            result.add((pa, pb) if pa < pb else (pb, pa))
+        if len(result) >= max_pairs:
+            break
+    return result
+
+
 def phash_candidate_pairs(
     phashes: dict[str, str], tolerance: int = PHASH_TOLERANCE
 ) -> set[tuple[str, str]]:
