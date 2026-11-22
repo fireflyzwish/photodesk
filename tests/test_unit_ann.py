@@ -195,6 +195,23 @@ def test_find_button_force_restarts_search(tmp_path, monkeypatch):
     assert started == [False]  # явный клик запустил поиск заново
 
 
+def test_verify_pair_limit_warns_once(tmp_path, caplog):
+    """Лимит не должен заспамить лог каждые полсекунды."""
+    import logging
+
+    from app.catalog import Catalog
+    from app.config import settings
+    from app.duplicate_search import DuplicateSearchController
+
+    settings().setValue("duplicates/max_verify_pairs", 3)
+    ctrl = DuplicateSearchController(Catalog(tmp_path / "c.db"), str(tmp_path / "t"))
+    pairs = [(f"a{i}", f"b{i}", float(i)) for i in range(10)]
+    with caplog.at_level(logging.WARNING, logger="app.duplicate_search"):
+        for _ in range(5):
+            ctrl._limit_verified(pairs)
+    assert sum("результат частичный" in r.message for r in caplog.records) == 1
+
+
 def test_verify_pair_limit_trims_results(tmp_path):
     """Лимит пар удерживает partial-кэш и время этапа В в разумных пределах."""
     from app.catalog import Catalog

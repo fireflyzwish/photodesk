@@ -196,6 +196,7 @@ class DuplicateSearchController(QObject):
         self._searching = True
         self._persisted_pairs.clear()
         self._ann_candidates: set[tuple[str, str]] | None = None
+        self._limit_warned = False
         self._last_checkpoint = 0.0
         try:
             self._checkpoint_interval = max(1.0, float(config.checkpoint_interval))
@@ -469,11 +470,13 @@ class DuplicateSearchController(QObject):
             key: value for key, value in self.pair_pct.items()
             if key in allowed or (key[1], key[0]) in allowed
         }
-        logger.warning(
-            "Этап Б: пар %d → %d (лимит duplicates/max_verify_pairs) — результат частичный",
-            before, len(verified),
-        )
-        self._emit_phase("Этап Б: результат ограничен лимитом пар (см. настройки)")
+        if not getattr(self, "_limit_warned", False):
+            self._limit_warned = True
+            logger.warning(
+                "Этап Б: пар %d → %d (лимит duplicates/max_verify_pairs) — результат частичный",
+                before, len(verified),
+            )
+            self._emit_phase("Этап Б: результат ограничен лимитом пар (см. настройки)")
         return verified
 
     def _checkpoint(self, pairs, pending: bool = False) -> None:
@@ -926,6 +929,7 @@ class DuplicateSearchController(QObject):
             if time.monotonic() - last_emit >= 0.5:
                 last_emit = time.monotonic()
                 self._emit_progress(done, total, self._progress_text(done, total, started, "фоллбэк"))
+                fallback_verified = self._limit_verified(fallback_verified)
                 self._checkpoint(fallback_verified, pending=True)
 
         logger.info("Этап Б-2 (fallback): добавлено %d пар", len(fallback_verified))
