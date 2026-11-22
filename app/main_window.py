@@ -32,6 +32,7 @@ from app.backup_service import BackupService
 from app.catalog import Catalog
 from app.config import as_int, settings
 from app.coordinators_background import BackgroundCoordinatorMixin
+from app.coordinators_keys import KeyShortcutsMixin
 from app.coordinators_library import LibraryStateMixin
 from app.coordinators_maintenance import (
     CleanupReportDialog as CleanupReportDialog,  # re-export для тестов/внешнего API
@@ -73,7 +74,8 @@ AUTO_SCAN_INTERVAL_MS = 10 * 60 * 1000  # период фонового обно
 
 
 class MainWindow(
-    BackgroundCoordinatorMixin, MaintenanceMixin, LibraryStateMixin, MainWindowUIMixin, QMainWindow
+    BackgroundCoordinatorMixin, MaintenanceMixin, LibraryStateMixin,
+    MainWindowUIMixin, KeyShortcutsMixin, QMainWindow,
 ):
     orphanThumbsRemoved = Signal(int)  # фоновая уборка кэша миниатюр: сколько удалено
 
@@ -267,6 +269,7 @@ class MainWindow(
         self._build_menu()
         self._build_ui()
         self._restore_state()
+        self._install_key_shortcuts()
         saved_theme = self.settings.value("theme", "dark")
         if saved_theme in ("dark", "light"):
             self._set_theme(saved_theme)
@@ -694,7 +697,9 @@ class MainWindow(
             logger.debug("could not open %s in explorer", path, exc_info=True)
 
     def _delete_selected(self):
-        paths = self._selected_photo_paths()
+        self._delete_paths(self._selected_photo_paths())
+
+    def _delete_paths(self, paths: list[str]):
         if not paths:
             return
         reply = QMessageBox.question(

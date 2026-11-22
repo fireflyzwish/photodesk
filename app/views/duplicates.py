@@ -22,7 +22,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -753,11 +753,6 @@ class DuplicatesPage(QWidget):
         self._del_btn = QPushButton("В Корзину (0)")
         self._del_btn.setEnabled(False)
         btn_box.addWidget(self._del_btn)
-        # Del удаляет отмеченные файлы — как в файловом менеджере. Само
-        # удаление остаётся подтверждаемым через _delete_checked.
-        self._del_shortcut = QShortcut(QKeySequence.Delete, self)
-        self._del_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
-        self._del_shortcut.activated.connect(self._delete_checked)
         left_l.addLayout(btn_box)
         splitter.addWidget(left)
 
@@ -820,7 +815,9 @@ class DuplicatesPage(QWidget):
         self._grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._grid.customContextMenuRequested.connect(self._on_grid_context_menu)
         self._grid_model.thumbRequested.connect(self._on_thumb_requested)
-        self._btn_search.clicked.connect(self._start_search)
+        # Повторный клик по «Найти» должен запускать поиск заново, а не
+        # молча возвращаться к уже сохранённому кэшу.
+        self._btn_search.clicked.connect(lambda: self._start_search(force=True))
         self._mark_btn.clicked.connect(self._mark_all_in_group)
         self._unmark_btn.clicked.connect(self._unmark_all)
         self._del_btn.clicked.connect(self._delete_checked)
@@ -1394,13 +1391,13 @@ class DuplicatesPage(QWidget):
         self._thread = _BackgroundThread(target, args)
         self._thread.start()
 
-    def _start_search(self, rebuild: bool = False):
+    def _start_search(self, rebuild: bool = False, force: bool = False):
         if self.searching:
             return
-        # Если есть актуальный кэш — использовать его, без перепоиска.
-        # Частичный кэш прерванного поиска не считается: «Найти» должен
-        # довести поиск до конца, а не показать те же незавершённые группы.
-        if not rebuild and self._load_cached_results(allow_partial=False):
+        # Кэш показываем только при автоматическом входе/смене параметров.
+        # Явный клик «Найти» (force=True) обязан запустить поиск заново —
+        # иначе повторное нажатие выглядело как неработающая кнопка.
+        if not rebuild and not force and self._load_cached_results(allow_partial=False):
             return
         self._start_new_search(rebuild=rebuild)
 

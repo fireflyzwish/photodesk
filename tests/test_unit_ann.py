@@ -140,16 +140,49 @@ def test_large_stage_a_uses_ann_instead_of_pHash_buckets(tmp_path, monkeypatch, 
     assert "pHash" in caplog.text and "ANN" in caplog.text
 
 
-def test_del_shortcut_calls_delete(tmp_path, monkeypatch):
-    """Del в дубликатах удаляет отмеченное (с подтверждением в слоте)."""
+def test_find_button_force_restarts_search(tmp_path, monkeypatch):
+    """Повторный клик «Найти» запускает поиск, а не показывает старый кэш."""
     from app.catalog import Catalog
     from app.views.duplicates import DuplicatesPage
 
     page = DuplicatesPage(Catalog(tmp_path / "c.db"), str(tmp_path / "t"))
-    called: list[int] = []
-    monkeypatch.setattr(page, "_delete_checked", lambda: called.append(1))
-    page._del_shortcut.activated.emit()
-    assert called == [1]
+    started: list[bool] = []
+    monkeypatch.setattr(
+        page, "_start_new_search", lambda rebuild=False: started.append(rebuild)
+    )
+    monkeypatch.setattr(page, "_load_cached_results", lambda **kwargs: True)
+    page._start_search()
+    assert started == []  # кэш использован
+    page._start_search(force=True)
+    assert started == [False]  # явный клик запустил поиск заново
+
+
+def test_keys_dispatch_in_all_modes(tmp_path, monkeypatch):
+    """Del/Left/Right работают и в библиотеке, и в просмотрщике, и в дубликатах."""
+    from app.main_window import MainWindow
+
+    win = MainWindow(tmp_path / "data")
+    win.show()
+    try:
+        assert len(win._key_shortcuts) == 6
+        calls: list[object] = []
+        monkeypatch.setattr(win, "_delete_selected", lambda: calls.append("del"))
+        win._key_delete()
+        assert calls[-1] == "del"
+
+        win.pages.setCurrentWidget(win.photo_page)
+        monkeypatch.setattr(win.photo_page, "navigate", lambda d: calls.append(("nav", d)))
+        win._key_right()
+        win._key_left()
+        assert calls[-2:] == [("nav", 1), ("nav", -1)]
+
+        win._open_duplicates()
+        page = win._dup_page
+        monkeypatch.setattr(page, "_delete_checked", lambda: calls.append("dup-del"))
+        win._key_delete()
+        assert calls[-1] == "dup-del"
+    finally:
+        win.close()
 
 
 def test_ui_explains_adaptive_threshold(tmp_path):
