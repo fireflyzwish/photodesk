@@ -664,6 +664,9 @@ class DuplicateSearchController(QObject):
                     paths=paths,
                     loader=self._embedding if self._lazy_semantic else None,
                     cancel=self._cancel.is_set,
+                    progress=lambda done, total: self._emit_progress(
+                        done, total, "ANN: построение индекса"
+                    ),
                 )
                 self._ann_candidates = phash_pairs
             candidates |= phash_pairs
@@ -814,6 +817,9 @@ class DuplicateSearchController(QObject):
                     paths=paths,
                     loader=self._embedding if self._lazy_semantic else None,
                     cancel=self._cancel.is_set,
+                    progress=lambda done, total: self._emit_progress(
+                        done, total, "ANN: построение индекса"
+                    ),
                 )
             todo = [p for p in candidates if p not in checked]
             logger.info(

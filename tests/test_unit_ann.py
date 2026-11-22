@@ -85,6 +85,38 @@ def test_large_library_adaptive_threshold(tmp_path, caplog):
     assert "порог поднят" in caplog.text
 
 
+def test_ann_reports_progress_and_keeps_partial_on_cancel():
+    """Отмена во время ANN не должна превращать результат в ноль."""
+    rng = np.random.default_rng(9)
+    base = rng.normal(size=424).astype(np.float32)
+    embeddings = {}
+    for i in range(120):
+        v = (base + rng.normal(scale=0.05, size=424)).astype(np.float32)
+        v /= np.linalg.norm(v)
+        embeddings[f"p{i:03d}"] = v
+
+    bands_seen: list[int] = []
+
+    def progress(done, total):
+        bands_seen.append(done)
+
+    full = ann_candidates(embeddings, progress=progress)
+    assert full and len(bands_seen) == 16
+
+    state = {"bands": 0}
+
+    def cancel_after_two():
+        return state["bands"] >= 2
+
+    def counting(done, total):
+        state["bands"] = done
+
+    partial = ann_candidates(
+        embeddings, cancel=cancel_after_two, progress=counting
+    )
+    assert partial, "при отмене после 2 полос должны остаться найденные пары"
+
+
 def test_large_stage_a_uses_ann_instead_of_pHash_buckets(tmp_path, monkeypatch, caplog):
     """Этап А на 900k хешей не должен делать миллиарды сравнений в Python."""
     import logging

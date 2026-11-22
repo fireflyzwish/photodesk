@@ -37,6 +37,7 @@ def ann_candidates(
     max_pairs: int = DEFAULT_MAX_PAIRS,
     max_bucket: int = DEFAULT_MAX_BUCKET,
     cancel=None,
+    progress=None,
 ) -> set[tuple[str, str]]:
     """Кандидаты на похожесть — пары путей, попавшие в общую LSH-полосу.
 
@@ -87,7 +88,7 @@ def ann_candidates(
     per_band_budget = max(1, max_pairs // bands)
     for band in range(bands):
         if cancel is not None and cancel():
-            return set()
+            break
         block = codes[:, band * bits:(band + 1) * bits]
         # Одно целое число на строку: packbits с axis=1 при bits=12 даёт
         # два байта на строку и ломает соответствие с order/bucket.
@@ -126,6 +127,8 @@ def ann_candidates(
             accumulated += add
             if band_used >= per_band_budget or accumulated >= max_pairs:
                 break
+        if progress is not None:
+            progress(band + 1, bands)
 
     if truncated:
         logger.warning(
