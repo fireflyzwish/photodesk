@@ -125,11 +125,18 @@ def group_by_time_window(
 
 
 def burst_candidate_pairs(
-    items: list[tuple[str, float]], window_s: float = BURST_WINDOW_S
+    items: list[tuple[str, float]], window_s: float = BURST_WINDOW_S,
+    max_group: int = 500,
 ) -> set[tuple[str, str]]:
-    """Все пары внутри burst-окон (каждая пара — кортеж (a, b), a < b)."""
+    """Все пары внутри burst-окон (каждая пара — кортеж (a, b), a < b).
+
+    `max_group` ограничивает размер одного окна: если у тысяч файлов нет
+    EXIF и время одинаковое, наивный обход дал бы миллиарды пар.
+    """
     pairs: set[tuple[str, str]] = set()
     for group in group_by_time_window(items, window_s):
+        if len(group) > max_group:
+            group = group[:max_group]
         for i in range(len(group)):
             for j in range(i + 1, len(group)):
                 a, b = group[i], group[j]

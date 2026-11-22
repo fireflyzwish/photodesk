@@ -22,6 +22,7 @@ from itertools import islice
 import numpy as np
 from PySide6.QtCore import QObject, Signal
 
+from app.ann import ann_candidates
 from app.catalog import Catalog
 from app.features import FeatureStore
 from app.hashindex import format_dhash
@@ -183,6 +184,7 @@ class DuplicateSearchController(QObject):
         self._pause.set()
         self._searching = True
         self._persisted_pairs.clear()
+        self._ann_candidates: set[tuple[str, str]] | None = None
         self._last_checkpoint = 0.0
         try:
             self._checkpoint_interval = max(1.0, float(config.checkpoint_interval))
@@ -637,18 +639,44 @@ class DuplicateSearchController(QObject):
         """Этап А: пары-кандидаты по pHash и временным окнам."""
         candidates: set[tuple[str, str]] = set()
 
-        # pHash пары
+        # pHash пары. На больших библиотеках попарный обход внутри 256 бакетов
+        # даёт ~1.6 млрд сравнений в Python и «вешает» этап А на часы —
+        # используем тот же ANN, что и на этапе Б, и переиспользуем результат.
         phashes = {r["path"]: r["phash"] for r in items if r["phash"]}
         phash_pairs: set[tuple[str, str]] = set()
+        self._ann_candidates = None
         if phashes:
-            tol = IDENTICAL_PHASH_TOLERANCE if config.mode == SEARCH_MODE_IDENTICAL else config.phash_tolerance
-            phash_pairs = phash_candidate_pairs(phashes, tolerance=tol)
-            candidates |= phash_pairs
-            self._emit_progress(len(candidates), 0, f"pHash: {len(phash_pairs)} пар")
+            if len(phashes) <= 5_000:
+                tol = IDENTICAL_PHASH_TOLERANCE if config.mode == SEARCH_MODE_IDENTICAL else config.phash_tolerance
+                phash_pairs = phash_candidate_pairs(phashes, tolerance=tol)
+            else:
 
-        # Временные окна (burst)
+                logger.warning(
+                    "Большая библиотека (%d хешей): pHash-бакетинг заменён ANN",
+                    len(phashes),
+                )
+                paths = list(phashes)
+                phash_pairs = ann_candidates(
+                    None if self._lazy_semantic else {
+                        r["path"]: r["embedding"] for r in items
+                        if r["embedding"] is not None
+                    },
+                    paths=paths,
+                    loader=self._embedding if self._lazy_semantic else None,
+                    cancel=self._cancel.is_set,
+                )
+                self._ann_candidates = phash_pairs
+            candidates |= phash_pairs
+            self._emit_progress(len(candidates), 0, f"pHash/ANN: {len(phash_pairs)} пар")
+
+        # Временные окна (burst). На больших библиотеках один тайм-окон может
+        # содержать десятки тысяч файлов (нет EXIF → mtime) и дать миллиарды
+        # пар; похожие кадры в любом случае найдёт ANN по эмбеддингам.
         timed = [(r["path"], r["exif_dt"] or r["mtime"] or 0) for r in items]
-        burst_pairs = burst_candidate_pairs(timed, window_s=config.burst_window_s)
+        if len(items) <= 20_000:
+            burst_pairs = burst_candidate_pairs(timed, window_s=config.burst_window_s)
+        else:
+            burst_pairs = set()
         candidates |= burst_pairs
         self._emit_progress(len(candidates), 0, f"+burst: {len(burst_pairs)} пар")
 
@@ -775,14 +803,18 @@ class DuplicateSearchController(QObject):
                 if ((a, b) if a < b else (b, a)) not in checked
             ]
         else:
-            from app.ann import ann_candidates
 
-            candidates = ann_candidates(
-                embeddings if not self._lazy_semantic else None,
-                paths=paths,
-                loader=self._embedding if self._lazy_semantic else None,
-                cancel=self._cancel.is_set,
-            )
+            cached_ann = getattr(self, "_ann_candidates", None)
+            if cached_ann is not None:
+                # Уже посчитано на этапе А — не тратим минуты на повтор
+                candidates = cached_ann
+            else:
+                candidates = ann_candidates(
+                    embeddings if not self._lazy_semantic else None,
+                    paths=paths,
+                    loader=self._embedding if self._lazy_semantic else None,
+                    cancel=self._cancel.is_set,
+                )
             todo = [p for p in candidates if p not in checked]
             logger.info(
                 "Этап Б-2: ANN-кандидатов %d пар из %d эмбеддингов", len(todo), len(paths)

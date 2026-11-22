@@ -85,6 +85,29 @@ def test_large_library_adaptive_threshold(tmp_path, caplog):
     assert "порог поднят" in caplog.text
 
 
+def test_large_stage_a_uses_ann_instead_of_pHash_buckets(tmp_path, monkeypatch, caplog):
+    """Этап А на 900k хешей не должен делать миллиарды сравнений в Python."""
+    import logging
+
+    from app.catalog import Catalog
+    from app.duplicate_search import DuplicateSearchController, SearchConfig
+
+    ctrl = DuplicateSearchController(Catalog(tmp_path / "c.db"), str(tmp_path / "t"))
+    ctrl._lazy_semantic = True
+    items = [
+        {"path": f"/p/{i}.jpg", "phash": "abcdef0123456789", "embedding": None,
+         "exif_dt": 0.0, "mtime": 1}
+        for i in range(6000)
+    ]
+    monkeypatch.setattr(
+        "app.duplicate_search.ann_candidates", lambda *a, **k: {("/p/1.jpg", "/p/2.jpg")}
+    )
+    with caplog.at_level(logging.WARNING, logger="app.duplicate_search"):
+        pairs = ctrl._stage_a_candidates(items, SearchConfig())
+    assert ("/p/1.jpg", "/p/2.jpg") in pairs
+    assert "pHash-бакетинг заменён ANN" in caplog.text
+
+
 def test_ui_explains_adaptive_threshold(tmp_path):
     """После поиска пользователь видит, почему порог стал строже."""
     from types import SimpleNamespace
