@@ -366,6 +366,14 @@ def open_settings(host) -> None:
     knn_spin.setRange(4, 128)
     knn_spin.setValue(as_int(host.settings.value("duplicates/knn_k", 16), 16))
     form_row(ann_form, "Соседей:", knn_spin)
+
+    verify_spin = QSpinBox()
+    verify_spin.setObjectName("maxVerifyPairsSpin")
+    verify_spin.setRange(0, 1_000_000)
+    verify_spin.setSingleStep(10_000)
+    verify_spin.setSpecialValueText("без ограничения")
+    verify_spin.setValue(as_int(host.settings.value("duplicates/max_verify_pairs", 150_000), 150_000))
+    form_row(ann_form, "Пар на проверку:", verify_spin)
     db_layout.addLayout(ann_form)
 
     separator(db_layout)
@@ -593,6 +601,7 @@ def open_settings(host) -> None:
         host.settings.setValue("hash/rebuild_only_new", host._hash_rebuild_new_cb.isChecked())
         host.settings.setValue("duplicates/search_backend", backend_combo.currentData())
         host.settings.setValue("duplicates/knn_k", knn_spin.value())
+        host.settings.setValue("duplicates/max_verify_pairs", verify_spin.value())
 
         # database auto-optimize
         host.settings.setValue("db/auto_optimize", auto_opt_cb.isChecked())

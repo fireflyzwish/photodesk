@@ -32,9 +32,16 @@ from app.perceptual import (
     BURST_WINDOW_S,
     burst_candidate_pairs,
     compute_phash,
+    hamming_distance_hex,
     phash_candidate_pairs,
     phash_candidate_pairs_numpy,
 )
+
+# Пары с таким pHash-расстоянием — почти точные копии: ORB-верификация
+# для них избыточна и просто умножает время работы на миллионы.
+NEAR_DUP_PHASH = 10
+# Сколько пар максимально передавать в этап В (ORB) и хранить в partial-кэше.
+DEFAULT_MAX_VERIFY_PAIRS = 150_000
 from app.semantic import (
     EMBEDDING_VERSION,
     FACE_IOU_THRESHOLD,
@@ -308,9 +315,27 @@ class DuplicateSearchController(QObject):
                 self._replace_partial_pairs(semantic_pairs)
                 return
 
+            # pHash известен до этапа В: близкие пары — почти точные копии,
+            # их не нужно гнать через дорогой ORB/Haar/RANSAC.
+            self.phash_by_path = {
+                r["path"]: r["phash"] for r in semantic_items if r.get("phash")
+            }
+            direct_pairs: list[tuple[str, str, float, dict]] = []
+            need_verify: list[tuple[str, str, float]] = []
+            for a, b, sim in semantic_pairs:
+                ha, hb = self.phash_by_path.get(a), self.phash_by_path.get(b)
+                if ha and hb and hamming_distance_hex(ha, hb) <= NEAR_DUP_PHASH:
+                    direct_pairs.append((a, b, sim, {"semantic": sim, "phash_direct": True}))
+                else:
+                    need_verify.append((a, b, sim))
+            logger.info(
+                "Этап В: %d пар по pHash (без ORB), %d на геометрию",
+                len(direct_pairs), len(need_verify),
+            )
+
             # 4. Этап В: геометрическая верификация (ORB + RANSAC + лица)
             self._emit_phase("Этап В: геометрическая верификация…")
-            verified_pairs = self._stage_c_verify(semantic_pairs, config)
+            verified_pairs = direct_pairs + self._stage_c_verify(need_verify, config)
             self._pause.wait()
             if self._cancel.is_set():
                 # Сохраняем верифицированные пары перед выходом
@@ -318,7 +343,6 @@ class DuplicateSearchController(QObject):
                 return
 
             # 5. Кластеризация в группы
-            self.phash_by_path = {r["path"]: r["phash"] for r in semantic_items if r.get("phash")}
             groups = self._cluster(verified_pairs, semantic_items, config)
             self.similar_groups = groups
             self.exact_groups = [g for g in groups if self._is_exact_group(g)]
@@ -421,6 +445,36 @@ class DuplicateSearchController(QObject):
         self._persisted_pairs.clear()
         self._last_checkpoint = 0.0
         self._save_partial_pairs(pairs)
+
+    def _limit_verified(self, verified: list[tuple[str, str, float]]) -> list[tuple[str, str, float]]:
+        """Ограничить число пар, уходящих в ORB и partial-кэш.
+
+        Без этого на большой библиотеке семантика пропускала 13 млн пар:
+        база разрасталась до десятков ГБ, а этап В стал бы невыполнимым.
+        Оставляем самые сильные пары и честно пишем в лог/UI, что результат
+        ограничен настройкой.
+        """
+        from app.config import settings
+
+        try:
+            limit = int(str(settings().value("duplicates/max_verify_pairs", DEFAULT_MAX_VERIFY_PAIRS)))
+        except ValueError:
+            limit = DEFAULT_MAX_VERIFY_PAIRS
+        if limit <= 0 or len(verified) <= limit:
+            return verified
+        before = len(verified)
+        verified = sorted(verified, key=lambda item: item[2], reverse=True)[:limit]
+        allowed = {(a, b) for a, b, _ in verified}
+        self.pair_pct = {
+            key: value for key, value in self.pair_pct.items()
+            if key in allowed or (key[1], key[0]) in allowed
+        }
+        logger.warning(
+            "Этап Б: пар %d → %d (лимит duplicates/max_verify_pairs) — результат частичный",
+            before, len(verified),
+        )
+        self._emit_phase("Этап Б: результат ограничен лимитом пар (см. настройки)")
+        return verified
 
     def _checkpoint(self, pairs, pending: bool = False) -> None:
         """Периодически (не чаще ``checkpoint_interval``) сохранять пары.
@@ -757,8 +811,10 @@ class DuplicateSearchController(QObject):
             if time.monotonic() - last_emit >= 0.5:
                 last_emit = time.monotonic()
                 self._emit_progress(done, total, self._progress_text(done, total, started, "семантика"))
+                verified = self._limit_verified(verified)
                 self._checkpoint(verified, pending=True)
 
+        verified = self._limit_verified(verified)
         self._emit_progress(done, total, f"семантика: {len(verified)} пар")
         logger.info("Этап Б: %d/%d пар прошли семантический порог", len(verified), total)
 

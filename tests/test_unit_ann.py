@@ -195,6 +195,22 @@ def test_find_button_force_restarts_search(tmp_path, monkeypatch):
     assert started == [False]  # явный клик запустил поиск заново
 
 
+def test_verify_pair_limit_trims_results(tmp_path):
+    """Лимит пар удерживает partial-кэш и время этапа В в разумных пределах."""
+    from app.catalog import Catalog
+    from app.config import settings
+    from app.duplicate_search import DuplicateSearchController
+
+    settings().setValue("duplicates/max_verify_pairs", 3)
+    ctrl = DuplicateSearchController(Catalog(tmp_path / "c.db"), str(tmp_path / "t"))
+    pairs = [(f"a{i}", f"b{i}", float(i)) for i in range(10)]
+    ctrl.pair_pct = {(a, b): s for a, b, s in pairs}
+    limited = ctrl._limit_verified(pairs)
+    assert len(limited) == 3
+    assert [p[2] for p in limited] == [9.0, 8.0, 7.0]
+    assert len(ctrl.pair_pct) == 3
+
+
 def test_keys_dispatch_in_all_modes(tmp_path, monkeypatch):
     """Del/Left/Right работают и в библиотеке, и в просмотрщике, и в дубликатах."""
     from app.main_window import MainWindow
