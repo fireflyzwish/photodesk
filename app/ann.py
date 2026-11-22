@@ -10,10 +10,19 @@
 from __future__ import annotations
 
 import logging
+import os
 
 import numpy as np
 
 logger = logging.getLogger(__name__)
+
+
+def _env_limit(name: str, default: int) -> int:
+    """0 = без ограничения (пользователь готов ждать и выделять память)."""
+    try:
+        return max(0, int(os.environ.get(name, str(default))))
+    except ValueError:
+        return default
 
 # Больше бит на полосу = меньше размер бакета. Реальные эмбеддинги сильно
 # кластеризованы, поэтому 8-битные полосы давали гигантские бакеты и 18 ГБ RSS.
@@ -22,8 +31,8 @@ DEFAULT_BITS = 8
 DEFAULT_SEED = 42
 # Жёсткие предохранители: память не должна расти пропорционально n².
 # Замер на 20k реальных эмбеддингов: 2 млн кандидатов за ~2 с, 532 МБ RSS.
-DEFAULT_MAX_PAIRS = 10_000_000
-DEFAULT_MAX_BUCKET = 8192
+DEFAULT_MAX_PAIRS = _env_limit("PHOTODESK_ANN_MAX_PAIRS", 20_000_000)
+DEFAULT_MAX_BUCKET = _env_limit("PHOTODESK_ANN_MAX_BUCKET", 16384)
 
 
 def ann_candidates(

@@ -397,6 +397,38 @@ def test_settings_dialog_alignment_and_dependent_fields(tmp_path, monkeypatch):
         win.close()
 
 
+def test_settings_choose_search_backend(tmp_path, monkeypatch):
+    """Выбор ANN-алгоритма сохраняется в настройках."""
+    from app.main_window import MainWindow
+    from PySide6.QtWidgets import QComboBox, QDialog, QMessageBox, QSpinBox
+
+    win = MainWindow(tmp_path / "data")
+    captured: dict = {}
+    # диалог сравнения путей данных в тесте не нужен (иначе модальный цикл)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+
+    def fake_exec(dialog):
+        captured["dialog"] = dialog
+        dialog.show()
+        app.processEvents()
+        combo = dialog.findChild(QComboBox, "searchBackendCombo")
+        spin = dialog.findChild(QSpinBox, "searchKnnSpin")
+        assert combo is not None and spin is not None
+        idx = combo.findData("faiss")
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+        spin.setValue(24)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(QDialog, "exec", fake_exec)
+    try:
+        win._open_settings()
+        assert str(win.settings.value("duplicates/search_backend")) == "faiss"
+        assert int(win.settings.value("duplicates/knn_k")) == 24
+    finally:
+        win.close()
+
+
 def test_carousel_arrows_are_visible_in_dark_theme(tmp_path):
     """Стандартные стрелки Qt чёрные и не видны на тёмной панели."""
     from app import theme

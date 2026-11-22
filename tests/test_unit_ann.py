@@ -15,6 +15,25 @@ from PySide6.QtWidgets import QApplication
 app = QApplication.instance() or QApplication([])
 
 
+def test_topk_backends_find_neighbours():
+    """HNSW/FAISS/LSH возвращают пары ближайших векторов."""
+    from app.vector_search import available_backends, topk_pairs
+
+    rng = np.random.default_rng(21)
+    base = rng.normal(size=424).astype(np.float32)
+    paths, vectors = [], []
+    for i in range(80):
+        v = (base + rng.normal(scale=0.05, size=424)).astype(np.float32)
+        v /= np.linalg.norm(v)
+        paths.append(f"p{i:03d}")
+        vectors.append(v)
+    lookup = dict(zip(paths, vectors, strict=False))
+
+    for backend in available_backends():
+        pairs = topk_pairs(paths, lambda p: lookup[p], backend=backend, k=8)
+        assert pairs, f"{backend} не нашёл соседей"
+
+
 def test_ann_recovers_similar_cluster():
     """Похожие векторы должны попадать в кандидаты с высокой полнотой."""
     rng = np.random.default_rng(7)
@@ -67,8 +86,8 @@ def test_ann_works_with_lazy_loader(tmp_path):
     assert calls <= len(vectors)
 
 
-def test_large_library_adaptive_threshold(tmp_path, caplog):
-    """На больших библиотеках мягкий порог 0.85 заменяется на 0.95."""
+def test_large_library_keeps_user_threshold(tmp_path):
+    """Порог пользователя больше не поднимается принудительно."""
     import numpy as np
     from app.catalog import Catalog
     from app.duplicate_search import DuplicateSearchController, SearchConfig
@@ -80,9 +99,8 @@ def test_large_library_adaptive_threshold(tmp_path, caplog):
          "phash": "abcd"}
         for i in range(3)
     ]
-    with caplog.at_level("WARNING", logger="app.duplicate_search"):
-        ctrl._stage_b_semantic(items, set(), SearchConfig(semantic_threshold=0.85))
-    assert "порог поднят" in caplog.text
+    result = ctrl._stage_b_semantic(items, set(), SearchConfig(semantic_threshold=0.85))
+    assert result == []
 
 
 def test_ann_reports_progress_and_keeps_partial_on_cancel():

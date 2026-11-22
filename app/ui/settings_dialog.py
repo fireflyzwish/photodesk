@@ -341,6 +341,35 @@ def open_settings(host) -> None:
 
     separator(db_layout)
 
+    # --- Поиск дубликатов: выбор ANN-бэкенда ---
+    section_title(db_layout, "Поиск дубликатов")
+    from app.vector_search import available_backends
+
+    backend_names = {
+        "hnsw": "HNSW (рекомендуется)",
+        "faiss": "FAISS",
+        "lsh": "LSH (без зависимостей)",
+    }
+    backend_combo = QComboBox()
+    backend_combo.setObjectName("searchBackendCombo")
+    saved_backend = str(host.settings.value("duplicates/search_backend", "hnsw"))
+    for name in available_backends():
+        backend_combo.addItem(backend_names.get(name, name), name)
+    idx = backend_combo.findData(saved_backend)
+    if idx >= 0:
+        backend_combo.setCurrentIndex(idx)
+    ann_form = form_layout()
+    form_row(ann_form, "Алгоритм:", backend_combo)
+
+    knn_spin = QSpinBox()
+    knn_spin.setObjectName("searchKnnSpin")
+    knn_spin.setRange(4, 128)
+    knn_spin.setValue(as_int(host.settings.value("duplicates/knn_k", 16), 16))
+    form_row(ann_form, "Соседей:", knn_spin)
+    db_layout.addLayout(ann_form)
+
+    separator(db_layout)
+
     # --- Действия (тяжёлые и деструктивные) ---
     section_title(db_layout, "Действия")
     db_actions = QHBoxLayout()
@@ -562,6 +591,8 @@ def open_settings(host) -> None:
         if host._hash_chk.isChecked() != host._hash_enabled():
             host._on_hash_toggled(host._hash_chk.isChecked())
         host.settings.setValue("hash/rebuild_only_new", host._hash_rebuild_new_cb.isChecked())
+        host.settings.setValue("duplicates/search_backend", backend_combo.currentData())
+        host.settings.setValue("duplicates/knn_k", knn_spin.value())
 
         # database auto-optimize
         host.settings.setValue("db/auto_optimize", auto_opt_cb.isChecked())

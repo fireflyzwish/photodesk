@@ -665,17 +665,24 @@ class DuplicateSearchController(QObject):
                     len(phash_pairs),
                 )
                 paths = list(phashes)
-                ann_pairs = ann_candidates(
-                    None if self._lazy_semantic else {
-                        r["path"]: r["embedding"] for r in items
-                        if r["embedding"] is not None
-                    },
-                    paths=paths,
-                    loader=self._embedding if self._lazy_semantic else None,
-                    cancel=self._cancel.is_set,
-                    progress=lambda done, total: self._emit_progress(
-                        done, total, "ANN: построение индекса"
+                from app.config import settings as get_settings
+                from app.vector_search import topk_pairs
+
+                cfg = get_settings()
+                backend = str(cfg.value("duplicates/search_backend", "hnsw"))
+                k = int(str(cfg.value("duplicates/knn_k", 16)))
+                self._emit_progress(0, 100, f"ANN-индекс: {backend}")
+                ann_pairs = topk_pairs(
+                    paths,
+                    self._embedding if self._lazy_semantic else (
+                        lambda p: next(
+                            (r["embedding"] for r in items
+                             if r["path"] == p and r["embedding"] is not None),
+                            None,
+                        )
                     ),
+                    backend=backend,
+                    k=k,
                 )
                 self._ann_candidates = ann_pairs
                 phash_pairs |= ann_pairs
@@ -717,14 +724,11 @@ class DuplicateSearchController(QObject):
         # физически не обходимых. Для больших библиотек используем строгий
         # порог 0.95: остаются реальные варианты одного кадра, а ANN держит
         # полноту >0.98.
+        # Порог из ползунка пользователя — без принудительного ужесточения.
+        # Пользователь сознательно выбирает мягкий результат и готов ждать,
+        # поэтому «защита от большого числа пар» больше не может менять
+        # semantics поиска.
         threshold = config.semantic_threshold
-        if self._lazy_semantic and threshold < 0.90:
-            logger.warning(
-                "Большая библиотека (%d записей): семантический порог поднят "
-                "%.2f → 0.90, иначе число пар необъятно",
-                len(items), threshold,
-            )
-            threshold = 0.90
         verified: list[tuple[str, str, float]] = []
 
         pairs = list(candidate_pairs)
