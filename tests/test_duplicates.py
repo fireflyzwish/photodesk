@@ -1166,8 +1166,12 @@ def test_similarity_scores_persisted():
     cat2.save_duplicate_cache(None, 7, True, sig2, [], [[str(c), str(d)]], None)
     page2_legacy = DuplicatesPage(cat2, os.path.join(tmp, "thumbs3"))
     check(
-        not page2_legacy._load_cached_results(),
-        "legacy-кэш без оценок не подменяет поиск (нужен пересчёт)",
+        page2_legacy._load_cached_results(),
+        "legacy-кэш без оценок теперь показывается (оценка неизвестна, не 0 %)",
+    )
+    check(
+        [frozenset(g) for g in page2_legacy.similar_groups] == [frozenset({str(c), str(d)})],
+        "группа из legacy-кэша видна пользователю",
     )
     page2_legacy._stop_search()
     page._stop_search()
