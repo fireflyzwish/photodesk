@@ -195,6 +195,19 @@ def test_find_button_force_restarts_search(tmp_path, monkeypatch):
     assert started == [False]  # явный клик запустил поиск заново
 
 
+def test_cluster_splits_giant_connected_component(tmp_path):
+    """Цепочка из 50 похожих фото не должна стать одной группой."""
+    from app.catalog import Catalog
+    from app.duplicate_search import DuplicateSearchController, SearchConfig
+
+    ctrl = DuplicateSearchController(Catalog(tmp_path / "c.db"), str(tmp_path / "t"))
+    pairs = [(f"p{i:03d}", f"p{i+1:03d}", 0.95, {}) for i in range(49)]
+    groups = ctrl._cluster(pairs, [], SearchConfig())
+    assert len(groups) > 1
+    assert max(len(g) for g in groups) <= 12
+    assert sum(len(g) for g in groups) == 50
+
+
 def test_rescued_cache_without_scores_is_visible(tmp_path, monkeypatch):
     """Группы без сохранённого процента не должны исчезать при показе."""
     from app.catalog import Catalog

@@ -40,6 +40,10 @@ from app.perceptual import (
 # Пары с таким pHash-расстоянием — почти точные копии: ORB-верификация
 # для них избыточна и просто умножает время работы на миллионы.
 NEAR_DUP_PHASH = 10
+# Ограничение размера группы: связный компонент из top-K рёбер может
+# вырасти до десятков тысяч фото (A~B, B~C, ...). Реальные дубликаты —
+# компактные кластеры, поэтому компонент разрезается на куски.
+MAX_GROUP_SIZE = 12
 # Сколько пар максимально передавать в этап В (ORB) и хранить в partial-кэше.
 DEFAULT_MAX_VERIFY_PAIRS = 150_000
 from app.semantic import (
@@ -1071,12 +1075,11 @@ class DuplicateSearchController(QObject):
     def _cluster(
         self, verified_pairs: list[tuple[str, str, float, dict]], items: list[dict], config: SearchConfig
     ) -> list[list[str]]:
-        """Кластеризация подтверждённых пар в группы вокруг эталона.
+        """Кластеризация подтверждённых пар в компактные группы.
 
-        Группа — вся связная компонента. Эталон (вершина с максимальной
-        степенью) используется только для порядка. Раньше в группу брались
-        лишь прямые соседи эталона: в цепочке A–B–C–D с центром B участник D
-        молча терялся и больше не попадал в результаты.
+        Связный компонент разрезается на куски не больше MAX_GROUP_SIZE:
+        top-K рёбра легко связывают десятки тысяч фото в один «дубликат».
+        Внутри куска сначала идёт эталон, затем соседи по убыванию оценки.
         """
         adj: dict[str, dict[str, float]] = defaultdict(dict)
         for a, b, score, _meta in verified_pairs:
@@ -1104,10 +1107,22 @@ class DuplicateSearchController(QObject):
                         seen.add(w)
                         stack.append(w)
 
-            # Выбираем эталон: вершина с максимальной степенью в компоненте
-            center = max(comp, key=lambda v: len(adj[v]))
-            group = [center] + sorted(w for w in comp if w != center)
-            groups.append(group)
+            # Разрезаем компонент на компактные кластеры вокруг эталонов:
+            # полный BFS давал бы один «дубликат» на 97 тыс. файлов.
+            unassigned = set(comp)
+            while unassigned:
+                center = max(
+                    unassigned,
+                    key=lambda v: sum(1 for w in adj[v] if w in unassigned),
+                )
+                ranked = sorted(
+                    (w for w in unassigned if w != center),
+                    key=lambda w: adj[center].get(w, 0.0),
+                    reverse=True,
+                )
+                members = [center] + ranked[:MAX_GROUP_SIZE - 1]
+                groups.append(members)
+                unassigned.difference_update(members)
 
         # Фильтруем группы с 1 участником (не дубликаты)
         groups = [g for g in groups if len(g) >= 2]
