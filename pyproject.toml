@@ -2,7 +2,7 @@
 name = "photodesk"
 version = "0.1.0"
 requires-python = ">=3.13"
-optional-dependencies = { dev = ["pytest>=8.0", "ruff>=0.15", "mypy>=1.10", "pytest-qt>=4.4"], cv = ["opencv-python>=4.10"] }
+optional-dependencies = { dev = ["pytest>=8.0", "ruff>=0.15", "mypy>=1.10", "pytest-qt>=4.4"], cv = ["opencv-python>=4.10"], ml = ["transformers>=5.0", "safetensors>=0.4", "huggingface_hub>=0.24"] }
 
 [tool.ruff]
 target-version = "py313"

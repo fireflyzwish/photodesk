@@ -55,7 +55,8 @@ def test_cache_tables_live_in_separate_database(tmp_path):
 
     conn = sqlite3.connect(cat.similarity_path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert "photo_embeddings" in sim_tables
         assert conn.execute("SELECT dhash FROM file_hashes").fetchone()[0] == "dhash"
     finally:
         conn.close()

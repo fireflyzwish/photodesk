@@ -74,6 +74,7 @@ def _guard(fn, locked: bool = True):
 
 
 from app.repositories.duplicate_cache import DuplicateCacheRepositoryMixin  # noqa: E402
+from app.repositories.embeddings import EmbeddingRepositoryMixin  # noqa: E402
 from app.repositories.folders import FolderRepositoryMixin  # noqa: E402
 from app.repositories.hashes import HashRepositoryMixin  # noqa: E402
 from app.repositories.photos import PhotoRepositoryMixin  # noqa: E402
@@ -99,10 +100,10 @@ _SIM_TABLES = (
 # Сколько строк копировать за одну транзакцию при миграции.
 _SIM_MIGRATE_BATCH = 10_000
 # Версия схемы similarity.db (хранится в её собственном PRAGMA user_version).
-_SIM_SCHEMA_VERSION = 1
+_SIM_SCHEMA_VERSION = 2
 
 
-class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositoryMixin, FolderRepositoryMixin, RootRepositoryMixin, TagRepositoryMixin, SemanticRepositoryMixin):
+class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositoryMixin, FolderRepositoryMixin, RootRepositoryMixin, TagRepositoryMixin, SemanticRepositoryMixin, EmbeddingRepositoryMixin):
     def __init__(self, db_path: Path, similarity_path: Path | None = None):
         self.db_path = str(db_path)
         if similarity_path is None:
@@ -252,6 +253,19 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
                 );
                 CREATE INDEX IF NOT EXISTS idx_dup_cache_lookup
                     ON duplicate_cache_groups(scope, threshold, features_on, kind, group_id);
+                CREATE TABLE IF NOT EXISTS photo_embeddings(
+                    path TEXT NOT NULL,
+                    space TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    model_version TEXT NOT NULL,
+                    dim INTEGER NOT NULL,
+                    mtime INTEGER NOT NULL DEFAULT 0,
+                    embedding BLOB NOT NULL,
+                    labels_json TEXT,
+                    PRIMARY KEY(path, space, model_id, model_version)
+                );
+                CREATE INDEX IF NOT EXISTS idx_embeddings_space
+                    ON photo_embeddings(space, model_version);
                 """
             )
             ver = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -750,3 +764,4 @@ _apply_guards(PhotoRepositoryMixin)
 _apply_guards(RootRepositoryMixin)
 _apply_guards(TagRepositoryMixin)
 _apply_guards(SemanticRepositoryMixin)
+_apply_guards(EmbeddingRepositoryMixin)

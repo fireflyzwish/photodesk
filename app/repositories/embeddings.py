@@ -1,0 +1,136 @@
+"""Версионированные признаки внешних моделей (SigLIP 2 и др.).
+
+Отдельная таблица в similarity.db: одна строка на (путь, пространство,
+модель, версия). БLOB — float32, dim хранится явно (в старом photo_semantic
+размерность была захардкожена 424 при реальном векторе 232).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable
+
+import numpy as np
+
+from app.paths import _norm
+from app.repositories.base import CatalogBase
+
+
+class EmbeddingRepositoryMixin(CatalogBase):
+    def upsert_embeddings(self, rows: Iterable[tuple]) -> None:
+        """row = (path, space, model_id, model_version, dim, mtime, blob, labels_json)."""
+        items = [(_norm(r[0]), str(r[1]), str(r[2]), str(r[3]), int(r[4]),
+                  int(r[5] or 0), r[6], r[7]) for r in rows]
+        if not items:
+            return
+        conn = self._conn()
+        try:
+            conn.executemany(
+                "INSERT INTO sim.photo_embeddings"
+                "(path,space,model_id,model_version,dim,mtime,embedding,labels_json) "
+                "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(path,space,model_id,model_version) DO UPDATE SET "
+                "dim=excluded.dim, mtime=excluded.mtime, embedding=excluded.embedding, "
+                "labels_json=excluded.labels_json",
+                items,
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def get_embeddings(self, space: str, model_version: str | None = None) -> list[dict]:
+        conn = self._conn()
+        try:
+            sql = ("SELECT path, dim, mtime, embedding, labels_json FROM sim.photo_embeddings "
+                   "WHERE space=?")
+            params: list[object] = [space]
+            if model_version:
+                sql += " AND model_version=?"
+                params.append(model_version)
+            rows = conn.execute(sql, params).fetchall()
+        finally:
+            conn.close()
+        out = []
+        for r in rows:
+            vector = np.frombuffer(r["embedding"], dtype=np.float32).copy()
+            out.append({
+                "path": r["path"],
+                "embedding": vector,
+                "dim": int(r["dim"]),
+                "mtime": int(r["mtime"]),
+                "labels": json.loads(r["labels_json"]) if r["labels_json"] else None,
+            })
+        return out
+
+    def get_space_embedding(self, path: str, space: str, model_version: str | None = None):
+        conn = self._conn()
+        try:
+            sql = ("SELECT embedding FROM sim.photo_embeddings WHERE path=? AND space=?")
+            params: list[object] = [_norm(path), space]
+            if model_version:
+                sql += " AND model_version=?"
+                params.append(model_version)
+            row = conn.execute(sql, params).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            return None
+        return np.frombuffer(row["embedding"], dtype=np.float32).copy()
+
+    def paths_with_embedding(
+        self, paths: Iterable[str], space: str, model_version: str | None = None
+    ) -> set[str]:
+        wanted = [_norm(p) for p in paths]
+        if not wanted:
+            return set()
+        conn = self._conn()
+        try:
+            found: set[str] = set()
+            for start in range(0, len(wanted), 900):
+                chunk = wanted[start:start + 900]
+                marks = ",".join("?" * len(chunk))
+                sql = (f"SELECT path FROM sim.photo_embeddings WHERE space=? "
+                       f"AND path IN ({marks})")
+                params: list[object] = [space, *chunk]
+                if model_version:
+                    sql += " AND model_version=?"
+                    params.append(model_version)
+                found.update(r["path"] for r in conn.execute(sql, params).fetchall())
+            return found
+        finally:
+            conn.close()
+
+    def delete_embeddings(self, paths: Iterable[str]) -> None:
+        items = [_norm(p) for p in paths]
+        if not items:
+            return
+        conn = self._conn()
+        try:
+            for start in range(0, len(items), 900):
+                chunk = items[start:start + 900]
+                marks = ",".join("?" * len(chunk))
+                conn.execute(
+                    f"DELETE FROM sim.photo_embeddings WHERE path IN ({marks})", chunk
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def embedding_stats(self, space: str, model_version: str | None = None) -> dict:
+        conn = self._conn()
+        try:
+            sql = "SELECT COUNT(*) AS n, MIN(dim) AS dmin, MAX(dim) AS dmax FROM sim.photo_embeddings WHERE space=?"
+            params: list[object] = [space]
+            if model_version:
+                sql += " AND model_version=?"
+                params.append(model_version)
+            row = conn.execute(sql, params).fetchone()
+            versions = conn.execute(
+                "SELECT model_version, COUNT(*) AS n FROM sim.photo_embeddings "
+                "WHERE space=? GROUP BY model_version", (space,)
+            ).fetchall()
+        finally:
+            conn.close()
+        return {
+            "count": int(row["n"]), "dim_min": row["dmin"], "dim_max": row["dmax"],
+            "versions": {r["model_version"]: int(r["n"]) for r in versions},
+        }
