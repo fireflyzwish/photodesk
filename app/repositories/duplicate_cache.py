@@ -245,6 +245,17 @@ class DuplicateCacheRepositoryMixin(CatalogBase):
         finally:
             conn.close()
 
+    def count_partial_duplicate_cache(self, scope: str | None) -> int:
+        conn = self._conn()
+        try:
+            return int(conn.execute(
+                "SELECT COUNT(*) AS n FROM sim.duplicate_cache_groups "
+                "WHERE scope=? AND kind IN (?,?,?)",
+                (_norm(scope) if scope else "", *PARTIAL_KINDS),
+            ).fetchone()["n"])
+        finally:
+            conn.close()
+
     def drop_partial_duplicate_cache(self, scope: str | None):
         """Удалить частично сохранённые группы области.
 

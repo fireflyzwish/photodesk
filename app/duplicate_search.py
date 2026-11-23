@@ -493,6 +493,19 @@ class DuplicateSearchController(QObject):
         if now - self._last_checkpoint < self._checkpoint_interval:
             return
         self._last_checkpoint = now
+        # Чекпойнты не должны расти бесконечно: при долгом этапе Б они
+        # накапливали >1 млн строк. Держим не более 2 лимитов.
+        from app.config import settings
+
+        limit = int(str(settings().value("duplicates/max_verify_pairs", DEFAULT_MAX_VERIFY_PAIRS)))
+        if limit > 0:
+            scope = getattr(self, "_last_scope", None)
+            try:
+                if self.catalog.count_partial_duplicate_cache(scope) > limit * 2:
+                    self.catalog.drop_partial_duplicate_cache(scope)
+                    self._persisted_pairs.clear()
+            except Exception:
+                logger.debug("partial cache trim failed", exc_info=True)
         self._save_partial_pairs(pairs, pending=pending)
 
     # --------------------------------------------------------------- Этап А
@@ -692,6 +705,12 @@ class DuplicateSearchController(QObject):
         # загрузку, чтобы полный поиск по 900k фото не съел ~1.5 ГБ.
         lazy = len(all_photo_paths) > 20_000
         self._lazy_semantic = lazy
+        if lazy:
+            # LRU на 4096 при 11 млн случайных пар давал почти 100 % промахов:
+            # каждый вопрос — новый SQLite connection с ATTACH sim. Держим
+            # все эмбеддинги библиотеки в памяти (~1.5 ГБ на 918k), дальше
+            # выборки пар идут по dict без диска.
+            self._emb_cache_max = max(self._emb_cache_max, len(all_photo_paths) + 1000)
         if lazy:
             rows = (
                 self.catalog.get_semantic_paths_in_scope(scope) if scope is not None
