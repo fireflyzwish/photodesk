@@ -936,16 +936,10 @@ class DuplicatesPage(QWidget):
                 return True
             return False
         exact, similar, _cached_features, similar_scores = loaded
-        # Кэш, сохранённый ДО появления колонки similarity (старые версии),
-        # не даёт реальных процентов — для таких групп слайдер не работает,
-        # а проценты показываются мусорными dHash-значениями. Такой кэш не
-        # считаем результатом: «Найти»/автозагрузка запустят пересчёт
-        # (эмбеддинги уже в кэше — это быстро), и результаты сохранятся
-        # с настоящими оценками.
-        if similar and similar_scores and any(s is None for s in similar_scores):
-            if allow_partial and self._load_partial_results(scope):
-                return True
-            return False
+        # Раньше кэш без оценок similarity считался невалидным и отбрасывался.
+        # Теперь dHash из GUI убран, поэтому «нет оценки» — это просто
+        # неизвестный процент: показываем группы, а _recluster не режет их
+        # по ползунку (см. проверку real <= 0).
         # Реальные похожести из кэша: используются для показа процентов и
         # фильтрации по ползунку после перезапуска (когда контроллера нет).
         self._cache_scores = {}
@@ -1342,7 +1336,8 @@ class DuplicatesPage(QWidget):
         kept = []
         for g in src:
             real = self._real_group_pct(g)
-            if real is None or real >= min_pct:
+            # 0.0 означает «оценки нет» (старый/спасённый кэш), а не 0 % сходства
+            if real is None or real <= 0 or real >= min_pct:
                 kept.append(g)
         self.similar_groups = kept
         self._ensure_info(self.similar_groups)

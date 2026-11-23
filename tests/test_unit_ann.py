@@ -195,6 +195,21 @@ def test_find_button_force_restarts_search(tmp_path, monkeypatch):
     assert started == [False]  # явный клик запустил поиск заново
 
 
+def test_rescued_cache_without_scores_is_visible(tmp_path, monkeypatch):
+    """Группы без сохранённого процента не должны исчезать при показе."""
+    from app.catalog import Catalog
+    from app.views.duplicates import DuplicatesPage
+
+    page = DuplicatesPage(Catalog(tmp_path / "c.db"), str(tmp_path / "t"))
+    a, b = "/a.jpg", "/b.jpg"
+    page._info = {a: {"path": a}, b: {"path": b}}
+    page._cache_scores = {}
+    page._new_ctrl = None
+    monkeypatch.setattr(page, "_cluster", lambda: [[a, b]])
+    page._recluster()
+    assert [a, b] in page.similar_groups
+
+
 def test_pair_pct_never_reads_files_from_gui_thread(tmp_path, monkeypatch):
     """Процент сходства берётся из памяти, без dHash с диска."""
     from types import SimpleNamespace
