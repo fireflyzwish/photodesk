@@ -1284,8 +1284,10 @@ class DuplicatesPage(QWidget):
                 if _is_within(self._info.get(p, {}).get("folder") or os.path.dirname(p), cur)
             ]
             if in_scope:
-                return max(in_scope, key=mtime)
-        return max(paths, key=mtime)
+                return max(in_scope, key=lambda p: (int(mtime(p) or 0), p))
+        # mtime у копий часто совпадает до секунды: без детерминированного
+        # tie-break эталон зависел от порядка файлов в группе.
+        return max(paths, key=lambda p: (int(mtime(p) or 0), p))
 
     def _reference_of(self, paths: list[str], similar: bool | None = None) -> str:
         if similar is None:
@@ -1920,7 +1922,10 @@ class DuplicatesPage(QWidget):
             return
         paths = list(item.data(0, _ROLE_PATH))
         ref = self._reference_of(paths)
-        # эталон не отмечаем: удалить сразу все копии почти никогда не нужно
+        # эталон не отмечаем: удалить сразу все копии почти никогда не нужно.
+        # Кнопка задаёт отметку всей группы, а не добавляет к прежним:
+        # иначе ранее отмеченный эталон оставался бы выбранным.
+        self._checked.clear()
         self._checked.update(p for p in paths if p in self._info and p != ref)
         self._sync_grid_selection()
         self._update_delete_btn()

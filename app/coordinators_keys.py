@@ -89,7 +89,13 @@ class KeyShortcutsMixin(MixinBase):
                 page._viewer._step(delta)
             else:
                 tree = page._active_groups_tree()
-                row = tree.currentRow() + delta
+                # QTreeWidget — не QListWidget: currentRow() у него нет.
+                item = tree.currentItem()
+                current = tree.indexFromItem(item).row() if item is not None else -1
+                if current < 0:
+                    row = 0 if delta > 0 else tree.topLevelItemCount() - 1
+                else:
+                    row = current + delta
                 if 0 <= row < tree.topLevelItemCount():
                     tree.setCurrentItem(tree.topLevelItem(row))
         elif self.pages.currentWidget() is self.photo_page:

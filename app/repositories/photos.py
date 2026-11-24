@@ -472,9 +472,9 @@ class PhotoRepositoryMixin(CatalogBase):
         if sort == "name":
             order = f"name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
         elif sort == "date":
-            order = f"mtime {'ASC' if reverse else 'DESC'}, name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
+            order = f"mtime {'DESC' if reverse else 'ASC'}, name COLLATE NOCASE {'DESC' if reverse else 'ASC'}, path"
         elif sort == "size":
-            order = f"size {'ASC' if reverse else 'DESC'}, name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
+            order = f"size {'DESC' if reverse else 'ASC'}, name COLLATE NOCASE {'DESC' if reverse else 'ASC'}, path"
         else:
             order = "name COLLATE NOCASE ASC"
         where = "folder=?"
@@ -670,9 +670,9 @@ class PhotoRepositoryMixin(CatalogBase):
         if sort == "name":
             order = f"name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
         elif sort == "date":
-            order = f"mtime {'ASC' if reverse else 'DESC'}, name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
+            order = f"mtime {'DESC' if reverse else 'ASC'}, name COLLATE NOCASE {'DESC' if reverse else 'ASC'}, path"
         elif sort == "size":
-            order = f"size {'ASC' if reverse else 'DESC'}, name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
+            order = f"size {'DESC' if reverse else 'ASC'}, name COLLATE NOCASE {'DESC' if reverse else 'ASC'}, path"
         else:
             order = "name COLLATE NOCASE ASC"
         if exts is not None:
@@ -829,9 +829,9 @@ class PhotoRepositoryMixin(CatalogBase):
         # ORDER BY по индексу (idx_photos_name/mtime/size) + фильтр по расширению
         # в Python: иначе LIKE '%.jpg' делает полный скан 900k строк (~5 с).
         if sort == "date":
-            order_sql = f"mtime {'ASC' if reverse else 'DESC'}"
+            order_sql = f"mtime {'DESC' if reverse else 'ASC'}"
         elif sort == "size":
-            order_sql = f"size {'ASC' if reverse else 'DESC'}"
+            order_sql = f"size {'DESC' if reverse else 'ASC'}"
         else:
             order_sql = f"name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
         conn = self._conn()

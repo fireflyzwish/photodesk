@@ -340,8 +340,13 @@ class PhotoGridView(QListView):
 
     def setCardSize(self, size_key: str):
         self._delegate.setCardSize(size_key)
-        # пересчитать раскладку
+        # QListView кэширует sizeHint строк: без layoutChanged карточки
+        # остаются прежнего размера даже после смены размера эскизов.
+        model = self.model()
+        if model is not None:
+            model.layoutChanged.emit()
         self.doItemsLayout()
+        self.updateGeometry()
 
     # ------------------------------------------------------------- перетаскивание
     def startDrag(self, actions):

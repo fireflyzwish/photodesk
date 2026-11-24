@@ -216,8 +216,10 @@ class DuplicatesController(QObject):
                 if _is_within(self._info.get(p, {}).get("folder") or os.path.dirname(p), cur)
             ]
             if in_scope:
-                return max(in_scope, key=mtime)
-        return max(paths, key=mtime)
+                return max(in_scope, key=lambda p: (int(mtime(p) or 0), p))
+        # mtime у копий часто совпадает до секунды: без детерминированного
+        # tie-break эталон зависел от порядка файлов в группе.
+        return max(paths, key=lambda p: (int(mtime(p) or 0), p))
 
     def _reference_of(self, paths: list[str], similar: bool | None = None) -> str:
         """Эталон группы. У похожих это центр звезды (первый путь): с ним
