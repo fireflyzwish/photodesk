@@ -116,6 +116,7 @@ class SearchConfig:
     # как часто (сек) сбрасывать найденные пары в БД, не дожидаясь конца поиска
     checkpoint_interval: float = 15.0
     rebuild: bool = False           # при True — форсировать пересчёт dHash даже если в кэше
+    embedding_space: str = "semantic"  # "semantic" (OpenCV) или "dinov2_small"
 
     # Этап А
     phash_tolerance: int = SIMILAR_PHASH_TOLERANCE
@@ -298,7 +299,9 @@ class DuplicateSearchController(QObject):
         try:
             self._emit_phase("Этап А: индексация pHash и времени…")
             # 1. Загружаем/пересчитываем семантические данные для области
-            semantic_items = self._load_or_compute_semantic(config.scope, rebuild=config.rebuild)
+            semantic_items = self._load_or_compute_semantic(
+                config.scope, rebuild=config.rebuild, space=config.embedding_space
+            )
             self._pause.wait()
             if self._cancel.is_set():
                 return
@@ -514,7 +517,8 @@ class DuplicateSearchController(QObject):
     # отмена или сбой заставляли пересчитывать сотни тысяч фото заново.
     PARTIAL_SAVE_INTERVAL = 4.0
 
-    def _load_or_compute_semantic(self, scope: str | None, rebuild: bool = False) -> list[dict]:
+    def _load_or_compute_semantic(self, scope: str | None, rebuild: bool = False,
+                                  space: str = "semantic") -> list[dict]:
         """Загружает семантические записи из БД, вычисляя отсутствующие.
 
         Возвращает список {path, phash, embedding, exif_dt, mtime}.
@@ -523,6 +527,22 @@ class DuplicateSearchController(QObject):
         эмбеддинга (emb_ver ниже текущей) — чтобы не повторять тяжёлые
         cv2/PIL операции при каждом запуске поиска.
         """
+        if space != "semantic":
+            # Внешнее векторное пространство (DINOv2): эмбеддинги уже
+            # посчитаны фоновым индексатором, здесь только читаем их.
+            from app import onnx_embeddings as ml
+
+            items = self.catalog.get_space_items(space, ml.model_version(), ml.DIM)
+            phashes = {r["path"]: r["phash"] for r in self.catalog.get_all_semantic_paths()}
+            for item in items:
+                item["phash"] = phashes.get(item["path"])
+                item["exif_dt"] = 0.0
+            if scope:
+                allowed = {r["path"] for r in self.catalog.get_paths_in_scope(scope)}
+                items = [i for i in items if i["path"] in allowed]
+            self._lazy_semantic = False
+            return items
+
         # Загружаем только пути с phash (без embedding — экономим память).
         # Для ограниченной области — записи, чей путь входит в её поддерево
         # (раньше здесь загружался пустой список и ВСЯ область пересчитывалась
@@ -756,17 +776,22 @@ class DuplicateSearchController(QObject):
                 backend = str(cfg.value("duplicates/search_backend", "hnsw"))
                 k = int(str(cfg.value("duplicates/knn_k", 16)))
                 self._emit_progress(0, 100, f"ANN-индекс: {backend}")
+                embedding_map = (
+                    {} if self._lazy_semantic else
+                    {r["path"]: r["embedding"] for r in items
+                     if r.get("embedding") is not None}
+                )
+                vector_dim = None
+                if config.embedding_space != "semantic":
+                    from app import onnx_embeddings as ml
+
+                    vector_dim = ml.DIM
                 ann_pairs = topk_pairs(
                     paths,
-                    self._embedding if self._lazy_semantic else (
-                        lambda p: next(
-                            (r["embedding"] for r in items
-                             if r["path"] == p and r["embedding"] is not None),
-                            None,
-                        )
-                    ),
+                    self._embedding if self._lazy_semantic else embedding_map.get,
                     backend=backend,
                     k=k,
+                    dim=vector_dim,
                 )
                 self._ann_candidates = ann_pairs
                 phash_pairs |= ann_pairs

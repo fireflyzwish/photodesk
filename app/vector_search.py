@@ -35,16 +35,17 @@ def available_backends() -> list[str]:
     return out
 
 
-def _matrix(paths: list[str], loader, chunk: int = 4096) -> np.ndarray:
+def _matrix(paths: list[str], loader, dim: int | None = None, chunk: int = 4096) -> np.ndarray:
     """Плотная матрица фиксированной размерности.
 
     Часть записей в photo_semantic может не иметь эмбеддинга (embedding NULL):
     loader возвращает None или вектор другой длины. np.asarray со смешанной
     длиной падал ValueError и поиск завершался как «прерванный».
     """
-    from app.semantic import EMBEDDING_DIM
+    if dim is None:
+        from app.semantic import EMBEDDING_DIM
 
-    dim = EMBEDDING_DIM
+        dim = EMBEDDING_DIM
     matrix = np.zeros((len(paths), dim), dtype=np.float32)
     for start in range(0, len(paths), chunk):
         for i, p in enumerate(paths[start:start + chunk], start):
@@ -63,12 +64,13 @@ def topk_pairs(
     loader,
     backend: str = DEFAULT_BACKEND,
     k: int = DEFAULT_K,
+    dim: int | None = None,
 ) -> set[tuple[str, str]]:
     """Кандидаты: для каждого фото K ближайших по косинусу."""
     n = len(paths)
     if n < 2:
         return set()
-    matrix = _matrix(paths, loader)
+    matrix = _matrix(paths, loader, dim=dim)
     dim = int(matrix.shape[1])
     valid = np.flatnonzero(np.linalg.norm(matrix, axis=1) > 0)
     if len(valid) < 2:

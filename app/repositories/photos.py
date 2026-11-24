@@ -781,6 +781,16 @@ class PhotoRepositoryMixin(CatalogBase):
         """Все фото базы — обзор «Назад ко всем папкам»."""
         return self.search_photos("", sort, reverse, limit=limit, offset=offset)
 
+    def iter_photo_paths(self):
+        """Ленивый обход всех путей фото (без загрузки 900k dict'ов в память)."""
+        conn = self._conn()
+        try:
+            cursor = conn.execute("SELECT path FROM photos")
+            for row in cursor:
+                yield row["path"]
+        finally:
+            conn.close()
+
     def get_all_photo_paths(self) -> list[dict]:
         """Все пути фото в базе: [{path}, ...] — только пути, без метаданных."""
         conn = self._conn()

@@ -77,6 +77,10 @@ class BackgroundCoordinatorMixin(MixinBase):
             self._task_queue.remove_task("duplicates")
             # Duplicates search cancelled - resume any paused high-priority tasks
             self._task_queue.set_status("duplicates", "cancelled")
+        elif key == "ml":
+            indexer = getattr(self, "_ml_indexer", None)
+            if indexer is not None:
+                indexer.stop()
     def _on_task_pause_requested(self, key: str):
         """Handle user clicking pause/resume on a task."""
         if key == "hash":

@@ -99,6 +99,46 @@ class EmbeddingRepositoryMixin(CatalogBase):
         finally:
             conn.close()
 
+    def embedded_paths(self, space: str, model_version: str, dim: int) -> set[str]:
+        """Пути с актуальным вектором (только path, без BLOB-ов)."""
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT path FROM sim.photo_embeddings WHERE space=? AND model_version=? AND dim=?",
+                (space, model_version, dim),
+            ).fetchall()
+            return {r["path"] for r in rows}
+        finally:
+            conn.close()
+
+    def get_space_items(self, space: str, model_version: str, dim: int) -> list[dict]:
+        """Все актуальные вектора пространства (для ANN-поиска)."""
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT path, mtime, embedding FROM sim.photo_embeddings "
+                "WHERE space=? AND model_version=? AND dim=?",
+                (space, model_version, dim),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [
+            {
+                "path": r["path"],
+                "mtime": int(r["mtime"]),
+                "embedding": np.frombuffer(r["embedding"], dtype=np.float32).copy(),
+            }
+            for r in rows
+        ]
+
+    def delete_space_embeddings(self, space: str) -> None:
+        conn = self._conn()
+        try:
+            conn.execute("DELETE FROM sim.photo_embeddings WHERE space=?", (space,))
+            conn.commit()
+        finally:
+            conn.close()
+
     def delete_embeddings(self, paths: Iterable[str]) -> None:
         items = [_norm(p) for p in paths]
         if not items:

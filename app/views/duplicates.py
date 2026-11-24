@@ -1417,6 +1417,7 @@ class DuplicatesPage(QWidget):
             phash_tolerance=SIMILAR_PHASH_TOLERANCE,
             semantic_threshold=semantic_threshold,
             rebuild=rebuild,
+            embedding_space=str(settings().value("duplicates/embedding_space", "semantic")),
         )
 
         self._begin_work(

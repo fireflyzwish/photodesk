@@ -1,0 +1,145 @@
+"""Фоновый индексатор DINOv2-векторов для всей библиотеки."""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+
+from PySide6.QtCore import QObject, Signal
+
+from app import onnx_embeddings as ml
+from app.config import as_int, settings
+
+logger = logging.getLogger(__name__)
+
+
+class MlIndexer(QObject):
+    progressChanged = Signal(int, int, str)
+    finished = Signal(bool)
+    statusChanged = Signal(str)
+
+    def __init__(self, catalog, parent=None):
+        super().__init__(parent)
+        self.catalog = catalog
+        self._cancel = threading.Event()
+        self._pause = threading.Event()
+        self._pause.set()
+        self._thread: threading.Thread | None = None
+        self._running = False
+        self.indexed = 0
+        self.skipped = 0
+        self.failed = 0
+
+    @property
+    def running(self) -> bool:
+        return self._running
+
+    def start(self):
+        if self._running:
+            return
+        if not ml.is_available():
+            self.statusChanged.emit("Модель DINOv2 не найдена")
+            self.finished.emit(True)
+            return
+        self._cancel.clear()
+        self._pause.set()
+        self._running = True
+        self.indexed = self.skipped = self.failed = 0
+        self._thread = threading.Thread(target=self._run, name="ml-indexer", daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._cancel.set()
+        self._pause.set()
+
+    def stop_and_wait(self, timeout: float = 10.0) -> bool:
+        self.stop()
+        thread = self._thread
+        if thread is None:
+            return True
+        thread.join(timeout)
+        return not thread.is_alive()
+
+    def pause(self):
+        self._pause.clear()
+
+    def resume(self):
+        self._pause.set()
+
+    def _run(self):
+        started = time.monotonic()
+        try:
+            cfg = settings()
+            batch_size = max(1, min(64, as_int(cfg.value("ml/batch_size", 16), 16)))
+            threads = max(1, min(8, as_int(cfg.value("ml/threads", 4), 4)))
+            version = ml.model_version()
+            existing = self.catalog.embedded_paths(ml.SPACE, version, ml.DIM)
+            logger.info(
+                "ML-индексация: версия %s, уже готово %d, batch=%d",
+                version, len(existing), batch_size,
+            )
+            pending: list[tuple[str, int]] = []
+            total = 0
+
+            for path in self.catalog.iter_photo_paths():
+                if self._cancel.is_set():
+                    break
+                self._pause.wait()
+                total += 1
+                if path in existing:
+                    self.skipped += 1
+                    continue
+                try:
+                    mtime = int(os.path.getmtime(path))
+                except OSError:
+                    self.failed += 1
+                    continue
+                pending.append((path, mtime))
+                if len(pending) >= batch_size:
+                    self._flush(pending, version, threads)
+                    pending.clear()
+                    self.progressChanged.emit(
+                        self.indexed, total, f"{self.indexed} новых · {self.skipped} готово"
+                    )
+            if pending and not self._cancel.is_set():
+                self._flush(pending, version, threads)
+            logger.info(
+                "ML-индексация завершена за %.1f с: %d новых, %d готово, %d ошибок",
+                time.monotonic() - started, self.indexed, self.skipped, self.failed,
+            )
+            self.statusChanged.emit(
+                f"ML-векторов: {self.indexed + self.skipped}, ошибок: {self.failed}"
+            )
+        except Exception:
+            logger.exception("ML indexing failed")
+            self.statusChanged.emit("Ошибка ML-индексации — см. photodesk.log")
+        finally:
+            self._running = False
+            self.finished.emit(self._cancel.is_set())
+
+    def _flush(self, pending: list[tuple[str, int]], version: str, threads: int):
+        from PIL import Image, ImageOps
+
+        good: list[tuple[str, int]] = []
+        images = []
+        for path, mtime in pending:
+            try:
+                with Image.open(path) as opened:
+                    images.append(ImageOps.exif_transpose(opened).convert("RGB"))
+                good.append((path, mtime))
+            except Exception:
+                self.failed += 1
+        if not images:
+            return
+        vectors = ml.encode_images(images, threads=threads)
+        rows = [
+            (
+                path, ml.SPACE, ml.MODEL_ID, version, ml.DIM, mtime,
+                vector.astype("float32").tobytes(), None,
+            )
+            for (path, mtime), vector in zip(good, vectors, strict=False)
+        ]
+        self.catalog.upsert_embeddings(rows)
+        self.indexed += len(rows)

@@ -43,6 +43,7 @@ from app.coordinators_maintenance import (
 from app.coordinators_maintenance import (
     _MenuJobThread as _MenuJobThread,
 )
+from app.coordinators_ml import MLCoordinatorMixin
 from app.coordinators_ui import MainWindowUIMixin
 from app.fsutil import move_to_recycle_bin, remove_empty_parents
 from app.models import ROW_PHOTO
@@ -75,7 +76,7 @@ AUTO_SCAN_INTERVAL_MS = 10 * 60 * 1000  # период фонового обно
 
 class MainWindow(
     BackgroundCoordinatorMixin, MaintenanceMixin, LibraryStateMixin,
-    MainWindowUIMixin, KeyShortcutsMixin, QMainWindow,
+    MainWindowUIMixin, KeyShortcutsMixin, MLCoordinatorMixin, QMainWindow,
 ):
     orphanThumbsRemoved = Signal(int)  # фоновая уборка кэша миниатюр: сколько удалено
 
@@ -270,6 +271,7 @@ class MainWindow(
         self._build_ui()
         self._restore_state()
         self._install_key_shortcuts()
+        self._install_ml_indexer()
         saved_theme = self.settings.value("theme", "dark")
         if saved_theme in ("dark", "light"):
             self._set_theme(saved_theme)
@@ -297,6 +299,7 @@ class MainWindow(
         # tree_mode сохраняет _set_tree_mode: из self.tree.mode нельзя —
         # в режиме «теги» дерево остаётся в прежнем режиме и затёрло бы выбор
         self._scan_ctrl.stop()
+        self._stop_ml_index()
         self._backup_service.stop()
         self._backup_service.wait(10.0)
         # отменяем и дожидаемся фоновых загрузок библиотеки и экспорта,
@@ -723,6 +726,7 @@ class MainWindow(
                 except OSError:
                     logger.debug("could not remove thumb %s", old_thumb, exc_info=True)
         if succeeded:
+            self.catalog.delete_embeddings(succeeded)
             self.statusBar().showMessage(f"В Корзину: {len(succeeded)}", 6000)
         if failed:
             self.statusBar().showMessage(
@@ -1150,6 +1154,7 @@ class MainWindow(
     def _on_duplicates_deleted(self, paths: list[str]):
         """После удаления дубликатов: убрать пустые папки и обновить ленту."""
         paths = [p for p in (paths or []) if p]
+        self.catalog.delete_embeddings(paths)
         for p in paths:
             self.catalog.remove_photo(p)
         roots = [r["path"] for r in self.catalog.list_roots()]

@@ -2,6 +2,24 @@
 
 ## v6-final (в разработке)
 
+### F.45 (ver8) — интеграция DINOv2-small для всех фото (2026-11-24)
+- `app/onnx_embeddings.py`: DINOv2-small int8, CLS 384-dim, L2, graceful
+  degradation, ONNX-сессия под RLock;
+- `app/ml_indexer.py` + `app/coordinators_ml.py`: фоновый индексатор всех
+  фото с паузой/отменой/прогрессом, автостарт и task-queue key `ml`;
+- настройки «Нейро-поиск (DINOv2)» и выбор пространства признаков
+  (`duplicates/embedding_space`), перестроение индекса;
+- `vector_search.topk_pairs` параметризован по dim; поиск в пространстве
+  DINOv2 использует готовые векторы без пересчёта cv2-дескриптора;
+- инвалидация при удалении фото; `_rebuild_ml_index` чистит пространство;
+- тесты: 212 → 216.
+
+### F.44 (ver8) — разведка ONNX-энкодоров и бенчмарк (2026-11-22)
+- DINOv2-small int8 выбран как основной: AUC 1.0, R@5 1.0, 7.6 img/s CPU,
+  24 МБ веса, 384-dim; CLIP B/32 и MobileCLIP S0 — альтернативы;
+- `tools/bench_onnx_embeddings.py`, `requirements-ml.txt`, pyproject extra;
+- версионированная таблица `photo_embeddings` в similarity.db.
+
 ### F.42 (ver7) — компактные группы дубликатов (2026-11-23)
 - `_cluster` строил полный связный компонент: из-за транзитивности top-K рёбер
   получилась одна группа на 97 285 фото со счётчиком папки вместо имени.

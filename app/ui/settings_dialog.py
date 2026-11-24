@@ -358,8 +358,17 @@ def open_settings(host) -> None:
     idx = backend_combo.findData(saved_backend)
     if idx >= 0:
         backend_combo.setCurrentIndex(idx)
+    space_combo = QComboBox()
+    space_combo.setObjectName("embeddingSpaceCombo")
+    space_combo.addItem("OpenCV-дескриптор (по умолчанию)", "semantic")
+    space_combo.addItem("DINOv2-small ONNX (384)", "dinov2_small")
+    saved_space = str(host.settings.value("duplicates/embedding_space", "semantic"))
+    space_idx = space_combo.findData(saved_space)
+    if space_idx >= 0:
+        space_combo.setCurrentIndex(space_idx)
     ann_form = form_layout()
     form_row(ann_form, "Алгоритм:", backend_combo)
+    form_row(ann_form, "Признаки:", space_combo)
 
     knn_spin = QSpinBox()
     knn_spin.setObjectName("searchKnnSpin")
@@ -375,6 +384,36 @@ def open_settings(host) -> None:
     verify_spin.setValue(as_int(host.settings.value("duplicates/max_verify_pairs", 150_000), 150_000))
     form_row(ann_form, "Пар на проверку:", verify_spin)
     db_layout.addLayout(ann_form)
+
+    separator(db_layout)
+
+    # --- Нейро-поиск: DINOv2-small ONNX ---
+    section_title(db_layout, "Нейро-поиск (DINOv2)")
+    from app import onnx_embeddings as ml
+
+    ml_enabled_cb = QCheckBox("Индексировать все фото через DINOv2")
+    ml_enabled_cb.setObjectName("mlEnabledCb")
+    ml_enabled_cb.setChecked(as_bool(host.settings.value("ml/enabled", True), True))
+    db_layout.addWidget(ml_enabled_cb)
+    ml_form = form_layout()
+    ml_batch_spin = QSpinBox()
+    ml_batch_spin.setObjectName("mlBatchSpin")
+    ml_batch_spin.setRange(1, 64)
+    ml_batch_spin.setValue(as_int(host.settings.value("ml/batch_size", 16), 16))
+    form_row(ml_form, "Размер батча:", ml_batch_spin)
+    ml_threads_spin = QSpinBox()
+    ml_threads_spin.setObjectName("mlThreadsSpin")
+    ml_threads_spin.setRange(1, 8)
+    ml_threads_spin.setValue(as_int(host.settings.value("ml/threads", 4), 4))
+    form_row(ml_form, "Потоки CPU:", ml_threads_spin)
+    db_layout.addLayout(ml_form)
+    rebuild_ml_btn = compact_button("Перестроить ML-индекс")
+    rebuild_ml_btn.setToolTip(
+        "Удалить все DINOv2-векторы и вычислить их заново (в фоне, несколько часов)"
+    )
+    rebuild_ml_btn.clicked.connect(host._rebuild_ml_index)
+    rebuild_ml_btn.setEnabled(ml.is_available())
+    db_layout.addWidget(rebuild_ml_btn)
 
     separator(db_layout)
 
@@ -599,6 +638,7 @@ def open_settings(host) -> None:
         if host._hash_chk.isChecked() != host._hash_enabled():
             host._on_hash_toggled(host._hash_chk.isChecked())
         host.settings.setValue("hash/rebuild_only_new", host._hash_rebuild_new_cb.isChecked())
+        host.settings.setValue("duplicates/embedding_space", space_combo.currentData())
         host.settings.setValue("duplicates/search_backend", backend_combo.currentData())
         host.settings.setValue("duplicates/knn_k", knn_spin.value())
         host.settings.setValue("duplicates/max_verify_pairs", verify_spin.value())
@@ -622,6 +662,9 @@ def open_settings(host) -> None:
         host.settings.setValue("cache/video", host._cache_video_cb.isChecked())
         host.settings.setValue("cache/images", host._cache_images_cb.isChecked())
         host.settings.setValue("features/max_size_gb", features_size_spin.value())
+        host.settings.setValue("ml/enabled", ml_enabled_cb.isChecked())
+        host.settings.setValue("ml/batch_size", ml_batch_spin.value())
+        host.settings.setValue("ml/threads", ml_threads_spin.value())
 
         # типы файлов: применяем локальную копию только при OK
         if hasattr(host, "_ft_enabled_temp"):
