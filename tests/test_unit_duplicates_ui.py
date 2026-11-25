@@ -91,6 +91,33 @@ def test_selected_group_survives_member_removal(tmp_path):
     assert set(cur.data(0, dup_role())) == set(y[:2])
 
 
+def test_selection_stays_on_next_folder_when_group_disappears(tmp_path):
+    """Удалили последний дубликат в группе из середины списка — не прыгаем в начало."""
+    page = _page(tmp_path)
+    folders = [str(tmp_path / f"f{i}") for i in range(6)]
+    groups = [[os.path.join(f, f"{i}.jpg") for i in range(2)] for f in folders]
+    _info(page, [(p, os.path.dirname(p), 10, 1) for g in groups for p in g])
+    page.exact_groups = list(groups)
+    page.similar_groups = []
+    page._rebuild_groups()
+    tree = page._groups_exact
+    target = 3
+    tree.setCurrentItem(tree.topLevelItem(target))
+    expected_next = tree.topLevelItem(target + 1).data(0, dup_role())
+
+    # группа полностью исчезла из результатов (удалены все её файлы)
+    gone = set(groups[target])
+    for p in gone:
+        page._info.pop(p, None)
+    page.exact_groups = [g for g in groups if not set(g) & gone]
+    page._rebuild_groups()
+
+    cur = tree.currentItem()
+    assert cur is not None
+    assert tree.indexFromItem(cur).row() == target
+    assert set(cur.data(0, dup_role())) == set(expected_next)
+
+
 def dup_role():
     from app.views.duplicates import _ROLE_PATH
     return _ROLE_PATH

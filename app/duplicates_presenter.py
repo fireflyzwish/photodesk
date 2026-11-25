@@ -26,6 +26,7 @@ class DuplicatesPresenter:
         # других путей: ищем по наибольшему пересечению, а не по точному совпадению
         keep: set[str] = set()
         cur = tree.currentItem()
+        old_row = tree.indexFromItem(cur).row() if cur is not None else -1
         if cur is not None:
             keep = set(cur.data(0, _ROLE_PATH) or ())
         scroll = tree.verticalScrollBar().value()
@@ -61,6 +62,12 @@ class DuplicatesPresenter:
                 overlap = len(keep.intersection(cand.data(0, _ROLE_PATH) or ()))
                 if overlap > best:
                     best, sel = overlap, cand
+        if sel is None and old_row >= 0:
+            # Группа исчезла (например, удалили последний дубликат):
+            # остаёмся на той же позиции — там теперь следующая папка.
+            # Возврат к первому элементу сбрасывал бы пользователя в начало
+            # длинного списка после каждого удаления.
+            sel = tree.topLevelItem(min(old_row, max(0, tree.topLevelItemCount() - 1)))
         if sel is None:
             sel = tree.topLevelItem(0)
         if sel is not None:

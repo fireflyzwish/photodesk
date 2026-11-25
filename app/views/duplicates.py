@@ -882,7 +882,10 @@ class DuplicatesPage(QWidget):
         if ctrl is not None:
             if not ctrl.stop_and_wait(5.0):
                 logger.warning("duplicate search thread still running at shutdown")
-        self._thumb_pool.shutdown(wait=False, cancel_futures=True)
+        # wait=True критично: задачи эмитят Qt-сигналы в модель, и если пул
+        # ещё жив на момент уничтожения QApplication, процесс падает на
+        # выходе «pure virtual method called».
+        self._thumb_pool.shutdown(wait=True, cancel_futures=True)
 
     def _load_cached_results(self, allow_partial: bool = True) -> bool:
         """Показать сохранённый результат для текущей области.
