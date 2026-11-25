@@ -282,7 +282,9 @@ def test_keys_dispatch_in_all_modes(tmp_path, monkeypatch):
     win = MainWindow(tmp_path / "data")
     win.show()
     try:
-        assert len(win._key_shortcuts) == 6
+        # Delete, Return, Enter, Left, Right, Space, F2
+        assert len(win._key_shortcuts) == 7
+        assert "F2" in {s.key().toString() for s in win._key_shortcuts}
         calls: list[object] = []
         monkeypatch.setattr(win, "_delete_selected", lambda: calls.append("del"))
         win._key_delete()
