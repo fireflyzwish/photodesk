@@ -31,7 +31,10 @@ DEFAULT_BITS = 8
 DEFAULT_SEED = 42
 # Жёсткие предохранители: память не должна расти пропорционально n².
 # Замер на 20k реальных эмбеддингов: 2 млн кандидатов за ~2 с, 532 МБ RSS.
-DEFAULT_MAX_PAIRS = _env_limit("PHOTODESK_ANN_MAX_PAIRS", 20_000_000)
+# 20 млн не хватало на 860 тыс. эмбеддингов: LSH упирался в лимит и
+# отбрасывал часть кандидатов. 40 млн оставляет запас при том же бюджете
+# на полосу (память растёт линейно, не как n²).
+DEFAULT_MAX_PAIRS = _env_limit("PHOTODESK_ANN_MAX_PAIRS", 40_000_000)
 DEFAULT_MAX_BUCKET = _env_limit("PHOTODESK_ANN_MAX_BUCKET", 16384)
 
 
