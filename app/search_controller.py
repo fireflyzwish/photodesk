@@ -37,11 +37,22 @@ class SearchController(QObject):
         self._token: int = 0
 
     def schedule(self, text: str, sort: str = "name", desc: bool = False):
+        pending = text.strip()
+        # Повторный вызов с тем же запросом не должен отодвигать таймер:
+        # иначе ручной вызов и сработавший UI-таймер запускают поиск только
+        # через две паузы подряд.
+        if (
+            self._timer.isActive()
+            and pending == self._pending_text.strip()
+            and sort == self._sort
+            and desc == self._desc
+        ):
+            return
         # любое изменение запроса/сортировки делает прежние ответы устаревшими
         self._token += 1
         self._pending_text = text
         self._sort, self._desc = sort, desc
-        if not text.strip():
+        if not pending:
             self.cancel()
         else:
             self._timer.start()
