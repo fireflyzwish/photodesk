@@ -48,7 +48,7 @@ from app.library_controller import LibraryController
 from app.mixins_base import MixinBase
 from app.models import PhotoListModel
 from app.scan_controller import ScanController
-from app.search_controller import SearchController
+from app.search_controller import SEARCH_DEBOUNCE_MS, SearchController
 from app.ui.task_queue import _TaskQueuePanel
 from app.views.folder_tree import FolderTree, list_icon, tag_icon, tree_icon
 from app.views.photo_grid import PhotoGridView
@@ -365,7 +365,7 @@ class MainWindowUIMixin(MixinBase):
         # запрос; очистка поля применяется сразу
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
-        self._search_timer.setInterval(250)
+        self._search_timer.setInterval(SEARCH_DEBOUNCE_MS)
         self._search_timer.timeout.connect(self._flush_search)
         self.search.textChanged.connect(self._on_search_text_changed)
         toolbar_l.addWidget(self.search, 1)

@@ -10,6 +10,9 @@ from app.library_loader import LibraryLoader
 
 # сколько разных запросов держим в кэше (каждый — до 5000 записей)
 SEARCH_CACHE_LIMIT = 8
+# пауза после ввода: даём пользователю допечатать запрос и не делаем поиск
+# на каждом символе. Очистка поля применяется сразу, без этой паузы.
+SEARCH_DEBOUNCE_MS = 2000
 
 
 class SearchController(QObject):
@@ -26,7 +29,7 @@ class SearchController(QObject):
         self.search_match_counts: dict = {}
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
-        self._timer.setInterval(250)
+        self._timer.setInterval(SEARCH_DEBOUNCE_MS)
         self._timer.timeout.connect(self._flush)
         self._pending_text: str = ""
         self._sort: str = "name"

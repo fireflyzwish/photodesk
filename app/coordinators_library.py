@@ -152,7 +152,10 @@ class LibraryStateMixin(MixinBase):
     def _flush_search(self):
         text = self._search_text.strip()
         if not text:
+            self._search_folders = set()
+            self._search_match_counts = {}
             self._load_overview()
+            self._rebuild_tree()
             return
         self._current_folder = None
         self._current_tag = ""

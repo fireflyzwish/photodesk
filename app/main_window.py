@@ -432,12 +432,42 @@ class MainWindow(
             return []
         root_paths = [r["path"] for r in roots]
         all_folders = self.catalog.get_folders()
+        searching = bool((getattr(self, "_search_text", "") or "").strip())
+        if not searching:
+            return [
+                f for f in all_folders
+                if any(_is_under(f["path"], r) for r in root_paths)
+            ]
+
+        # Во время поиска в дереве остаются только папки из результатов
+        # и их предки (иначе дерево теряет иерархию). Счётчик папки показывает
+        # число совпадений, а дерево само суммирует его по поддереву.
+        counts = getattr(self, "_search_match_counts", None) or {}
+        matches = getattr(self, "_search_folders", None) or set()
+        keys: dict[str, int] = {}
+        for path in matches:
+            keys[self._folder_key(path)] = 0
+        for path, n in counts.items():
+            keys[self._folder_key(path)] = int(n or 0)
         visible = []
         for f in all_folders:
             p = f["path"]
-            if any(_is_under(p, r) for r in root_paths):
-                visible.append(f)
+            if not any(_is_under(p, r) for r in root_paths):
+                continue
+            key = self._folder_key(p)
+            if key in keys:
+                item = dict(f)
+                item["photo_count"] = keys[key]
+                visible.append(item)
+            elif any(m.startswith(key + os.sep) for m in keys):
+                item = dict(f)
+                item["photo_count"] = 0
+                visible.append(item)
         return visible
+
+    @staticmethod
+    def _folder_key(path: str) -> str:
+        return os.path.normcase(os.path.normpath(str(path)))
 
     def _refresh_tree_counts(self):
         folders = self._visible_folders()
@@ -886,6 +916,8 @@ class MainWindow(
         self._search_match_counts = self._search_ctrl.search_match_counts
         self.model.setPhotos(photos)
         self.model.setSections(sections or {})
+        # дерево папок должно показывать только папки из этого результата
+        self._rebuild_tree()
         self._update_stats_label()
         if len(photos) >= SEARCH_MAX_RESULTS:
             self.statusBar().showMessage(
