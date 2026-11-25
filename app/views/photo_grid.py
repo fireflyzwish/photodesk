@@ -39,6 +39,14 @@ CARD_SIZES = {
     "huge": (360, 400),
 }
 
+# Предел стороны генерируемой миниатюры; общий для ленты и результатов поиска
+# дубликатов, чтобы меню «Размер эскизов» действовало одинаково в обоих видах.
+THUMB_SIZES_PX = {"small": 128, "medium": 256, "large": 400, "huge": 512}
+
+
+def thumb_size_px(key: str) -> int:
+    return THUMB_SIZES_PX.get(key, THUMB_SIZES_PX["medium"])
+
 
 def card_content_size(size_key: str) -> QSize:
     """Размер карточки фото (без внутренних отступов сетки)."""

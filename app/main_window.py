@@ -1127,6 +1127,12 @@ class MainWindow(
             page._new_ctrl.progressChanged.connect(self._on_dup_progress)
             page._new_ctrl.finished.connect(lambda _c: self._task_queue.remove_task("duplicates"))
             page.searchingChanged.connect(lambda _s: self._refresh_hash_pause_state())
+            # Меню «Просмотр» меняет глобальное состояние; дубликаты обязаны
+            # реагировать на него так же, как основная лента.
+            self.app_state.thumbSizeChanged.connect(page.set_thumb_size)
+            self.app_state.sortChanged.connect(page.set_sort)
+            page.set_sort(self._sort, self._sort_desc)
+            page.set_thumb_size(self._thumb_size_key)
             self._dup_page = page
             self.pages.addWidget(page)
         if self.pages.currentWidget() is not self._dup_page:

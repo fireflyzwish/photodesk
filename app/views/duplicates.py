@@ -73,7 +73,7 @@ from app.imaging import human_size, process_image
 from app.models import ROW_PHOTO, PhotoListModel
 from app.paths import is_under as _is_within
 from app.ui.context_menus import ContextMenuFactory, _open_in_explorer, _safe_exec, ensure_selection_on_right_click
-from app.views.photo_grid import PhotoGridView
+from app.views.photo_grid import PhotoGridView, thumb_size_px
 from app.views.photo_view import PhotoGraphicsView
 from app.views.tags import TagsDialog
 from app.workers import thumb_dest_for
@@ -1556,14 +1556,15 @@ class DuplicatesPage(QWidget):
     def _on_tab_changed(self, _index: int):
         self._rebuild_feed()
 
-    def set_thumb_size(self, key: str, px: int):
-        try:
-            self._grid.setCardSize(key)
-            self._grid_model.thumb_size = px
-            self._rebuild_feed()
-        except Exception:
-            logger.debug("swallowed exception", exc_info=True)
-            pass
+    def set_thumb_size(self, key: str, px: int | None = None):
+        """Размер эскизов из общего меню «Вид» — одинаковый для ленты и дубликатов."""
+        if key not in ("small", "medium", "large", "huge"):
+            return
+        if px is None:
+            px = thumb_size_px(key)
+        self._grid.setCardSize(key)
+        self._grid_model.thumb_size = px
+        self._rebuild_feed()
 
     def set_sort(self, key: str, desc: bool = False):
         self._sort = key

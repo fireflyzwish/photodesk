@@ -12,6 +12,7 @@ from PySide6.QtCore import QModelIndex
 
 from app import feed as feed_mod
 from app.mixins_base import MixinBase
+from app.views.photo_grid import thumb_size_px
 
 
 class LibraryStateMixin(MixinBase):
@@ -175,8 +176,7 @@ class LibraryStateMixin(MixinBase):
         self._thumb_size_key = key
         self.settings.setValue("thumb_size", key)
         self.settings.sync()
-        sizes = {"small": 128, "medium": 256, "large": 400, "huge": 512}
-        self._thumb_size_px = sizes[key]
+        self._thumb_size_px = thumb_size_px(key)
         self.model.thumb_size = self._thumb_size_px
         self.grid.setCardSize(key)
         act = getattr(self, "_size_actions", {}).get(key)
