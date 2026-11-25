@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import os
+
 from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtMultimedia import QMediaPlayer
@@ -18,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.mixins_base import MixinBase
+from app.models import ROW_PHOTO, PhotoListModel
 
 
 class KeyShortcutsMixin(MixinBase):
@@ -34,6 +37,7 @@ class KeyShortcutsMixin(MixinBase):
             (Qt.Key_Left, self._key_left),
             (Qt.Key_Right, self._key_right),
             (Qt.Key_Space, self._key_space),
+            (Qt.Key_F2, self._key_rename),
         )
         self._key_shortcuts: list[QShortcut] = []
         for key, slot in bindings:
@@ -109,6 +113,46 @@ class KeyShortcutsMixin(MixinBase):
                     new_index, QItemSelectionModel.SelectionFlag.NoUpdate
                 )
                 self.grid.scrollTo(new_index)
+
+    def _key_rename(self):
+        """F2: переименовать папку в дереве или фото в активной ленте."""
+        if self._key_in_editor():
+            return
+        tree = getattr(self, "tree", None)
+        if tree is not None and tree.hasFocus():
+            item = tree.currentItem()
+            path = item.data(0, int(Qt.ItemDataRole.UserRole)) if item else None
+            if (
+                path
+                and getattr(tree, "mode", "tree") != "tags"
+                and os.path.isdir(path)
+            ):
+                self._rename_folder(path)
+                return
+        if self._dup_is_active():
+            page = self._dup_page
+            if page._stack.currentIndex() == 1:
+                return
+            index = page._grid.currentIndex()
+            if index.isValid():
+                path = page._grid_model.data(index, PhotoListModel.PathRole)
+                if path:
+                    self._rename_photo(path)
+                    page._rebuild_feed()
+            return
+        if self.pages.currentWidget() is self.photo_page:
+            photo = self.photo_page._current_photo()
+            if photo:
+                self._rename_photo(photo["path"])
+            return
+        if self.grid is None or self.model is None:
+            return
+        index = self.grid.currentIndex()
+        if index.isValid() and self.model.data(index, PhotoListModel.RowKindRole) == ROW_PHOTO:
+            path = self.model.data(index, PhotoListModel.PathRole)
+            if path:
+                self._rename_photo(path)
+
     def _key_space(self):
         if self._key_in_editor() or self.pages.currentWidget() is not self.photo_page:
             return
