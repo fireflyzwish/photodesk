@@ -48,6 +48,9 @@ try:
     _s0 = _cfg0()
     _s0.remove("duplicates/scope")
     _s0.remove("duplicates/similarity_threshold")
+    # этот скрипт проверяет семантический конвейер; рабочее пространство по
+    # умолчанию теперь DINOv2, поэтому явно включаем semantic.
+    _s0.setValue("duplicates/embedding_space", "semantic")
     _s0.sync()
 except Exception:
     pass
