@@ -12,6 +12,7 @@ from pathlib import Path
 
 from app import scan_settings, theme
 from app.config import as_bool, as_int
+from app.duplicate_search import DEFAULT_KNN_K, DEFAULT_MAX_VERIFY_PAIRS
 from app.thumbnail_cache import MAX_BUDGET_MB, MIN_BUDGET_MB
 from app.views.file_types import ALL_FILE_EXTS, FILE_TYPE_GROUPS
 from PySide6.QtCore import Qt
@@ -362,7 +363,7 @@ def open_settings(host) -> None:
     space_combo.setObjectName("embeddingSpaceCombo")
     space_combo.addItem("OpenCV-дескриптор (по умолчанию)", "semantic")
     space_combo.addItem("DINOv2-small ONNX (384)", "dinov2_small")
-    saved_space = str(host.settings.value("duplicates/embedding_space", "semantic"))
+    saved_space = str(host.settings.value("duplicates/embedding_space", "dinov2_small"))
     space_idx = space_combo.findData(saved_space)
     if space_idx >= 0:
         space_combo.setCurrentIndex(space_idx)
@@ -373,7 +374,7 @@ def open_settings(host) -> None:
     knn_spin = QSpinBox()
     knn_spin.setObjectName("searchKnnSpin")
     knn_spin.setRange(4, 128)
-    knn_spin.setValue(as_int(host.settings.value("duplicates/knn_k", 16), 16))
+    knn_spin.setValue(as_int(host.settings.value("duplicates/knn_k", DEFAULT_KNN_K), DEFAULT_KNN_K))
     form_row(ann_form, "Соседей:", knn_spin)
 
     verify_spin = QSpinBox()
@@ -381,7 +382,7 @@ def open_settings(host) -> None:
     verify_spin.setRange(0, 1_000_000)
     verify_spin.setSingleStep(10_000)
     verify_spin.setSpecialValueText("без ограничения")
-    verify_spin.setValue(as_int(host.settings.value("duplicates/max_verify_pairs", 150_000), 150_000))
+    verify_spin.setValue(as_int(host.settings.value("duplicates/max_verify_pairs", DEFAULT_MAX_VERIFY_PAIRS), DEFAULT_MAX_VERIFY_PAIRS))
     form_row(ann_form, "Пар на проверку:", verify_spin)
     db_layout.addLayout(ann_form)
 
@@ -399,7 +400,7 @@ def open_settings(host) -> None:
     ml_batch_spin = QSpinBox()
     ml_batch_spin.setObjectName("mlBatchSpin")
     ml_batch_spin.setRange(1, 64)
-    ml_batch_spin.setValue(as_int(host.settings.value("ml/batch_size", 16), 16))
+    ml_batch_spin.setValue(as_int(host.settings.value("ml/batch_size", 24), 24))
     form_row(ml_form, "Размер батча:", ml_batch_spin)
     ml_threads_spin = QSpinBox()
     ml_threads_spin.setObjectName("mlThreadsSpin")

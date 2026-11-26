@@ -123,13 +123,13 @@ def dup_role():
     return _ROLE_PATH
 
 
-def test_similarity_floor_is_50_percent_by_default():
-    """Ползунок: максимум 50 % (мягче по умолчанию не опускаем), значение
-    по умолчанию — 50 %, пока пользователь не сдвинул его вручную."""
+def test_similarity_default_is_baseline_81_percent():
+    """Зафиксированный рабочий порог ~81 %; ползунок можешь дойти и до 50 %."""
     assert hashing.SIMILAR_MAX_DISTANCE == 7
     assert hashing.SIMILAR_MAX_THRESHOLD == 32
     assert round(hashing.similarity_pct(hashing.SIMILAR_MAX_THRESHOLD)) == 50
-    assert hashing.DEFAULT_SIMILAR_THRESHOLD == hashing.SIMILAR_MAX_THRESHOLD
+    assert hashing.DEFAULT_SIMILAR_THRESHOLD == 12
+    assert round(hashing.similarity_pct(hashing.DEFAULT_SIMILAR_THRESHOLD)) == 81
 
 
 def test_threshold_persistence_roundtrip(tmp_path, monkeypatch):
@@ -225,7 +225,7 @@ def test_threshold_slider_range_matches_floor(tmp_path):
     page = _page(tmp_path)
     assert page._thr_slider.maximum() == hashing.SIMILAR_MAX_THRESHOLD
     assert page._thr_slider.value() == hashing.DEFAULT_SIMILAR_THRESHOLD
-    assert round(hashing.similarity_pct(page._threshold)) == 50
+    assert round(hashing.similarity_pct(page._threshold)) == 81
 
 
 # --- пограничные dHash-пары: проверка признаками ---------------------------

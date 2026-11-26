@@ -45,7 +45,8 @@ NEAR_DUP_PHASH = 10
 # компактные кластеры, поэтому компонент разрезается на куски.
 MAX_GROUP_SIZE = 12
 # Сколько пар максимально передавать в этап В (ORB) и хранить в partial-кэше.
-DEFAULT_MAX_VERIFY_PAIRS = 150_000
+DEFAULT_MAX_VERIFY_PAIRS = 550_000
+DEFAULT_KNN_K = 30
 from app.semantic import (
     EMBEDDING_VERSION,
     FACE_IOU_THRESHOLD,
@@ -771,7 +772,7 @@ class DuplicateSearchController(QObject):
 
             cfg = get_settings()
             backend = str(cfg.value("duplicates/search_backend", "hnsw"))
-            k = int(str(cfg.value("duplicates/knn_k", 16)))
+            k = int(str(cfg.value("duplicates/knn_k", DEFAULT_KNN_K)))
             self._emit_progress(0, 100, f"ANN-индекс: {backend}")
             embedding_map = (
                 {} if self._lazy_semantic else

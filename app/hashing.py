@@ -19,7 +19,9 @@ SIMILAR_MAX_DISTANCE = 7   # расстояние Хэмминга по умол
 # семантический поиск (этап Б) мягкий порог осмыслен: по умолчанию 50 %
 # (32 бита), пользователь может сузить вправо до 100 %.
 SIMILAR_MAX_THRESHOLD = 32
-DEFAULT_SIMILAR_THRESHOLD = 32  # 50 %: similarity_pct(32) == 50.0
+# Рабочий по умолчанию порог ~81 %: на реальной библиотеке он даёт почти
+# идеальные результаты поиска похожих. Ползунок может уйти и до 50 %.
+DEFAULT_SIMILAR_THRESHOLD = 12  # similarity_pct(12) == 81.25 %
 
 
 def sha256_file(path: str, chunk_size: int = 65536) -> str | None:

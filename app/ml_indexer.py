@@ -72,7 +72,7 @@ class MlIndexer(QObject):
         started = time.monotonic()
         try:
             cfg = settings()
-            batch_size = max(1, min(64, as_int(cfg.value("ml/batch_size", 16), 16)))
+            batch_size = max(1, min(64, as_int(cfg.value("ml/batch_size", 24), 24)))
             threads = max(1, min(8, as_int(cfg.value("ml/threads", 4), 4)))
             version = ml.model_version()
             existing = self.catalog.embedded_paths(ml.SPACE, version, ml.DIM)
