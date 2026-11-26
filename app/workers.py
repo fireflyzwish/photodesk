@@ -94,7 +94,9 @@ class Worker(QObject):
                     done, not_done = wait_futures(futs, timeout=5.0)
                     if not_done:
                         logger.warning("%d thumb tasks still running at shutdown", len(not_done))
-                pool.shutdown(wait=False, cancel_futures=True)
+                # wait=True: задачи эмитируют Qt-сигналы, и если пул жив на
+                # момент выгрузки QApplication, процесс падает на выходе.
+                pool.shutdown(wait=True, cancel_futures=True)
             except Exception:
                 logger.debug("pool shutdown failed", exc_info=True)
         self._pool = None

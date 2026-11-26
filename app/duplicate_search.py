@@ -751,52 +751,53 @@ class DuplicateSearchController(QObject):
         # даёт ~1.6 млрд сравнений в Python и «вешает» этап А на часы —
         # используем тот же ANN, что и на этапе Б, и переиспользуем результат.
         phashes = {r["path"]: r["phash"] for r in items if r["phash"]}
+        all_paths = [r["path"] for r in items if r.get("path")]
         phash_pairs: set[tuple[str, str]] = set()
         self._ann_candidates = None
-        if phashes:
-            if len(phashes) <= 5_000:
-                tol = IDENTICAL_PHASH_TOLERANCE if config.mode == SEARCH_MODE_IDENTICAL else config.phash_tolerance
-                phash_pairs = phash_candidate_pairs(phashes, tolerance=tol)
-            else:
-                # pHash даёт релевантные почти-дубли (в т.ч. JPEG→PNG),
-                # ANN — семантически похожие кадры с другим отпечатком.
-                # Раньше ANN полностью заменял pHash, из-за чего результатов
-                # было в разы меньше, чем в digiKam.
+        if len(all_paths) > 5_000:
+            # Крупная библиотека: ANN считается здесь и переиспользуется на
+            # этапе Б-2. Раньше он запускался только при наличии pHash-,
+            # а во внешнем пространстве (DINOv2) отпечатков может не быть —
+            # тогда Б-2 уходил в LSH с жёстким лимитом и терял часть пар.
+            if phashes:
                 tol = IDENTICAL_PHASH_TOLERANCE if config.mode == SEARCH_MODE_IDENTICAL else config.phash_tolerance
                 phash_pairs = phash_candidate_pairs_numpy(phashes, tolerance=tol)
                 logger.warning(
                     "Большая библиотека: pHash %d пар + ANN-кандидаты",
                     len(phash_pairs),
                 )
-                paths = list(phashes)
-                from app.config import settings as get_settings
-                from app.vector_search import topk_pairs
+            from app.config import settings as get_settings
+            from app.vector_search import topk_pairs
 
-                cfg = get_settings()
-                backend = str(cfg.value("duplicates/search_backend", "hnsw"))
-                k = int(str(cfg.value("duplicates/knn_k", 16)))
-                self._emit_progress(0, 100, f"ANN-индекс: {backend}")
-                embedding_map = (
-                    {} if self._lazy_semantic else
-                    {r["path"]: r["embedding"] for r in items
-                     if r.get("embedding") is not None}
-                )
-                vector_dim = None
-                if config.embedding_space != "semantic":
-                    from app import onnx_embeddings as ml
+            cfg = get_settings()
+            backend = str(cfg.value("duplicates/search_backend", "hnsw"))
+            k = int(str(cfg.value("duplicates/knn_k", 16)))
+            self._emit_progress(0, 100, f"ANN-индекс: {backend}")
+            embedding_map = (
+                {} if self._lazy_semantic else
+                {r["path"]: r["embedding"] for r in items
+                 if r.get("embedding") is not None}
+            )
+            vector_dim = None
+            if config.embedding_space != "semantic":
+                from app import onnx_embeddings as ml
 
-                    vector_dim = ml.DIM
-                ann_pairs = topk_pairs(
-                    paths,
-                    self._embedding if self._lazy_semantic else embedding_map.get,
-                    backend=backend,
-                    k=k,
-                    dim=vector_dim,
-                )
-                self._ann_candidates = ann_pairs
-                phash_pairs |= ann_pairs
+                vector_dim = ml.DIM
+            ann_pairs = topk_pairs(
+                all_paths,
+                self._embedding if self._lazy_semantic else embedding_map.get,
+                backend=backend,
+                k=k,
+                dim=vector_dim,
+            )
+            self._ann_candidates = ann_pairs
+            phash_pairs |= ann_pairs
             candidates |= phash_pairs
             self._emit_progress(len(candidates), 0, f"pHash/ANN: {len(phash_pairs)} пар")
+        elif phashes:
+            tol = IDENTICAL_PHASH_TOLERANCE if config.mode == SEARCH_MODE_IDENTICAL else config.phash_tolerance
+            phash_pairs = phash_candidate_pairs(phashes, tolerance=tol)
+            candidates |= phash_pairs
 
         # Временные окна (burst). На больших библиотеках один тайм-окон может
         # содержать десятки тысяч файлов (нет EXIF → mtime) и дать миллиарды
