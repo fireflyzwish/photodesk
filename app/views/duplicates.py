@@ -559,6 +559,7 @@ class DuplicatesPage(QWidget):
         self._sort = "name"
         self._sort_desc = False
         self._thread = None  # совместимость со старыми тестами
+        self._save_threads: list[QThread] = []
         self._snap = None  # старый снимок хешей (fallback для перекластеризации)
         self._edges = None  # старые ребра (fallback для перекластеризации)
         self.deleted_paths: list[str] = []
@@ -885,6 +886,9 @@ class DuplicatesPage(QWidget):
         # wait=True критично: задачи эмитят Qt-сигналы в модель, и если пул
         # ещё жив на момент уничтожения QApplication, процесс падает на
         # выходе «pure virtual method called».
+        for thread in list(self._save_threads):
+            if thread.isRunning() and not thread.wait(2000):
+                logger.warning("duplicate cache save still running at shutdown")
         self._thumb_pool.shutdown(wait=True, cancel_futures=True)
 
     def _load_cached_results(self, allow_partial: bool = True) -> bool:
@@ -1042,6 +1046,46 @@ class DuplicatesPage(QWidget):
         self._hash_note_lbl.setText(self._partial_note)
         self._hash_note_lbl.setVisible(True)
         return True
+
+    @staticmethod
+    def _prune_tree(tree: QTreeWidget, gone: set[str]):
+        """Убрать из дерева только группы, затронутые удалением."""
+        cur = tree.currentItem()
+        old_row = tree.indexFromItem(cur).row() if cur is not None else -1
+        removed = False
+        for row in reversed(range(tree.topLevelItemCount())):
+            item = tree.topLevelItem(row)
+            if item is None:
+                continue
+            if any(p in gone for p in (item.data(0, _ROLE_PATH) or ())):
+                tree.takeTopLevelItem(row)
+                removed = True
+        if removed:
+            count = tree.topLevelItemCount()
+            if count:
+                tree.setCurrentItem(tree.topLevelItem(min(old_row, count - 1)) if old_row >= 0 else tree.topLevelItem(0))
+
+    def _save_cache_async(self):
+        """Переписать кэш дубликатов в фоне после удаления файлов."""
+        scope = self._scope()
+        signature = self.catalog.scope_signature(scope)
+        self._save_signature = signature
+        threshold = self._threshold
+        exact = [list(g) for g in self.exact_groups]
+        similar = [list(g) for g in self.similar_groups]
+        scores = [self._real_group_pct(g) for g in self.similar_groups]
+
+        def _write():
+            self.catalog.save_duplicate_cache(
+                scope, threshold, True, signature, exact, similar, scores
+            )
+
+        thread = _BackgroundThread(_write)
+        self._save_threads.append(thread)
+        thread.finished.connect(
+            lambda t=thread: self._save_threads.remove(t) if t in self._save_threads else None
+        )
+        thread.start()
 
     def _save_cache(self, force: bool = False):
         """Сохранить результаты поиска дубликатов в базу данных.
@@ -1981,15 +2025,19 @@ class DuplicatesPage(QWidget):
             for p in gone:
                 self._info.pop(p, None)
             self._checked -= gone
-            self.exact_groups = self._filter_groups(self.exact_groups, gone)
-            # Мастер-список тоже чистим: иначе удалённые файлы «воскреснут»
-            # при следующей перекластеризации по ползунку.
-            self._all_similar = self._filter_groups(self._all_similar, gone)
-            self._recluster()
+            for attr in ("exact_groups", "similar_groups", "_all_similar"):
+                setattr(self, attr, self._filter_groups(getattr(self, attr), gone))
+            # Полная перекластеризация и перестройка дерева из 70 тыс. групп
+            # занимали минуту в UI-потоке. Удаляем только затронутые узлы.
+            for tree in (self._groups_exact, self._groups_similar):
+                self._prune_tree(tree, gone)
+            self._update_views()
+            self._rebuild_feed()
+            self._update_delete_btn()
             if self._searched_once:
-                # после удаления подпись области изменилась — пересчитываем
-                self._save_signature = None
-                self._save_cache()
+                # запись 196 тыс. строк кэша уносим в фон, чтобы удаление
+                # одного файла не блокировало интерфейс
+                self._save_cache_async()
         if failed:
             QMessageBox.warning(self, "Удаление дубликатов", f"Не удалось удалить: {len(failed)}")
         self.photosDeleted.emit(list(succeeded or []))

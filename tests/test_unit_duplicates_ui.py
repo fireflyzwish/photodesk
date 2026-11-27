@@ -118,6 +118,23 @@ def test_selection_stays_on_next_folder_when_group_disappears(tmp_path):
     assert set(cur.data(0, dup_role())) == set(expected_next)
 
 
+def test_prune_tree_removes_only_affected_group(tmp_path):
+    from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem
+
+    page = _page(tmp_path)
+    tree = QTreeWidget()
+    groups = [[f"/p/{i}/a.jpg", f"/p/{i}/b.jpg"] for i in range(3)]
+    for paths in groups:
+        item = QTreeWidgetItem(["group"])
+        item.setData(0, dup_role(), paths)
+        tree.addTopLevelItem(item)
+    tree.setCurrentItem(tree.topLevelItem(1))
+
+    page._prune_tree(tree, {groups[1][0]})
+    assert tree.topLevelItemCount() == 2
+    assert tree.indexFromItem(tree.currentItem()).row() == 1
+
+
 def dup_role():
     from app.views.duplicates import _ROLE_PATH
     return _ROLE_PATH
