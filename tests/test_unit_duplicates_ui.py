@@ -118,6 +118,27 @@ def test_selection_stays_on_next_folder_when_group_disappears(tmp_path):
     assert set(cur.data(0, dup_role())) == set(expected_next)
 
 
+def test_delete_checked_skips_paths_deleted_in_previous_pass(tmp_path, monkeypatch):
+    import app.views.duplicates as dup_mod
+    from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem
+
+    photo = tmp_path / "a.jpg"
+    photo.write_bytes(b"x")
+    page = _page(tmp_path)
+    item = QTreeWidgetItem(["group"])
+    item.setData(0, dup_role(), [str(photo), str(tmp_path / "b.jpg")])
+    page._groups_exact.addTopLevelItem(item)
+    page._groups_exact.setCurrentItem(item)
+    page._checked = {str(photo)}
+    page.deleted_paths = [str(photo)]
+
+    def _unexpected(*_a, **_k):
+        raise AssertionError("удалённый файл не должен попадать в диалог удаления")
+
+    monkeypatch.setattr(dup_mod.QMessageBox, "question", staticmethod(_unexpected))
+    page._delete_checked()
+
+
 def test_prune_tree_removes_only_affected_group(tmp_path):
     from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem
 

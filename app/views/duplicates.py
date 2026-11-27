@@ -1994,7 +1994,14 @@ class DuplicatesPage(QWidget):
 
     def _delete_checked(self):
         # страховка: удаляем только отмеченное в выбранной группе
-        paths = sorted(self._checked & self._current_group_paths())
+        # Точные копии могут одновременно присутствовать и в «Похожих».
+        # Удалённые в предыдущем проходе пути больше не трогаем, даже если
+        # они остались в другой вкладке кэша.
+        gone_already = set(self.deleted_paths)
+        paths = sorted(
+            p for p in (self._checked & self._current_group_paths())
+            if p not in gone_already and os.path.isfile(p)
+        )
         if not paths:
             return
         answer = QMessageBox.question(
