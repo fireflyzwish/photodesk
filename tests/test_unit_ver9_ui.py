@@ -63,6 +63,56 @@ def test_setting_lower_threshold_reruns_search(tmp_path, monkeypatch):
     assert calls == [True]
 
 
+def test_compare_selection_marks_only_duplicate_by_default(tmp_path):
+    ref = str(tmp_path / "ref.jpg")
+    dup = str(tmp_path / "dup.jpg")
+    for p in (ref, dup):
+        Path(p).write_bytes(b"x")
+    page = _page(tmp_path)
+    viewer = page._viewer
+    viewer.set_view_mode("compare")
+    viewer.show_photos([ref, dup], 1, ref)
+    assert viewer._selected_for_delete == {dup}
+    assert not viewer._del_ref.isChecked()
+    assert viewer._del_dup.isChecked()
+
+    viewer._del_ref.setChecked(True)
+    assert viewer._selected_for_delete == {ref, dup}
+
+    emitted = []
+    viewer.deleteRequested.connect(emitted.append)
+    viewer._request_delete()
+    assert emitted == [sorted([ref, dup])]
+
+
+def test_arrow_keys_navigate_pairs_in_compare_mode():
+    from app.coordinators_keys import KeyShortcutsMixin
+
+    class _Page:
+        def __init__(self):
+            self._stack = type("S", (), {"currentIndex": lambda self: 1})()
+            self._viewer = type("V", (), {"_mode": "compare"})()
+            self.moves = []
+
+        def _open_adjacent_group(self, delta):
+            self.moves.append(delta)
+
+    class _Host(KeyShortcutsMixin):
+        def __init__(self, page):
+            self._dup_page = page
+
+        def _key_in_editor(self):
+            return False
+
+        def _dup_is_active(self):
+            return True
+
+    host = _Host(_Page())
+    host._key_right()
+    host._key_left()
+    assert host._dup_page.moves == [1, -1]
+
+
 def test_view_mode_switch(tmp_path):
     page = _page(tmp_path)
     page.show()

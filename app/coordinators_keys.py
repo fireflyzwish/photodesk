@@ -58,7 +58,14 @@ class KeyShortcutsMixin(MixinBase):
         if self._key_in_editor():
             return
         if self._dup_is_active():
-            self._dup_page._delete_checked()
+            page = self._dup_page
+            if (
+                page._stack.currentIndex() == 1
+                and getattr(page._viewer, "_mode", "normal") == "compare"
+            ):
+                page._viewer._request_delete()
+            else:
+                page._delete_checked()
         elif self.pages.currentWidget() is self.photo_page:
             photo = self.photo_page._current_photo()
             if photo:
@@ -90,7 +97,12 @@ class KeyShortcutsMixin(MixinBase):
         if self._dup_is_active():
             page = self._dup_page
             if page._stack.currentIndex() == 1:
-                page._viewer._step(delta)
+                # В режиме сравнения стрелки листают пары дубликатов,
+                # в обычном — фото внутри текущей группы.
+                if getattr(page._viewer, "_mode", "normal") == "compare":
+                    page._open_adjacent_group(delta)
+                else:
+                    page._viewer._step(delta)
             else:
                 tree = page._active_groups_tree()
                 # QTreeWidget — не QListWidget: currentRow() у него нет.
