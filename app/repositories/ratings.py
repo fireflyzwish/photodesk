@@ -1,0 +1,71 @@
+"""Оценки фотографий: 1..10 звёзд, хранятся в catalog.db."""
+
+from __future__ import annotations
+
+import time
+
+from app.paths import _norm
+
+
+class RatingRepositoryMixin:
+    def set_rating(self, path: str, stars: int):
+        """Поставить оценку 1..10; 0 удаляет оценку."""
+        stars = int(stars)
+        if stars not in range(0, 11):
+            raise ValueError("rating must be 0..10")
+        key = _norm(path)
+        conn = self._conn()
+        try:
+            if stars == 0:
+                conn.execute("DELETE FROM photo_ratings WHERE path=?", (key,))
+            else:
+                conn.execute(
+                    "INSERT INTO photo_ratings(path, stars, updated) VALUES(?,?,?) "
+                    "ON CONFLICT(path) DO UPDATE SET stars=excluded.stars, updated=excluded.updated",
+                    (key, stars, int(time.time())),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def rating_for_photo(self, path: str) -> int:
+        conn = self._conn()
+        try:
+            row = conn.execute(
+                "SELECT stars FROM photo_ratings WHERE path=?", (_norm(path),)
+            ).fetchone()
+            return int(row["stars"]) if row is not None else 0
+        finally:
+            conn.close()
+
+    def ratings_for_paths(self, paths: list[str]) -> dict[str, int]:
+        if not paths:
+            return {}
+        keys = [_norm(p) for p in paths]
+        out: dict[str, int] = {}
+        conn = self._conn()
+        try:
+            for start in range(0, len(keys), 500):
+                part = keys[start:start + 500]
+                marks = ",".join("?" for _ in part)
+                for row in conn.execute(
+                    f"SELECT path, stars FROM photo_ratings WHERE path IN ({marks})", part
+                ):
+                    out[row["path"]] = int(row["stars"])
+        finally:
+            conn.close()
+        return out
+
+    def delete_ratings(self, paths: list[str]) -> int:
+        if not paths:
+            return 0
+        keys = [_norm(p) for p in paths]
+        conn = self._conn()
+        try:
+            cur = conn.executemany(
+                "DELETE FROM photo_ratings WHERE path=?", [(p,) for p in keys]
+            )
+            conn.commit()
+            return cur.rowcount
+        finally:
+            conn.close()

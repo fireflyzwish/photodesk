@@ -306,6 +306,7 @@ class PhotoRepositoryMixin(CatalogBase):
                     thumbs.append(r["thumb"])
             conn.executemany("DELETE FROM photos WHERE path=?", [(p,) for p in chunk])
             conn.executemany("DELETE FROM sim.file_hashes WHERE path=?", [(p,) for p in chunk])
+            conn.executemany("DELETE FROM photo_ratings WHERE path=?", [(p,) for p in chunk])
             folders = {os.path.dirname(p) for p in chunk}
             for f in folders:
                 n = conn.execute(

@@ -367,9 +367,19 @@ def open_settings(host) -> None:
     space_idx = space_combo.findData(saved_space)
     if space_idx >= 0:
         space_combo.setCurrentIndex(space_idx)
+    view_mode_combo = QComboBox()
+    view_mode_combo.setObjectName("dupViewModeCombo")
+    view_mode_combo.addItem("Обычный просмотр", "normal")
+    view_mode_combo.addItem("Сравнение с эталоном", "compare")
+    saved_mode = str(host.settings.value("duplicates/view_mode", "normal"))
+    mode_idx = view_mode_combo.findData(saved_mode)
+    if mode_idx >= 0:
+        view_mode_combo.setCurrentIndex(mode_idx)
+
     ann_form = form_layout()
     form_row(ann_form, "Алгоритм:", backend_combo)
     form_row(ann_form, "Признаки:", space_combo)
+    form_row(ann_form, "Просмотр дубликатов:", view_mode_combo)
 
     knn_spin = QSpinBox()
     knn_spin.setObjectName("searchKnnSpin")
@@ -643,6 +653,7 @@ def open_settings(host) -> None:
         host.settings.setValue("duplicates/search_backend", backend_combo.currentData())
         host.settings.setValue("duplicates/knn_k", knn_spin.value())
         host.settings.setValue("duplicates/max_verify_pairs", verify_spin.value())
+        host.settings.setValue("duplicates/view_mode", view_mode_combo.currentData())
 
         # database auto-optimize
         host.settings.setValue("db/auto_optimize", auto_opt_cb.isChecked())

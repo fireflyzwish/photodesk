@@ -78,6 +78,7 @@ from app.repositories.embeddings import EmbeddingRepositoryMixin  # noqa: E402
 from app.repositories.folders import FolderRepositoryMixin  # noqa: E402
 from app.repositories.hashes import HashRepositoryMixin  # noqa: E402
 from app.repositories.photos import PhotoRepositoryMixin  # noqa: E402
+from app.repositories.ratings import RatingRepositoryMixin  # noqa: E402
 from app.repositories.roots import RootRepositoryMixin  # noqa: E402
 from app.repositories.semantic import SemanticRepositoryMixin  # noqa: E402
 from app.repositories.tags import TagRepositoryMixin  # noqa: E402
@@ -103,7 +104,7 @@ _SIM_MIGRATE_BATCH = 10_000
 _SIM_SCHEMA_VERSION = 2
 
 
-class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositoryMixin, FolderRepositoryMixin, RootRepositoryMixin, TagRepositoryMixin, SemanticRepositoryMixin, EmbeddingRepositoryMixin):
+class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositoryMixin, FolderRepositoryMixin, RootRepositoryMixin, TagRepositoryMixin, RatingRepositoryMixin, SemanticRepositoryMixin, EmbeddingRepositoryMixin):
     def __init__(self, db_path: Path, similarity_path: Path | None = None):
         self.db_path = str(db_path)
         if similarity_path is None:
@@ -152,6 +153,11 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
                 CREATE INDEX IF NOT EXISTS idx_photos_folder_name ON photos(folder, name COLLATE NOCASE);
                 CREATE INDEX IF NOT EXISTS idx_photos_folder_mtime ON photos(folder, mtime);
                 CREATE INDEX IF NOT EXISTS idx_photos_path_nocase ON photos(path COLLATE NOCASE);
+                CREATE TABLE IF NOT EXISTS photo_ratings(
+                    path TEXT PRIMARY KEY,
+                    stars INTEGER NOT NULL CHECK(stars BETWEEN 1 AND 10),
+                    updated INTEGER NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent);
                 CREATE TABLE IF NOT EXISTS corrupted_files(
                     path TEXT PRIMARY KEY,
@@ -602,7 +608,7 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
     # существующих БД: удаление функции не должно трогать данные пользователя.
 
     def _migrations(self):
-        """Одна миграция на версию схемы (2..10), какая со своей транзакцией."""
+        """Одна миграция на версию схемы (2..11), какая со своей транзакцией."""
         from app.migrations import Migration
 
         def add_column(table: str, column: str, ddl: str):
@@ -644,6 +650,11 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
             )),
             Migration(9, "block_sha256", add_column("sim.file_hashes", "block_sha256", "TEXT")),
             Migration(10, "clip_embedding", add_column("sim.photo_semantic", "clip_embedding", "BLOB")),
+            Migration(11, "photo_ratings", lambda c: c.execute(
+                "CREATE TABLE IF NOT EXISTS photo_ratings("
+                "path TEXT PRIMARY KEY, stars INTEGER NOT NULL CHECK(stars BETWEEN 1 AND 10), "
+                "updated INTEGER NOT NULL)"
+            )),
         ]
 
     @staticmethod
@@ -740,6 +751,7 @@ _READ_PREFIXES = (
     "referenced_thumbs", "load_duplicate_cache", "load_partial_duplicate_cache",
     "tags_for_photo",
     "tag_counts_for",
+    "rating_",
 )
 
 
@@ -763,5 +775,6 @@ _apply_guards(HashRepositoryMixin)
 _apply_guards(PhotoRepositoryMixin)
 _apply_guards(RootRepositoryMixin)
 _apply_guards(TagRepositoryMixin)
+_apply_guards(RatingRepositoryMixin)
 _apply_guards(SemanticRepositoryMixin)
 _apply_guards(EmbeddingRepositoryMixin)

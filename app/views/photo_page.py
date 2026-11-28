@@ -144,7 +144,7 @@ class ThumbStrip(QWidget):
         self._row = QWidget()
         self._row_l = QHBoxLayout(self._row)
         self._row_l.setContentsMargins(0, 0, 0, 0)
-        self._row_l.setSpacing(6)
+        self._row_l.setSpacing(4)
 
         self._scroll = QScrollArea()
         self._scroll.setWidget(self._row)
@@ -169,17 +169,20 @@ class ThumbStrip(QWidget):
         return super().eventFilter(obj, event)
 
     def _update_row_width(self):
-        # Миниатюры прижаты к левому краю вьюпорта. Центрирующие stretch-элементы
-        # создавали пустую «дыру» между кнопкой влево и первой карточкой.
-        hint = max(
-            self._scroll.viewport().width(),
-            sum(b.width() for b in self._buttons)
-            + self._row_l.spacing() * max(0, len(self._buttons) - 1),
-        )
-        self._row.setFixedSize(hint, STRIP_BTN.height())
+        # Ряд ровно по содержимому: тогда QHBoxLayout не разбрасывает пустое
+        # место между кнопками. Пока карточки не заполняют вьюпорт, центрируем сам
+        # ряд через QScrollArea; при переполнении — обычная прокрутка слева.
+        content = sum(b.width() for b in self._buttons)
+        content += self._row_l.spacing() * max(0, len(self._buttons) - 1)
+        viewport = self._scroll.viewport().width()
+        self._row.setFixedSize(content, STRIP_BTN.height())
         self._row_l.activate()
+        centered = content < viewport
+        self._scroll.setAlignment(
+            Qt.AlignmentFlag.AlignHCenter if centered else Qt.AlignmentFlag.AlignLeft
+        )
         sb = self._scroll.horizontalScrollBar()
-        sb.setRange(0, max(0, hint - self._scroll.viewport().width()))
+        sb.setRange(0, 0 if centered else max(0, content - viewport))
 
     def setCurrentRow(self, row: int):
         if 0 <= row < len(self._buttons):
@@ -521,6 +524,26 @@ class PhotoPage(QWidget):
         self.meta_label.setWordWrap(True)
         self.meta_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         panel_l.addWidget(self.meta_label)
+
+        # --- Оценка 1..10 ---
+        panel_l.addWidget(CaptionLabel("Оценка"))
+        rating_row = QHBoxLayout()
+        rating_row.setContentsMargins(0, 0, 0, 0)
+        rating_row.setSpacing(1)
+        self._star_buttons: list[QPushButton] = []
+        for n in range(1, 11):
+            star = QPushButton("★")
+            star.setObjectName("starBtn")
+            star.setCheckable(True)
+            star.setFixedSize(22, 26)
+            star.setToolTip(f"{n} из 10 (повторный клик снимает оценку)")
+            star.clicked.connect(lambda _=False, k=n: self._on_star_clicked(k))
+            self._star_buttons.append(star)
+            rating_row.addWidget(star)
+        rating_row.addStretch(1)
+        panel_l.addLayout(rating_row)
+        self.rating_label = CaptionLabel("без оценки")
+        panel_l.addWidget(self.rating_label)
 
         self.path_label = CaptionLabel("")
         self.path_label.setWordWrap(True)
@@ -881,6 +904,8 @@ class PhotoPage(QWidget):
         photo = photos[pos]
         self.currentIndexChanged.emit(self._row_from_pos(pos))
         path = photo["path"]
+        self._current_path = path
+        self._show_rating(self._current_rating())
         from app.imaging import is_video
         if is_video(path):
             self._view_stack.setCurrentWidget(self.video_widget)
@@ -1045,6 +1070,37 @@ class PhotoPage(QWidget):
             global_pos = self._strip_positions[row]
             if global_pos != self._pos:
                 self._load(global_pos)
+
+    def _show_rating(self, stars: int):
+        for i, btn in enumerate(self._star_buttons, start=1):
+            btn.setChecked(i <= stars)
+        self.rating_label.setText(f"{stars} из 10" if stars else "без оценки")
+
+    def _current_rating(self) -> int:
+        catalog = getattr(self.model, "catalog", None)
+        if catalog is None or not self._current_path:
+            return 0
+        try:
+            return int(catalog.rating_for_photo(self._current_path))
+        except Exception:
+            logger.debug("rating read failed", exc_info=True)
+            return 0
+
+    def _on_star_clicked(self, stars: int):
+        if stars == self._current_rating():
+            stars = 0  # повторный клик по той же звезде снимает оценку
+        catalog = getattr(self.model, "catalog", None)
+        if catalog is None or not self._current_path:
+            return
+        try:
+            catalog.set_rating(self._current_path, stars)
+        except Exception:
+            logger.warning("rating write failed", exc_info=True)
+            return
+        self._show_rating(stars)
+        self.model.dataChanged.emit(
+            self.model.index(self._pos, 0), self.model.index(self._pos, 0)
+        )
 
     def _rotate(self, steps: int):
         photo = self._current_photo()

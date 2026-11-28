@@ -24,6 +24,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QPixmap
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -242,12 +243,18 @@ class ImageCompareDialog(QDialog):
 
         reader = QImageReader(path)
         reader.setAutoTransform(True)
-        reader.setScaledSize(QSize(460, 460))
+        source = reader.size()
+        if source.width() > 0 and source.height() > 0:
+            scale = min(460 / source.width(), 460 / source.height(), 1.0)
+            # setScaledSize(QSize(460, 460)) растягивал снимок в квадрат.
+            reader.setScaledSize(
+                QSize(max(1, int(source.width() * scale)), max(1, int(source.height() * scale)))
+            )
         image = reader.read()
         if not image.isNull():
             pm = QPixmap.fromImage(image)
             img_lbl.setPixmap(pm)
-            dim_str = f"{reader.size().width()}×{reader.size().height()}"
+            dim_str = f"{source.width()}×{source.height()}"
         else:
             img_lbl.setText("Не удалось загрузить фото")
             dim_str = "—"
@@ -267,7 +274,7 @@ class ImageCompareDialog(QDialog):
 
 
 class _InlineThumbSignals(QObject):
-    ready = Signal(int, object)  # row, QImage (значение, безопасно между потоками)
+    ready = Signal(int, object, int)  # row, QImage, generation (значения безопасны между потоками)
 
 
 class _InlineThumbTask(QRunnable):
@@ -288,7 +295,7 @@ class _InlineThumbTask(QRunnable):
             reader.setAutoTransform(True)
             image = reader.read()
             if not image.isNull():
-                self._signals.ready.emit(self._row, image)
+                self._signals.ready.emit(self._row, image, self._generation)
         except Exception:
             logger.debug("inline thumb failed: %s", self._path, exc_info=True)
 
@@ -300,11 +307,15 @@ class InlineViewer(QWidget):
     двойной клик — «по размеру окна», назад — кнопкой."""
 
     closeRequested = Signal()
+    prevPairRequested = Signal()
+    nextPairRequested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._paths: list[str] = []
         self._pos = 0
+        self._reference: str | None = None
+        self._mode = "normal"
         self._thumb_generation = 0
         self._thumb_signals = _InlineThumbSignals(self)
         self._thumb_signals.ready.connect(self._on_thumb_ready)
@@ -330,6 +341,28 @@ class InlineViewer(QWidget):
         self._title = QLabel()
         self._title.setTextFormat(Qt.TextFormat.RichText)
         bar.addWidget(self._title, 1)
+
+        # динамический выбор режима просмотра
+        self._mode_group = QButtonGroup(self)
+        self._mode_group.setExclusive(True)
+        for key, label in (("normal", "Обычный"), ("compare", "С эталоном")):
+            btn = QPushButton(label)
+            btn.setObjectName(f"viewMode_{key}")
+            btn.setCheckable(True)
+            btn.setChecked(key == self._mode)
+            btn.clicked.connect(lambda _=False, k=key: self.set_view_mode(k))
+            self._mode_group.addButton(btn)
+            bar.addWidget(btn)
+        self._prev_pair = QPushButton("← пара")
+        self._prev_pair.setToolTip("Предыдущая пара дубликатов")
+        self._prev_pair.clicked.connect(self.prevPairRequested.emit)
+        self._prev_pair.setVisible(False)
+        bar.addWidget(self._prev_pair)
+        self._next_pair = QPushButton("пара →")
+        self._next_pair.setToolTip("Следующая пара дубликатов")
+        self._next_pair.clicked.connect(self.nextPairRequested.emit)
+        self._next_pair.setVisible(False)
+        bar.addWidget(self._next_pair)
         lay.addLayout(bar)
 
         # карусель миниатюр, как в обычном просмотре фото
@@ -347,9 +380,31 @@ class InlineViewer(QWidget):
         self._view = PhotoGraphicsView()
         lay.addWidget(self._view, 1)
 
-    def show_photos(self, paths: list[str], index: int):
+        self._compare = QSplitter(Qt.Orientation.Horizontal)
+        self._ref_view = PhotoGraphicsView()
+        self._dup_view = PhotoGraphicsView()
+        self._compare.addWidget(self._ref_view)
+        self._compare.addWidget(self._dup_view)
+        self._compare.setSizes([500, 500])
+        self._compare.setVisible(False)
+        lay.addWidget(self._compare, 1)
+
+    def set_view_mode(self, mode: str):
+        if mode not in ("normal", "compare"):
+            return
+        self._mode = mode
+        for btn in self._mode_group.buttons():
+            btn.setChecked(btn.objectName() == f"viewMode_{mode}")
+        self._view.setVisible(mode == "normal")
+        self._compare.setVisible(mode == "compare")
+        self._prev_pair.setVisible(mode == "compare")
+        self._next_pair.setVisible(mode == "compare")
+        self._show_current()
+
+    def show_photos(self, paths: list[str], index: int, reference: str | None = None):
         self._paths = list(paths)
         self._pos = max(0, min(index, len(self._paths) - 1))
+        self._reference = reference
         self._populate_strip()
         self._show_current()
 
@@ -370,9 +425,11 @@ class InlineViewer(QWidget):
         if 0 <= self._pos < self._strip.count():
             self._strip.setCurrentRow(self._pos)
 
-    def _on_thumb_ready(self, row: int, image):
+    def _on_thumb_ready(self, row: int, image, generation: int):
         if getattr(self, "_strip", None) is None:
             return
+        if generation != self._thumb_generation:
+            return  # миниатюра от предыдущей группы
         from PySide6.QtGui import QIcon, QPixmap
 
         if 0 <= row < self._strip.count():
@@ -398,7 +455,13 @@ class InlineViewer(QWidget):
         if not self._paths:
             return
         path = self._paths[self._pos]
-        ok = self._view.load(path)
+        if self._mode == "compare":
+            ref = self._reference or (self._paths[0] if self._paths else path)
+            ok = self._ref_view.load(ref) and self._dup_view.load(path)
+            if not ref:
+                ok = False
+        else:
+            ok = self._view.load(path)
         if getattr(self, "_strip", None) is not None:
             self._strip.setCurrentRow(self._pos)
         try:
@@ -548,6 +611,11 @@ class DuplicatesPage(QWidget):
         # запуске — 50 % по умолчанию. Загружается ДО построения UI, чтобы
         # слайдер, подпись и фильтрация результатов сразу опирались на него.
         self._threshold = self._load_threshold_setting()
+        self._search_threshold = self._threshold
+        self._thr_search_timer = QTimer(self)
+        self._thr_search_timer.setSingleShot(True)
+        self._thr_search_timer.setInterval(800)
+        self._thr_search_timer.timeout.connect(self._rerun_for_threshold)
         logger.debug("loaded threshold from settings: %s", self._threshold)
         self._ref_rule = "folder"
         self._hash_note = ""
@@ -794,6 +862,11 @@ class DuplicatesPage(QWidget):
         self._stack.addWidget(list_page)
         self._viewer = InlineViewer()
         self._viewer.closeRequested.connect(self._close_viewer)
+        self._viewer.prevPairRequested.connect(lambda: self._open_adjacent_group(-1))
+        self._viewer.nextPairRequested.connect(lambda: self._open_adjacent_group(1))
+        from app.config import settings as get_settings
+        view_mode = str(get_settings().value("duplicates/view_mode", "normal"))
+        self._viewer.set_view_mode(view_mode if view_mode in ("normal", "compare") else "normal")
         self._stack.addWidget(self._viewer)
         root.addWidget(self._stack, 1)
 
@@ -1201,6 +1274,16 @@ class DuplicatesPage(QWidget):
         self._save_threshold_setting()
         # пересборка групп — после паузы, чтобы не считать на каждый шаг ползунка
         self._thr_timer.start()
+        # Ослабление порога не может вернуть пары, отсеянные во время поиска,
+        # поэтому для «больше результатов» запускаем поиск заново.
+        if self._searched_once and bits < self._search_threshold:
+            self._thr_search_timer.start()
+        else:
+            self._thr_search_timer.stop()
+
+    def _rerun_for_threshold(self):
+        if not self.searching:
+            self._start_new_search()
 
     def _on_ref_rule_changed(self, _index: int):
         self._ref_rule = self._ref_combo.currentData() or "date"
@@ -1436,6 +1519,7 @@ class DuplicatesPage(QWidget):
         if self._new_ctrl is not None and self._new_ctrl.searching:
             return
         self._searched_once = True
+        self._search_threshold = self._threshold
         self._info = {}
         self.exact_groups = []
         self.similar_groups = []
@@ -1808,7 +1892,8 @@ class DuplicatesPage(QWidget):
         paths = self._group_photo_paths()
         if path not in paths:
             paths = [path]
-        self._viewer.show_photos(paths, paths.index(path))
+        reference = self._reference_of(paths, self._tabs.currentIndex() == 1)
+        self._viewer.show_photos(paths, paths.index(path), reference)
         self._stack.setCurrentIndex(1)
         self._header_layout.setContentsMargins(0, 0, 0, 0)
         for i in range(self._header_layout.count()):
@@ -1816,6 +1901,22 @@ class DuplicatesPage(QWidget):
             if item.widget():
                 item.widget().hide()
         self._viewer.setFocus()
+
+    def _open_adjacent_group(self, delta: int):
+        """Перейти к следующей/предыдущей паре дубликатов прямо из просмотра."""
+        tree = self._active_groups_tree()
+        item = tree.currentItem()
+        row = tree.indexFromItem(item).row() if item is not None else -1
+        target = row + delta
+        if not (0 <= target < tree.topLevelItemCount()):
+            return
+        tree.setCurrentItem(tree.topLevelItem(target))
+        paths = self._group_photo_paths()
+        if len(paths) < 2:
+            return
+        reference = self._reference_of(paths, self._tabs.currentIndex() == 1)
+        current = paths[1] if paths[0] == reference and len(paths) > 1 else paths[0]
+        self._viewer.show_photos(paths, max(0, paths.index(current)), reference)
 
     def _close_viewer(self):
         self._stack.setCurrentIndex(0)

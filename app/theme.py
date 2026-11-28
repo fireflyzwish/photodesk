@@ -189,9 +189,20 @@ QPushButton#thumbBtn {
     background: transparent;
     border: 2px solid transparent;
     border-radius: 4px;
+    padding: 0;
 }
 QPushButton#thumbBtn:hover {
     border: 2px solid $check_hover;
+}
+QPushButton#starBtn {
+    background: transparent; border: none; padding: 0;
+    color: $muted; font-size: 17px;
+}
+QPushButton#starBtn:checked {
+    color: #ffc857;
+}
+QPushButton#starBtn:hover {
+    color: #ffd98a;
 }
 QPushButton#thumbBtn:checked {
     border: 2px solid $accent;
