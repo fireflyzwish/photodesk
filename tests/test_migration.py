@@ -1,4 +1,4 @@
-"""Тест миграции старой БД (v7) → текущая (v10)."""
+"""Тест миграции старой БД (v7) → текущая (v11)."""
 
 import sqlite3
 from pathlib import Path
@@ -6,7 +6,7 @@ from pathlib import Path
 from app.catalog import Catalog
 
 
-def test_migration_v7_to_v10(tmp_path: Path):
+def test_migration_v7_to_v11(tmp_path: Path):
     db = tmp_path / "old.db"
     sim = tmp_path / "similarity" / "old_similarity.db"
     sim.parent.mkdir(parents=True, exist_ok=True)
@@ -43,7 +43,7 @@ def test_migration_v7_to_v10(tmp_path: Path):
         ver = conn.execute("PRAGMA user_version").fetchone()[0]
     finally:
         conn.close()
-    assert ver == 10, f"expected 10, got {ver}"
+    assert ver == 11, f"expected 11, got {ver}"
 
     # Проверяем таблицу corrupted_files
     conn = sqlite3.connect(str(db))
@@ -52,6 +52,7 @@ def test_migration_v7_to_v10(tmp_path: Path):
     finally:
         conn.close()
     assert "corrupted_files" in tables
+    assert "photo_ratings" in tables
 
     # Проверяем колонку block_sha256 в similarity.db
     sconn = sqlite3.connect(str(sim))
@@ -78,8 +79,8 @@ def test_migrations_are_recorded_per_version(tmp_path: Path):
                 "SELECT version FROM schema_migrations ORDER BY version"
             )
         ]
-        assert versions == list(range(2, 11))
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert versions == list(range(2, 12))
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
     finally:
         conn.close()
 
