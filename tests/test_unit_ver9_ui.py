@@ -104,6 +104,26 @@ def test_delete_from_compare_stays_in_viewer(tmp_path, monkeypatch):
     assert page._viewer._paths == [str(b), str(c)]
 
 
+def test_three_photos_after_delete_show_remaining_pair(tmp_path, monkeypatch):
+    a, b, c = (tmp_path / f"{n}.jpg" for n in ("a", "b", "c"))
+    for p in (a, b, c):
+        Image.new("RGB", (20, 20), (4, 5, 6)).save(p)
+    page = _page(tmp_path)
+    page._viewer.show_photos([str(a), str(b), str(c)], 1, str(a), 88.0)
+    page._stack.setCurrentIndex(1)
+    page._checked = {str(b)}
+    monkeypatch.setattr(page, "_delete_checked", lambda **_k: None)
+    monkeypatch.setattr(page, "_current_group_paths", lambda: {str(a), str(b), str(c)})
+    monkeypatch.setattr(page, "_group_photo_paths", lambda: [str(a), str(c)])
+
+    page._delete_paths_from_viewer([str(b)])
+    assert page._stack.currentIndex() == 1
+    assert page._viewer._paths == [str(a), str(c)]
+    ref = page._viewer._reference
+    assert ref in {str(a), str(c)}
+    assert page._viewer._paths[page._viewer._pos] != ref
+
+
 def test_arrow_keys_navigate_pairs_in_compare_mode():
     from app.coordinators_keys import KeyShortcutsMixin
 
