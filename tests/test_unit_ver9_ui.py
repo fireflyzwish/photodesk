@@ -152,6 +152,30 @@ def test_arrow_keys_navigate_pairs_in_compare_mode():
     assert host._dup_page.moves == [1, -1]
 
 
+def test_rating_mode_keeps_all_folders(tmp_path):
+    from app.main_window import MainWindow
+
+    root = tmp_path / "photos"
+    a, b = root / "a", root / "b"
+    a.mkdir(parents=True)
+    b.mkdir()
+    win = MainWindow(tmp_path / "data")
+    try:
+        win.catalog.add_root(str(root))
+        for folder, name in ((a, "x.jpg"), (b, "y.jpg")):
+            p = folder / name
+            Image.new("RGB", (10, 10), (1, 2, 3)).save(p)
+            win.catalog.upsert_photos([{"path": str(p), "folder": str(folder),
+                                       "name": name, "size": 1, "mtime": 1}])
+        win.catalog.set_rating(str(a / "x.jpg"), 5)
+        win._set_tree_mode("rating")
+        app.processEvents()
+        assert win.tree.find_item_by_path(str(a))[0] is not None
+        assert win.tree.find_item_by_path(str(b))[0] is not None
+    finally:
+        win.close()
+
+
 def test_rating_mode_icon_and_loader(tmp_path):
     from app.views.folder_tree import rating_icon
 

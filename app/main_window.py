@@ -427,16 +427,8 @@ class MainWindow(
             return []
         root_paths = [r["path"] for r in roots]
         all_folders = self.catalog.get_folders()
-        if getattr(self.tree, "mode", "tree") == "rating":
-            rated = self.catalog.rated_folder_counts()
-            out = []
-            for f in all_folders:
-                n = rated.get(f["path"])
-                if n:
-                    item = dict(f)
-                    item["photo_count"] = n
-                    out.append(item)
-            return out
+        # Режим «Оценённые фото» фильтрует только ленту, но не дерево папок:
+        # иначе при снятии последней оценки папка исчезала из левой панели.
         searching = bool((getattr(self, "_search_text", "") or "").strip())
         if not searching:
             return [
