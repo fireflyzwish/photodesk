@@ -3,7 +3,7 @@ import os
 import time
 from pathlib import PureWindowsPath
 
-from PySide6.QtCore import QMimeData, QRectF, Qt, Signal
+from PySide6.QtCore import QMimeData, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -15,6 +15,7 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
     QPixmap,
+    QPolygonF,
 )
 from PySide6.QtWidgets import QHeaderView, QTreeWidget, QTreeWidgetItem
 
@@ -106,11 +107,31 @@ def _make_tag_icon(color: str) -> QIcon:
     return QIcon(pm)
 
 
+def _make_rating_icon(color: str) -> QIcon:
+    pm = QPixmap(16, 16)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(QPen(QColor(color), 1.1))
+    p.setBrush(QBrush(QColor(color)))
+    import math
+
+    points = []
+    for i in range(10):
+        angle = math.pi / 2 + i * math.pi / 5
+        radius = 6.0 if i % 2 == 0 else 2.6
+        points.append(QPointF(8 + radius * math.cos(angle), 8 - radius * math.sin(angle)))
+    p.drawPolygon(QPolygonF(points))
+    p.end()
+    return QIcon(pm)
+
+
 # иконки кэшируются по цвету текущей темы
 _LIST_ICON: dict[str, QIcon] = {}
 _TREE_ICON: dict[str, QIcon] = {}
 _FOLDER_ICON: dict[str, QIcon] = {}
 _TAG_ICON: dict[str, QIcon] = {}
+_RATING_ICON: dict[str, QIcon] = {}
 
 
 def list_icon() -> QIcon:
@@ -139,6 +160,13 @@ def tag_icon() -> QIcon:
     if color not in _TAG_ICON:
         _TAG_ICON[color] = _make_tag_icon(color)
     return _TAG_ICON[color]
+
+
+def rating_icon() -> QIcon:
+    color = theme.current()["folder_icon"]
+    if color not in _RATING_ICON:
+        _RATING_ICON[color] = _make_rating_icon(color)
+    return _RATING_ICON[color]
 
 
 class FolderTree(QTreeWidget):

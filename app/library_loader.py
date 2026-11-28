@@ -133,6 +133,11 @@ class LibraryLoader(QObject):
 
         return fetch
 
+    def load_rated(self, folder, sort, desc):
+        def fn(_stop=None):
+            return self.catalog.photos_with_ratings(folder)
+        return self._start("rated", fn)
+
     def load_tag(self, tag, sort, desc, all_tags=False):
         def fn(_stop=None):
             if tag:

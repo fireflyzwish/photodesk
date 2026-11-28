@@ -106,7 +106,10 @@ check(
     f"ПКМ по другому фото: выделение перешло на него (got {win._selected_photo_paths()})",
 )
 check(
-    menus and menus[-1] == ["Открыть папку", "Теги", "Переименовать", "Удалить"],
+    menus and menus[-1] == [
+        "Открыть папку", "Показать в проводнике", "Теги…", "Оценка",
+        "Переименовать", "Переместить в…", "В Корзину",
+    ],
     f"пункты меню (got {menus[-1] if menus else None})",
 )
 
@@ -132,7 +135,7 @@ def fake_te(self):
 
 TagsDialog.exec = fake_te
 try:
-    chosen_text[0] = "Теги"
+    chosen_text[0] = "Теги…"
     win._on_grid_context_menu(pos_of(yp))
 finally:
     TagsDialog.exec = orig_te
@@ -144,7 +147,7 @@ check(
 # --- «Удалить» → штатное удаление выделенных ------------------------------
 del_calls: list[int] = []
 win._delete_selected = lambda: del_calls.append(1)
-chosen_text[0] = "Удалить"
+chosen_text[0] = "В Корзину"
 win._on_grid_context_menu(pos_of(yp))
 check(del_calls == [1], f"«Удалить»: вызвано удаление выделенных (got {del_calls})")
 del win.__dict__["_delete_selected"]  # вернуть штатный метод класса

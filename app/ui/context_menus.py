@@ -167,6 +167,16 @@ class ContextMenuFactory:
         return ContextMenuFactory._add_action(menu, "Теги…", callback)
 
     @staticmethod
+    def add_rating(menu: QMenu, callback: Callable[[int], None]) -> QMenu:
+        """Оценка от 1 до 10 звёзд (0 снимает оценку)."""
+        sub = menu.addMenu("Оценка")
+        _apply_menu_style(sub)
+        sub.addAction("Без оценки", lambda: callback(0))
+        for stars in range(1, 11):
+            sub.addAction(f"{stars} ★", lambda s=stars: callback(s))
+        return sub
+
+    @staticmethod
     def add_compare(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Сравнить с эталоном."""
         return ContextMenuFactory._add_action(menu, "Сравнить с эталоном…", callback)
@@ -236,13 +246,23 @@ class ContextMenuFactory:
         on_tags: Callable,
         on_delete: Callable,
         on_rename: Callable,
+        file_path: str | None = None,
+        on_move: Callable | None = None,
+        on_rating: Callable[[int], None] | None = None,
     ) -> BaseContextMenu:
-        """Меню для сетки фото (главная библиотека)."""
+        """Меню для сетки фото (главная библиотека), единый набор действий."""
         menu = BaseContextMenu(parent)
         cls._add_action(menu, "Открыть папку", on_open_folder)
-        cls._add_action(menu, "Теги", on_tags)
+        if file_path:
+            cls.add_open_in_explorer(menu, file_path)
+        cls.add_tags(menu, on_tags)
+        if on_rating is not None:
+            cls.add_rating(menu, on_rating)
         cls.add_rename(menu, on_rename)
-        cls._add_action(menu, "Удалить", on_delete)
+        if on_move is not None:
+            cls.add_move_to(menu, on_move)
+        cls._add_separator(menu)
+        cls.add_delete(menu, on_delete)
         return menu
 
     @classmethod
@@ -273,6 +293,7 @@ class ContextMenuFactory:
         on_tags: Callable,
         on_move: Callable,
         on_delete: Callable,
+        on_rating: Callable[[int], None] | None = None,
     ) -> BaseContextMenu:
         """Меню для сетки карточек внутри группы дубликатов."""
         menu = BaseContextMenu(parent)
@@ -281,6 +302,8 @@ class ContextMenuFactory:
         cls.add_open_in_explorer(menu, file_path)
         cls.add_compare(menu, on_compare)
         cls.add_tags(menu, on_tags)
+        if on_rating is not None:
+            cls.add_rating(menu, on_rating)
         cls._add_separator(menu)
         cls.add_move_to(menu, on_move)
         cls.add_delete(menu, on_delete)

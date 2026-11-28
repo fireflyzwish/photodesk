@@ -50,7 +50,7 @@ from app.models import PhotoListModel
 from app.scan_controller import ScanController
 from app.search_controller import SEARCH_DEBOUNCE_MS, SearchController
 from app.ui.task_queue import _TaskQueuePanel
-from app.views.folder_tree import FolderTree, list_icon, tag_icon, tree_icon
+from app.views.folder_tree import FolderTree, list_icon, rating_icon, tag_icon, tree_icon
 from app.views.photo_grid import PhotoGridView
 from app.views.photo_page import PhotoPage
 from app.views.tags import TagPanel
@@ -318,9 +318,13 @@ class MainWindowUIMixin(MixinBase):
         tag_item = SegmentedToggleToolItem()
         tag_item.setIcon(tag_icon())
         tag_item.setToolTip("Теги")
+        rating_item = SegmentedToggleToolItem()
+        rating_item.setIcon(rating_icon())
+        rating_item.setToolTip("Оценённые фото")
         self.tree_mode_switch.addWidget("list", list_item, lambda: self._set_tree_mode("list"))
         self.tree_mode_switch.addWidget("tree", tree_item, lambda: self._set_tree_mode("tree"))
         self.tree_mode_switch.addWidget("tag", tag_item, lambda: self._set_tree_mode("tag"))
+        self.tree_mode_switch.addWidget("rating", rating_item, lambda: self._set_tree_mode("rating"))
         self.tree_mode_switch.setCurrentItem("tree")
         header.addWidget(self.tree_mode_switch)
         panel_l.addLayout(header)
@@ -428,6 +432,7 @@ class MainWindowUIMixin(MixinBase):
         self._lib_ctrl.overviewReady.connect(self._apply_overview)
         self._lib_ctrl.folderReady.connect(self._apply_folder_view)
         self._lib_ctrl.tagReady.connect(self._apply_tag_view)
+        self._lib_ctrl.ratedReady.connect(self._apply_rated_view)
         self._lib_ctrl.titleChanged.connect(lambda t: self._panel_title.setText(t))
         self._search_ctrl.searchReady.connect(self._apply_search_results)
         self._search_ctrl.titleChanged.connect(lambda t: self._panel_title.setText(t))
@@ -561,7 +566,7 @@ class MainWindowUIMixin(MixinBase):
         self._restore_tree_pending = True
     def _set_tree_mode(self, mode: str):
         """Режим левой панели: список папок / древо папок / теги."""
-        if mode not in ("list", "tree", "tag"):
+        if mode not in ("list", "tree", "tag", "rating"):
             mode = "tree"
         self.settings.setValue("tree_mode", mode)
         self.settings.sync()
@@ -573,7 +578,10 @@ class MainWindowUIMixin(MixinBase):
         else:
             self.tree.setMode(mode)
             self.panel_stack.setCurrentWidget(self.tree)
-            self._panel_title.setText("Папки")
+            self._panel_title.setText("Оценённые фото" if mode == "rating" else "Папки")
+            if mode == "rating":
+                self._rebuild_tree()
+                self._lib_ctrl.load_rated(None, self._sort, self._sort_desc)
     def _set_theme(self, key: str):
         """Переключить тему оформления (светлая/тёмная) и сохранить выбор."""
         if key not in ("dark", "light"):
@@ -614,6 +622,7 @@ class MainWindowUIMixin(MixinBase):
             ("list", list_icon()),
             ("tree", tree_icon()),
             ("tag", tag_icon()),
+            ("rating", rating_icon()),
         ):
             item = self.tree_mode_switch.widget(k)
             if item is not None:

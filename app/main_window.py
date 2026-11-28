@@ -69,11 +69,6 @@ SEARCH_MAX_RESULTS = 5000  # сколько совпадений поиска о
 AUTO_SCAN_INTERVAL_MS = 10 * 60 * 1000  # период фонового обновления базы
 
 
-
-
-
-
-
 class MainWindow(
     BackgroundCoordinatorMixin, MaintenanceMixin, LibraryStateMixin,
     MainWindowUIMixin, KeyShortcutsMixin, MLCoordinatorMixin, QMainWindow,
@@ -432,6 +427,16 @@ class MainWindow(
             return []
         root_paths = [r["path"] for r in roots]
         all_folders = self.catalog.get_folders()
+        if getattr(self.tree, "mode", "tree") == "rating":
+            rated = self.catalog.rated_folder_counts()
+            out = []
+            for f in all_folders:
+                n = rated.get(f["path"])
+                if n:
+                    item = dict(f)
+                    item["photo_count"] = n
+                    out.append(item)
+            return out
         searching = bool((getattr(self, "_search_text", "") or "").strip())
         if not searching:
             return [
@@ -518,8 +523,6 @@ class MainWindow(
         self.model.setSections({})
         self._panel_title.setText(title)
         self._update_stats_label()
-
-
 
 
     def _tags_for_selected(self):
@@ -800,6 +803,9 @@ class MainWindow(
             on_tags=lambda: self._open_tags_dialog(selected),
             on_delete=self._delete_selected,
             on_rename=lambda: self._rename_photo(path),
+            file_path=path,
+            on_move=self._move_selected_to_folder,
+            on_rating=self._rate_selected,
         )
         _safe_exec(menu, self.grid.mapToGlobal(pos))
 

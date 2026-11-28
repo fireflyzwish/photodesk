@@ -91,6 +91,9 @@ class LibraryStateMixin(MixinBase):
         self._panel_title.setText(os.path.basename(os.path.normpath(path)) or path)
         self.stack.setCurrentWidget(self.grid)
         self.stats_bar.show()
+        if getattr(self.tree, "mode", "tree") == "rating":
+            self._lib_ctrl.load_rated(path, self._sort, self._sort_desc)
+            return
         self._lib_ctrl.on_folder_selected(path, self._sort, self._sort_desc)
     def _load_folder(self, path: str, scan: bool = True):
         """Показать папку из базы и (по умолчанию) обновить её быстрым сканом."""
@@ -173,6 +176,34 @@ class LibraryStateMixin(MixinBase):
     def _on_size_slider(self, value: int):
         keys = ("small", "medium", "large", "huge")
         self._set_thumb_size(keys[value])
+    def _apply_rated_view(self, title, photos):
+        """Показать оценённые фото (все или в выбранной папке)."""
+        if self._closing:
+            return
+        self._search_text = ""
+        self._current_tag = ""
+        self._all_tags_view = False
+        self.stack.setCurrentWidget(self.grid)
+        self.model.setPhotos(photos)
+        self.model.setSections({})
+        self._panel_title.setText(title)
+        self.stats_bar.show()
+        self._update_stats_label()
+
+    def _rate_selected(self, stars: int):
+        """Оценить выделенные фото от 1 до 10 звёзд (0 — без оценки)."""
+        paths = self._selected_photo_paths()
+        if not paths:
+            self.statusBar().showMessage(
+                "Выделите фото, чтобы поставить оценку", 5000
+            )
+            return
+        for path in paths:
+            self.catalog.set_rating(path, stars)
+        self._refresh_current_view()
+        label = "без оценки" if not stars else f"{stars} из 10"
+        self.statusBar().showMessage(f"Оценка: {label}", 5000)
+
     def _set_thumb_size(self, key: str, refresh: bool = True):
         if key not in ("small", "medium", "large", "huge"):
             return
@@ -204,6 +235,9 @@ class LibraryStateMixin(MixinBase):
     def _refresh_current_view(self):
         """Перечитать текущий вид с новой сортировкой (всё — в фоне)."""
         if self.stack.currentWidget() is not self.grid:
+            return
+        if getattr(self.tree, "mode", "tree") == "rating":
+            self._lib_ctrl.load_rated(self._current_folder, self._sort, self._sort_desc)
             return
         text = self._search_text.strip()
         if text:

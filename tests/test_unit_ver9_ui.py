@@ -152,6 +152,41 @@ def test_arrow_keys_navigate_pairs_in_compare_mode():
     assert host._dup_page.moves == [1, -1]
 
 
+def test_rating_mode_icon_and_loader(tmp_path):
+    from app.views.folder_tree import rating_icon
+
+    assert not rating_icon().isNull()
+
+    cat = Catalog(tmp_path / "c.db")
+    folder = tmp_path / "rated"
+    folder.mkdir()
+    paths = []
+    for i in range(3):
+        p = folder / f"{i}.jpg"
+        Image.new("RGB", (10, 10), (1, 2, 3)).save(p)
+        cat.upsert_photos([{"path": str(p), "folder": str(folder), "name": p.name,
+                            "size": 1, "mtime": i}])
+        cat.set_rating(str(p), i + 1)
+        paths.append(str(p))
+    rows = cat.photos_with_ratings()
+    assert [r["path"] for r in rows] == list(reversed(paths))
+    assert cat.rated_folder_counts() == {str(folder): 3}
+
+
+def test_context_menu_has_rating_1_to_10():
+    from app.ui.context_menus import ContextMenuFactory
+    from PySide6.QtWidgets import QMenu
+
+    menu = QMenu()
+    calls = []
+    sub = ContextMenuFactory.add_rating(menu, calls.append)
+    titles = [a.text() for a in sub.actions()]
+    assert titles[0] == "Без оценки"
+    assert titles[1:] == [f"{n} ★" for n in range(1, 11)]
+    sub.actions()[7].trigger()  # 7 звёзд
+    assert calls == [7]
+
+
 def test_view_mode_switch(tmp_path):
     page = _page(tmp_path)
     page.show()

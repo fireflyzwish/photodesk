@@ -56,6 +56,35 @@ class RatingRepositoryMixin:
             conn.close()
         return out
 
+    def photos_with_ratings(self, folder: str | None = None) -> list[dict]:
+        """Оценённые фото, сначала с высокой оценкой."""
+        conn = self._conn()
+        try:
+            where = "WHERE photos.folder=?" if folder is not None else ""
+            params = (_norm(folder),) if folder is not None else ()
+            rows = conn.execute(
+                "SELECT photos.* FROM photos "
+                "JOIN photo_ratings ON photo_ratings.path=photos.path "
+                f"{where} ORDER BY photo_ratings.stars DESC, photos.name COLLATE NOCASE ASC",
+                params,
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+    def rated_folder_counts(self) -> dict[str, int]:
+        """Папки, в которых есть оценки, с числом оценённых фото."""
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT folder, COUNT(*) AS n FROM photos "
+                "JOIN photo_ratings ON photo_ratings.path = photos.path "
+                "GROUP BY folder"
+            ).fetchall()
+            return {r["folder"]: int(r["n"]) for r in rows}
+        finally:
+            conn.close()
+
     def delete_ratings(self, paths: list[str]) -> int:
         if not paths:
             return 0

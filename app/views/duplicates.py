@@ -2068,8 +2068,21 @@ class DuplicatesPage(QWidget):
             on_tags=lambda: self._open_tags_dialog(path),
             on_move=self._move_selected_to_folder,
             on_delete=lambda: self._delete_checked(),
+            on_rating=lambda stars: self._rate_path(stars, path),
         )
         _safe_exec(menu, self._grid.viewport().mapToGlobal(pos))
+
+    def _rate_path(self, stars: int, path: str | None = None):
+        if path is None:
+            index = self._grid.currentIndex()
+            if not index.isValid():
+                return
+            path = self._grid_model.data(index, PhotoListModel.PathRole)
+        if not path:
+            return
+        self.catalog.set_rating(path, stars)
+        self._rebuild_feed()
+        self._update_views()
 
     def _open_tags_dialog(self, path: str):
         """Open tags dialog for a specific file."""
