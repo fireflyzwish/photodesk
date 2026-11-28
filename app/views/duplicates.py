@@ -22,10 +22,9 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QPixmap
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QImageReader, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
-    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -301,6 +300,40 @@ class _InlineThumbTask(QRunnable):
             logger.debug("inline thumb failed: %s", self._path, exc_info=True)
 
 
+class _ComparePanel(QWidget):
+    """Одна половина режима сравнения: фото, подпись и кнопка удаления."""
+
+    deleteRequested = Signal()
+
+    def __init__(self, title: str, parent=None):
+        super().__init__(parent)
+        self.path: str | None = None
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setSpacing(6)
+        header = QLabel(f"<b>{title}</b>")
+        header.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(header)
+        self.view = PhotoGraphicsView()
+        lay.addWidget(self.view, 1)
+        self.info = QLabel("—")
+        self.info.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.info.setWordWrap(True)
+        lay.addWidget(self.info)
+        self.delete_btn = QPushButton("Удалить это фото")
+        self.delete_btn.setObjectName("comparePhotoDeleteBtn")
+        self.delete_btn.clicked.connect(self._on_delete)
+        lay.addWidget(self.delete_btn)
+
+    def set_path(self, path: str | None):
+        self.path = path
+        self.delete_btn.setEnabled(bool(path))
+
+    def _on_delete(self):
+        if self.path:
+            self.deleteRequested.emit()
+
+
 class InlineViewer(QWidget):
     """Просмотр фото на всю страницу «Поиск дубликатов».
 
@@ -318,7 +351,7 @@ class InlineViewer(QWidget):
         self._pos = 0
         self._reference: str | None = None
         self._mode = "normal"
-        self._selected_for_delete: set[str] = set()
+        self._similarity: float | None = None
         self._thumb_generation = 0
         self._thumb_signals = _InlineThumbSignals(self)
         self._thumb_signals.ready.connect(self._on_thumb_ready)
@@ -367,18 +400,6 @@ class InlineViewer(QWidget):
         self._next_pair.setVisible(False)
         bar.addWidget(self._next_pair)
 
-        self._del_ref = QCheckBox("удалить эталон")
-        self._del_dup = QCheckBox("удалить дубликат")
-        self._del_btn = QPushButton("Удалить выбранные")
-        self._del_btn.setObjectName("compareDeleteBtn")
-        for w in (self._del_ref, self._del_dup, self._del_btn):
-            w.setVisible(False)
-        self._del_ref.toggled.connect(self._on_delete_selection_changed)
-        self._del_dup.toggled.connect(self._on_delete_selection_changed)
-        self._del_btn.clicked.connect(self._request_delete)
-        bar.addWidget(self._del_ref)
-        bar.addWidget(self._del_dup)
-        bar.addWidget(self._del_btn)
         lay.addLayout(bar)
 
         # карусель миниатюр, как в обычном просмотре фото
@@ -397,10 +418,16 @@ class InlineViewer(QWidget):
         lay.addWidget(self._view, 1)
 
         self._compare = QSplitter(Qt.Orientation.Horizontal)
-        self._ref_view = PhotoGraphicsView()
-        self._dup_view = PhotoGraphicsView()
-        self._compare.addWidget(self._ref_view)
-        self._compare.addWidget(self._dup_view)
+        self._ref_panel = _ComparePanel("Эталонное фото")
+        self._dup_panel = _ComparePanel("Выбранный дубликат")
+        self._ref_panel.deleteRequested.connect(
+            lambda: self._panel_delete_requested(self._ref_panel)
+        )
+        self._dup_panel.deleteRequested.connect(
+            lambda: self._panel_delete_requested(self._dup_panel)
+        )
+        self._compare.addWidget(self._ref_panel)
+        self._compare.addWidget(self._dup_panel)
         self._compare.setSizes([500, 500])
         self._compare.setVisible(False)
         lay.addWidget(self._compare, 1)
@@ -415,29 +442,29 @@ class InlineViewer(QWidget):
         self._compare.setVisible(mode == "compare")
         self._prev_pair.setVisible(mode == "compare")
         self._next_pair.setVisible(mode == "compare")
-        for w in (self._del_ref, self._del_dup, self._del_btn):
-            w.setVisible(mode == "compare")
         self._show_current()
 
-    def _on_delete_selection_changed(self):
-        selected: set[str] = set()
-        if self._del_ref.isChecked() and self._reference:
-            selected.add(self._reference)
+    def _panel_delete_requested(self, panel: _ComparePanel):
+        if panel.path:
+            self.deleteRequested.emit([panel.path])
+
+    def _delete_current(self):
+        """Delete в режиме сравнения удаляет текущий дубликат, не эталон."""
         current = self._paths[self._pos] if 0 <= self._pos < len(self._paths) else None
-        if self._del_dup.isChecked() and current:
-            selected.add(current)
-        self._selected_for_delete = selected
-        self._del_btn.setEnabled(bool(selected))
+        if current and current != self._reference:
+            self.deleteRequested.emit([current])
 
-    def _request_delete(self):
-        paths = sorted(self._selected_for_delete)
-        if paths:
-            self.deleteRequested.emit(paths)
-
-    def show_photos(self, paths: list[str], index: int, reference: str | None = None):
+    def show_photos(
+        self,
+        paths: list[str],
+        index: int,
+        reference: str | None = None,
+        similarity: float | None = None,
+    ):
         self._paths = list(paths)
         self._pos = max(0, min(index, len(self._paths) - 1))
         self._reference = reference
+        self._similarity = similarity
         self._populate_strip()
         self._show_current()
 
@@ -484,23 +511,32 @@ class InlineViewer(QWidget):
             if getattr(self, "_strip", None) is not None:
                 self._strip.setCurrentRow(self._pos)
 
+    def _photo_info(self, path: str) -> str:
+        try:
+            size = human_size(os.path.getsize(path))
+        except OSError:
+            size = "—"
+        try:
+            dim = QImageReader(path).size()
+            res = f"{dim.width()}×{dim.height()}" if dim.isValid() else "—"
+        except Exception:
+            res = "—"
+        pct = f" · {self._similarity:.1f} %" if self._similarity is not None else ""
+        return f"{os.path.basename(path)} · {size} · {res}{pct}"
+
     def _show_current(self):
         if not self._paths:
             return
         path = self._paths[self._pos]
         if self._mode == "compare":
             ref = self._reference or (self._paths[0] if self._paths else path)
-            ok = self._ref_view.load(ref) and self._dup_view.load(path)
+            ok = self._ref_panel.view.load(ref) and self._dup_panel.view.load(path)
             if not ref:
                 ok = False
-            # По умолчанию помечаем на удаление только дубликат, не эталон.
-            self._del_ref.blockSignals(True)
-            self._del_dup.blockSignals(True)
-            self._del_ref.setChecked(False)
-            self._del_dup.setChecked(bool(ref and ref != path))
-            self._del_ref.blockSignals(False)
-            self._del_dup.blockSignals(False)
-            self._selected_for_delete = {path} if ref and ref != path else set()
+            self._ref_panel.set_path(ref)
+            self._dup_panel.set_path(path if ref != path else None)
+            self._ref_panel.info.setText(self._photo_info(ref))
+            self._dup_panel.info.setText(self._photo_info(path))
         else:
             ok = self._view.load(path)
         if getattr(self, "_strip", None) is not None:
@@ -1935,7 +1971,8 @@ class DuplicatesPage(QWidget):
         if path not in paths:
             paths = [path]
         reference = self._reference_of(paths, self._tabs.currentIndex() == 1)
-        self._viewer.show_photos(paths, paths.index(path), reference)
+        similarity = self._pair_pct(reference, path)
+        self._viewer.show_photos(paths, paths.index(path), reference, similarity)
         self._stack.setCurrentIndex(1)
         self._header_layout.setContentsMargins(0, 0, 0, 0)
         for i in range(self._header_layout.count()):
@@ -1958,7 +1995,8 @@ class DuplicatesPage(QWidget):
             return
         reference = self._reference_of(paths, self._tabs.currentIndex() == 1)
         current = paths[1] if paths[0] == reference and len(paths) > 1 else paths[0]
-        self._viewer.show_photos(paths, max(0, paths.index(current)), reference)
+        similarity = self._pair_pct(reference, current)
+        self._viewer.show_photos(paths, max(0, paths.index(current)), reference, similarity)
 
     def _close_viewer(self):
         self._stack.setCurrentIndex(0)
@@ -2136,37 +2174,39 @@ class DuplicatesPage(QWidget):
         return set(item.data(0, _ROLE_PATH)) if item is not None else set()
 
     def _delete_paths_from_viewer(self, paths: list[str]):
-        """Удалить фото, отмеченные в режиме сравнения с эталоном."""
+        """Удалить фото, выбранное кнопкой под карточкой в режиме сравнения."""
         if self.searching:
             return
         allowed = self._current_group_paths()
         self._checked = set(paths or []) & allowed
         if self._checked:
-            self._delete_checked()
+            self._delete_checked(confirm=False)
             if self._stack.currentIndex() == 1:
                 self._close_viewer()
 
-    def _delete_checked(self):
-        # страховка: удаляем только отмеченное в выбранной группе
+    def _delete_checked(self, paths: list[str] | None = None, confirm: bool = True):
+        # страховка: удаляем только фото из выбранной группы
         # Точные копии могут одновременно присутствовать и в «Похожих».
         # Удалённые в предыдущем проходе пути больше не трогаем, даже если
         # они остались в другой вкладке кэша.
         gone_already = set(self.deleted_paths)
-        paths = sorted(
-            p for p in (self._checked & self._current_group_paths())
-            if p not in gone_already and os.path.isfile(p)
-        )
+        if paths is None:
+            paths = sorted(self._checked & self._current_group_paths())
+        else:
+            paths = sorted(set(paths) & self._current_group_paths())
+        paths = [p for p in paths if p not in gone_already and os.path.isfile(p)]
         if not paths:
             return
-        answer = QMessageBox.question(
-            self, "Удаление дубликатов",
-            f"Отправить в Корзину {len(paths)} {_plural_files(len(paths))} "
-            f"из выбранной группы?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
+        if confirm:
+            answer = QMessageBox.question(
+                self, "Удаление дубликатов",
+                f"Отправить в Корзину {len(paths)} {_plural_files(len(paths))} "
+                f"из выбранной группы?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         succeeded, failed = move_to_recycle_bin(paths)
         if succeeded:
             try:

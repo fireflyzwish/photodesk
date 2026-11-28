@@ -63,26 +63,28 @@ def test_setting_lower_threshold_reruns_search(tmp_path, monkeypatch):
     assert calls == [True]
 
 
-def test_compare_selection_marks_only_duplicate_by_default(tmp_path):
-    ref = str(tmp_path / "ref.jpg")
-    dup = str(tmp_path / "dup.jpg")
-    for p in (ref, dup):
-        Path(p).write_bytes(b"x")
+def test_compare_panels_have_delete_button_and_info(tmp_path):
+    ref = tmp_path / "ref.jpg"
+    dup = tmp_path / "dup.jpg"
+    Image.new("RGB", (200, 100), (30, 60, 90)).save(ref)
+    Image.new("RGB", (100, 200), (90, 60, 30)).save(dup)
     page = _page(tmp_path)
     viewer = page._viewer
     viewer.set_view_mode("compare")
-    viewer.show_photos([ref, dup], 1, ref)
-    assert viewer._selected_for_delete == {dup}
-    assert not viewer._del_ref.isChecked()
-    assert viewer._del_dup.isChecked()
+    viewer.show_photos([str(ref), str(dup)], 1, str(ref), 93.5)
 
-    viewer._del_ref.setChecked(True)
-    assert viewer._selected_for_delete == {ref, dup}
+    assert viewer._ref_panel.path == str(ref)
+    assert viewer._dup_panel.path == str(dup)
+    assert "200×100" in viewer._ref_panel.info.text()
+    assert "100×200" in viewer._dup_panel.info.text()
+    assert "93.5 %" in viewer._dup_panel.info.text()
 
     emitted = []
     viewer.deleteRequested.connect(emitted.append)
-    viewer._request_delete()
-    assert emitted == [sorted([ref, dup])]
+    viewer._dup_panel.delete_btn.click()
+    assert emitted == [[str(dup)]]
+    viewer._ref_panel.delete_btn.click()
+    assert emitted[-1] == [str(ref)]
 
 
 def test_arrow_keys_navigate_pairs_in_compare_mode():

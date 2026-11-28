@@ -63,7 +63,7 @@ class KeyShortcutsMixin(MixinBase):
                 page._stack.currentIndex() == 1
                 and getattr(page._viewer, "_mode", "normal") == "compare"
             ):
-                page._viewer._request_delete()
+                page._viewer._delete_current()
             else:
                 page._delete_checked()
         elif self.pages.currentWidget() is self.photo_page:
