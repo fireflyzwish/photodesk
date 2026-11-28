@@ -2174,15 +2174,29 @@ class DuplicatesPage(QWidget):
         return set(item.data(0, _ROLE_PATH)) if item is not None else set()
 
     def _delete_paths_from_viewer(self, paths: list[str]):
-        """Удалить фото, выбранное кнопкой под карточкой в режиме сравнения."""
+        """Удалить фото из сравнения и остаться в просмотрщике.
+
+        После удаления показываем следующую пару (или следующую группу), а не
+        сбрасываем вид на список результатов.
+        """
         if self.searching:
             return
         allowed = self._current_group_paths()
         self._checked = set(paths or []) & allowed
-        if self._checked:
-            self._delete_checked(confirm=False)
-            if self._stack.currentIndex() == 1:
-                self._close_viewer()
+        if not self._checked:
+            return
+        self._delete_checked(confirm=False)
+        if self._stack.currentIndex() != 1:
+            return  # удаление не состоялось — вьюер и так закрыт
+
+        remaining = [p for p in self._group_photo_paths() if os.path.isfile(p)]
+        if len(remaining) < 2:
+            self._close_viewer()
+            return
+        reference = self._reference_of(remaining, self._tabs.currentIndex() == 1)
+        idx = 1 if remaining[0] == reference and len(remaining) > 1 else 0
+        similarity = self._pair_pct(reference, remaining[idx])
+        self._viewer.show_photos(remaining, idx, reference, similarity)
 
     def _delete_checked(self, paths: list[str] | None = None, confirm: bool = True):
         # страховка: удаляем только фото из выбранной группы
