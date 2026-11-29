@@ -16,6 +16,8 @@ from app import theme
 logger = logging.getLogger(__name__)
 
 CROP_PEN_WIDTH = 2.5
+# Рамка и внутренние линии одного цвета: чёрная рамка пропадала на тёмном фото.
+CROP_GUIDE_COLOR = QColor(255, 255, 255, 180)
 # viewport pixels: a press+release within this distance counts as a click,
 # not a drag (a repeated click on the photo cancels the selection)
 CROP_CLICK_THRESHOLD = 5.0
@@ -41,6 +43,9 @@ class PhotoGraphicsView(QGraphicsView):
         self._crop_grid_items: list[QGraphicsLineItem] = []
         self._crop_border_width = CROP_PEN_WIDTH
         self._crop_sections = 9
+        self._crop_locked = False
+        self._crop_move_start: QPointF | None = None
+        self._crop_move_rect: QRectF | None = None
         self._crop_start_local: QPointF | None = None
         self._crop_local_rect: QRectF | None = None
         self._crop_full: QRectF | None = None
@@ -142,6 +147,8 @@ class PhotoGraphicsView(QGraphicsView):
         self.setCursor(Qt.CursorShape.CrossCursor)
         self._crop_start_local = None
         self._crop_local_rect = None
+        self._crop_move_start = None
+        self._crop_move_rect = None
         self._press_pos = None
         self._press_had_selection = False
 
@@ -149,6 +156,8 @@ class PhotoGraphicsView(QGraphicsView):
         self._crop_mode = False
         self._crop_start_local = None
         self._crop_local_rect = None
+        self._crop_move_start = None
+        self._crop_move_rect = None
         self._press_pos = None
         self._press_had_selection = False
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
@@ -161,12 +170,34 @@ class PhotoGraphicsView(QGraphicsView):
     def inCropMode(self) -> bool:
         return self._crop_mode
 
+    def set_crop_locked(self, locked: bool):
+        """Зафиксировать область: мышкой её нельзя сдвинуть или перерисовать."""
+        self._crop_locked = bool(locked)
+
+    def crop_locked(self) -> bool:
+        return self._crop_locked
+
+    def _move_crop_to(self, local: QPointF):
+        if self._item is None or self._crop_rect_item is None:
+            return
+        if self._crop_move_start is None or self._crop_move_rect is None:
+            return
+        rect = QRectF(self._crop_move_rect)
+        rect.translate(
+            local.x() - self._crop_move_start.x(),
+            local.y() - self._crop_move_start.y(),
+        )
+        rect = rect.intersected(self._item.boundingRect())
+        self._crop_local_rect = rect
+        self._crop_rect_item.setRect(self._item.mapToScene(rect).boundingRect())
+        self._update_crop_grid()
+
     def set_crop_guides(self, border_width: float, sections: int):
         """Толщина рамки выделения и число внутренних секций (9 → сетка 3×3)."""
         self._crop_border_width = max(0.5, float(border_width))
         self._crop_sections = max(1, int(sections))
         if self._crop_rect_item is not None:
-            pen = QPen(QColor("black"), self._crop_border_width, Qt.PenStyle.SolidLine)
+            pen = QPen(CROP_GUIDE_COLOR, self._crop_border_width, Qt.PenStyle.SolidLine)
             pen.setCosmetic(True)
             self._crop_rect_item.setPen(pen)
         self._update_crop_grid()
@@ -186,7 +217,7 @@ class PhotoGraphicsView(QGraphicsView):
             return
         cols = max(1, round(math.sqrt(self._crop_sections)))
         rows = max(1, math.ceil(self._crop_sections / cols))
-        pen = QPen(QColor(255, 255, 255, 150), 1.0, Qt.PenStyle.DashLine)
+        pen = QPen(CROP_GUIDE_COLOR, 1.0, Qt.PenStyle.DashLine)
         pen.setCosmetic(True)
         for i in range(1, cols):
             x = rect.left() + rect.width() * i / cols
@@ -257,11 +288,18 @@ class PhotoGraphicsView(QGraphicsView):
 
     def mousePressEvent(self, event):
         if self._crop_mode and event.button() == Qt.MouseButton.LeftButton:
-            if self._item is None:
+            if self._item is None or self._crop_locked:
                 return
             pos = self.mapToScene(event.position().toPoint())
             local = self._item.mapFromScene(pos)
             if not self._item.boundingRect().contains(local):
+                return
+            if self._crop_local_rect is not None and self._crop_local_rect.contains(local):
+                # Клик внутри уже выделенной области — двигаем её целиком.
+                self._press_pos = event.position()
+                self._press_had_selection = True
+                self._crop_move_start = local
+                self._crop_move_rect = QRectF(self._crop_local_rect)
                 return
             self._press_pos = event.position()
             self._press_had_selection = self._crop_local_rect is not None
@@ -269,7 +307,7 @@ class PhotoGraphicsView(QGraphicsView):
             self._crop_local_rect = None
             if self._crop_rect_item is not None:
                 self._scene.removeItem(self._crop_rect_item)
-            pen = QPen(QColor("black"), self._crop_border_width, Qt.PenStyle.SolidLine)
+            pen = QPen(CROP_GUIDE_COLOR, self._crop_border_width, Qt.PenStyle.SolidLine)
             pen.setCosmetic(True)
             self._crop_rect_item = QGraphicsRectItem()
             self._crop_rect_item.setPen(pen)
@@ -279,6 +317,10 @@ class PhotoGraphicsView(QGraphicsView):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if self._crop_mode and self._crop_move_start is not None:
+            pos = self.mapToScene(event.position().toPoint())
+            self._move_crop_to(self._item.mapFromScene(pos))
+            return
         if (
             self._crop_mode
             and self._crop_start_local is not None
@@ -304,6 +346,8 @@ class PhotoGraphicsView(QGraphicsView):
             self._press_pos = None
             self._press_had_selection = False
             self._crop_start_local = None
+            self._crop_move_start = None
+            self._crop_move_rect = None
             # a repeated click on the photo (no drag) cancels the selection
             if (
                 had_selection

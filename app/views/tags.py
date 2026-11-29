@@ -84,6 +84,21 @@ def tag_label_icon(name: str) -> QIcon:
     return icon
 
 
+def _tag_row_widget(box: "_TagCheckBox") -> QWidget:
+    """Строка тега: цветной ярлык отдельно от чекбокса, чтобы не накладываться."""
+    row = QWidget()
+    lay = QHBoxLayout(row)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(6)
+    chip = QLabel()
+    chip.setPixmap(tag_label_icon(box.text()).pixmap(16, 16))
+    chip.setFixedWidth(18)
+    chip.setToolTip("Цвет тега")
+    lay.addWidget(chip)
+    lay.addWidget(box, 1)
+    return row
+
+
 class _TagCheckBox(QCheckBox):
     """Чекбокс тега: клик пользователя — только «поставить/снять».
 
@@ -340,12 +355,12 @@ class TagsDialog(QDialog):
         _TagCheckBox._last_index = None
         self.setWindowTitle("Теги выделенных фото")
         self.setStyleSheet(theme.build_dialog_qss())
-        self.resize(470, 340)
-        self.setMinimumSize(400, 300)
+        self.resize(430, 300)
+        self.setMinimumSize(380, 260)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(18, 18, 18, 18)
-        root.setSpacing(14)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(10)
 
         muted = f"color: {theme.current()['muted']};"
         head = QLabel(f"Фотографий выделено: {len(self._paths)}")
@@ -379,12 +394,11 @@ class TagsDialog(QDialog):
         grid.setVerticalSpacing(4)
         scroll.setWidget(container)
         # высота под ~7 строк чекбоксов с запасом
-        scroll.setFixedHeight(7 * 28 + 10)
+        scroll.setFixedHeight(5 * 30 + 10)
         self._tag_grid = grid
         for i, tag in enumerate(tags):
             n = counts.get(tag, 0)
             box = _TagCheckBox(tag)
-            box.setIcon(tag_label_icon(tag))
             if n >= len(self._paths):
                 state = Qt.CheckState.Checked
             elif n > 0:
@@ -396,7 +410,7 @@ class TagsDialog(QDialog):
             if n:
                 box.setToolTip(f"Помечено: {n} из {len(self._paths)}")
             self._checks.append(box)
-            grid.addWidget(box, i // 2, i % 2)
+            grid.addWidget(_tag_row_widget(box), i // 2, i % 2)
         for b in self._checks:
             b.siblings = self._checks
         if not tags:
@@ -432,11 +446,10 @@ class TagsDialog(QDialog):
                 self._new_edit.clear()
                 return
         box = _TagCheckBox(name)
-        box.setIcon(tag_label_icon(name))
         box.setCheckState(Qt.CheckState.Checked)
         self._checks.append(box)
         idx = len(self._checks) - 1
-        self._tag_grid.addWidget(box, idx // 2, idx % 2)
+        self._tag_grid.addWidget(_tag_row_widget(box), idx // 2, idx % 2)
         for b in self._checks:
             b.siblings = self._checks
         self._new_edit.clear()

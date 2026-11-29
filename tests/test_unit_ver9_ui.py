@@ -11,10 +11,11 @@ from app.catalog import Catalog  # noqa: E402
 from app.views.duplicates import DuplicatesPage, ImageCompareDialog  # noqa: E402
 from app.views.photo_page import ThumbStrip  # noqa: E402
 from PIL import Image  # noqa: E402
-from PySide6.QtCore import QRectF  # noqa: E402
+from PySide6.QtCore import QPointF, QRectF  # noqa: E402
 from PySide6.QtGui import QIcon, QPixmap  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
+    QGraphicsPixmapItem,
     QGraphicsRectItem,
     QLabel,
     QWidget,
@@ -261,6 +262,42 @@ def test_crop_guides_width_and_sections():
     view.set_crop_guides(2.0, 16)
     assert rect.pen().widthF() == 2.0
     assert len(view._crop_grid_items) == 6  # сетка 4×4
+
+
+def test_crop_area_can_be_locked_and_moved():
+    from app.views.photo_view import PhotoGraphicsView
+
+    view = PhotoGraphicsView()
+    item = QGraphicsPixmapItem()
+    item.setPixmap(QPixmap(300, 200))
+    view.scene().addItem(item)
+    view._item = item
+    rect = QGraphicsRectItem(QRectF(0, 0, 300, 200))
+    view.scene().addItem(rect)
+    view._crop_rect_item = rect
+    view._crop_local_rect = QRectF(50, 50, 100, 80)
+    view._crop_move_start = QPointF(60, 60)
+    view._crop_move_rect = QRectF(view._crop_local_rect)
+
+    view._move_crop_to(QPointF(90, 70))
+    assert view._crop_local_rect.topLeft() == QPointF(80, 60)
+
+    view.set_crop_locked(True)
+    assert view.crop_locked()
+    view.set_crop_locked(False)
+    assert not view.crop_locked()
+
+
+def test_tags_dialog_rows_separate_colored_chip(tmp_path):
+    from app.views.tags import TagsDialog
+
+    cat = Catalog(tmp_path / "c.db")
+    cat.add_tag("test")
+    dlg = TagsDialog(cat, [])
+    box = dlg._checks[0]
+    assert box.icon().isNull()
+    chips = [lbl for lbl in dlg.findChildren(QLabel) if not lbl.pixmap().isNull()]
+    assert chips
 
 
 def test_photo_page_has_separate_edit_and_info_panels(tmp_path):

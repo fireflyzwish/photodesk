@@ -200,13 +200,24 @@ QPushButton#thumbBtn:hover {
 }
 QPushButton#starBtn {
     background: transparent; border: none; padding: 0;
-    color: $muted; font-size: 17px;
+    color: $muted; font-size: 20px;
 }
 QPushButton#starBtn:checked {
     color: #ffc857;
 }
 QPushButton#starBtn:hover {
     color: #ffd98a;
+}
+QLabel#cropHint {
+    color: $muted;
+    font-size: 10px;
+}
+QPushButton#cropLockBtn {
+    background: transparent;
+    border: 1px solid $btn_border;
+    border-radius: 4px;
+    padding: 3px 6px;
+    font-size: 11px;
 }
 QPushButton#thumbBtn:checked {
     border: 2px solid $accent;

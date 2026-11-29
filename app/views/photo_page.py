@@ -503,23 +503,37 @@ class PhotoPage(QWidget):
         panel_l.addWidget(self.crop_btn)
 
         crop_opts = QHBoxLayout()
-        crop_opts.setSpacing(6)
+        crop_opts.setSpacing(8)
         self.crop_border_spin = QDoubleSpinBox()
         self.crop_border_spin.setRange(0.5, 10.0)
         self.crop_border_spin.setSingleStep(0.5)
         self.crop_border_spin.setDecimals(1)
         self.crop_border_spin.setValue(2.5)
-        self.crop_border_spin.setToolTip("Толщина рамки выделения")
         self.crop_sections_spin = QSpinBox()
         self.crop_sections_spin.setRange(1, 16)
         self.crop_sections_spin.setValue(9)
-        self.crop_sections_spin.setToolTip("Число внутренних секций (9 → 3×3)")
-        for spin in (self.crop_border_spin, self.crop_sections_spin):
-            spin.setMinimumHeight(30)
-            crop_opts.addWidget(spin, 1)
+        for hint, spin in (
+            ("Граница", self.crop_border_spin),
+            ("Секции", self.crop_sections_spin),
+        ):
+            col = QVBoxLayout()
+            col.setSpacing(2)
+            lbl = QLabel(hint)
+            lbl.setObjectName("cropHint")
+            col.addWidget(lbl)
+            spin.setMinimumHeight(28)
+            col.addWidget(spin)
+            crop_opts.addLayout(col, 1)
         self.crop_border_spin.valueChanged.connect(self._on_crop_guides_changed)
         self.crop_sections_spin.valueChanged.connect(self._on_crop_guides_changed)
         panel_l.addLayout(crop_opts)
+
+        self.crop_lock_btn = QPushButton("🔓 Свободно")
+        self.crop_lock_btn.setObjectName("cropLockBtn")
+        self.crop_lock_btn.setCheckable(True)
+        self.crop_lock_btn.setToolTip("Зафиксировать область — клик внутри двигает её")
+        self.crop_lock_btn.toggled.connect(self._on_crop_lock_toggled)
+        panel_l.addWidget(self.crop_lock_btn)
 
         self.crop_apply_btn = PushButton("Применить")
         self.crop_apply_btn.setEnabled(False)
@@ -563,7 +577,13 @@ class PhotoPage(QWidget):
         info_l.addWidget(self.tags_btn)
 
         # --- Оценка 1..10 ---
-        info_l.addWidget(CaptionLabel("Оценка"))
+        rating_head = QHBoxLayout()
+        rating_head.setContentsMargins(0, 0, 0, 0)
+        rating_head.addWidget(CaptionLabel("Оценка"))
+        self.rating_label = CaptionLabel("без оценки")
+        rating_head.addWidget(self.rating_label, 0, Qt.AlignmentFlag.AlignRight)
+        info_l.addLayout(rating_head)
+
         rating_row = QHBoxLayout()
         rating_row.setContentsMargins(0, 0, 0, 0)
         rating_row.setSpacing(1)
@@ -572,15 +592,13 @@ class PhotoPage(QWidget):
             star = QPushButton("★")
             star.setObjectName("starBtn")
             star.setCheckable(True)
-            star.setFixedSize(22, 26)
+            star.setFixedSize(27, 30)
             star.setToolTip(f"{n} из 10 (повторный клик снимает оценку)")
             star.clicked.connect(lambda _=False, k=n: self._on_star_clicked(k))
             self._star_buttons.append(star)
             rating_row.addWidget(star)
         rating_row.addStretch(1)
         info_l.addLayout(rating_row)
-        self.rating_label = CaptionLabel("без оценки")
-        info_l.addWidget(self.rating_label)
 
         # --- EXIF / locals ---
         info_l.addWidget(CaptionLabel("EXIF"))
@@ -1131,6 +1149,10 @@ class PhotoPage(QWidget):
             if global_pos != self._pos:
                 self._load(global_pos)
 
+    def _on_crop_lock_toggled(self, locked: bool):
+        self.view.set_crop_locked(locked)
+        self.crop_lock_btn.setText("🔒 Зафиксировано" if locked else "🔓 Свободно")
+
     def _on_crop_guides_changed(self):
         self.view.set_crop_guides(
             self.crop_border_spin.value(), self.crop_sections_spin.value()
@@ -1162,7 +1184,7 @@ class PhotoPage(QWidget):
 
     def _load_exif_info(self, path: str):
         """Показать EXIF, GPS-координаты и метаданные файла."""
-        self.location_label.setText("—")
+        self.location_label.setText(f"Папка: {os.path.dirname(path)}")
         try:
             from PIL import ExifTags, Image
 
@@ -1188,7 +1210,9 @@ class PhotoPage(QWidget):
             lat = self._gps_value(gps.get(2), gps.get(1))
             lon = self._gps_value(gps.get(4), gps.get(3))
             if lat is not None and lon is not None:
-                self.location_label.setText(f"{lat:.5f}, {lon:.5f}")
+                self.location_label.setText(
+                    f"Папка: {os.path.dirname(path)}\nGPS: {lat:.5f}, {lon:.5f}"
+                )
         except Exception:
             pass
 
