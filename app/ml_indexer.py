@@ -11,6 +11,7 @@ from PySide6.QtCore import QObject, Signal
 
 from app import onnx_embeddings as ml
 from app.config import as_int, settings
+from app.imaging import is_image
 
 logger = logging.getLogger(__name__)
 
@@ -82,12 +83,18 @@ class MlIndexer(QObject):
             )
             pending: list[tuple[str, int]] = []
             total = 0
+            non_images: list[str] = []
 
             for path in self.catalog.iter_photo_paths():
                 if self._cancel.is_set():
                     break
                 self._pause.wait()
                 total += 1
+                if not is_image(path):
+                    # видео/документы не индексируются моделью изображений;
+                    # старые записи об ошибках для них больше не актуальны
+                    non_images.append(path)
+                    continue
                 if path in existing:
                     self.skipped += 1
                     continue
@@ -106,6 +113,10 @@ class MlIndexer(QObject):
                     )
             if pending and not self._cancel.is_set():
                 self._flush(pending, version, threads)
+            if non_images:
+                # чанками: список может содержать десятки тысяч путей
+                for start in range(0, len(non_images), 500):
+                    self.catalog.clear_ml_errors(non_images[start:start + 500])
             logger.info(
                 "ML-индексация завершена за %.1f с: %d новых, %d готово, %d ошибок",
                 time.monotonic() - started, self.indexed, self.skipped, self.failed,
