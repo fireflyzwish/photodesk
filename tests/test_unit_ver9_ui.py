@@ -333,6 +333,30 @@ def test_closing_task_queue_keeps_auto_hide():
     assert panel._auto_hide
 
 
+def test_crop_grid_survives_image_reload(tmp_path):
+    """После scene.clear() сетка кадрирования не должна падать на removeItem."""
+    from app.views.photo_view import PhotoGraphicsView
+
+    a = tmp_path / "a.png"
+    b = tmp_path / "b.png"
+    Image.new("RGB", (40, 30), (10, 20, 30)).save(a)
+    Image.new("RGB", (40, 30), (30, 20, 10)).save(b)
+
+    view = PhotoGraphicsView()
+    assert view.load(str(a))
+    view.enterCropMode()
+    rect_item = QGraphicsRectItem(0, 0, 10, 10)
+    view._scene.addItem(rect_item)
+    view._crop_rect_item = rect_item
+    view._update_crop_grid()
+    assert view._crop_grid_items
+    # загрузка другого файла очищает сцену и удаляет линии сетки
+    assert view.load(str(b))
+    view.cancelCrop()  # раньше здесь был RuntimeError
+    assert not view.inCropMode()
+    view.deleteLater()
+
+
 def test_start_page_enforced_against_late_signal(tmp_path):
     from app.main_window import MainWindow
 

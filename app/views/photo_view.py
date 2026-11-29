@@ -69,6 +69,9 @@ class PhotoGraphicsView(QGraphicsView):
                 scaled = size.scaled(max_side, max_side, Qt.AspectRatioMode.KeepAspectRatio)
                 reader.setScaledSize(scaled)
         image = reader.read()
+        # scene.clear() удаляет и линии сетки кадрирования: без сброса списка
+        # в нём остаются висячие обёртки, и exitCropMode падает на removeItem.
+        self._crop_grid_items.clear()
         self._scene.clear()
         self._item = None
         self._pixmap = None
@@ -79,6 +82,10 @@ class PhotoGraphicsView(QGraphicsView):
         self._crop_rect_item = None
         self._crop_start_local = None
         self._crop_local_rect = None
+        self._crop_move_start = None
+        self._crop_move_rect = None
+        self._press_pos = None
+        self._press_had_selection = False
         self._crop_full = None
         if image.isNull():
             return False
@@ -163,7 +170,10 @@ class PhotoGraphicsView(QGraphicsView):
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setCursor(Qt.CursorShape.ArrowCursor)
         if self._crop_rect_item is not None:
-            self._scene.removeItem(self._crop_rect_item)
+            try:
+                self._scene.removeItem(self._crop_rect_item)
+            except RuntimeError:
+                pass
             self._crop_rect_item = None
         self._clear_crop_grid()
 
@@ -204,7 +214,13 @@ class PhotoGraphicsView(QGraphicsView):
 
     def _clear_crop_grid(self):
         for line in self._crop_grid_items:
-            self._scene.removeItem(line)
+            # обёртка могла пережить C++-объект после scene.clear(): removeItem
+            # на таком указателе бросает RuntimeError и роняет обработчик.
+            try:
+                if line.scene() is self._scene:
+                    self._scene.removeItem(line)
+            except RuntimeError:
+                pass
         self._crop_grid_items.clear()
 
     def _update_crop_grid(self):
