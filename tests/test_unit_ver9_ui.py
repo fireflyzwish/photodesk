@@ -333,6 +333,19 @@ def test_closing_task_queue_keeps_auto_hide():
     assert panel._auto_hide
 
 
+def test_start_page_enforced_against_late_signal(tmp_path):
+    from app.main_window import MainWindow
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        win._startup_load()
+        win.stack.setCurrentWidget(win.grid)  # имитация позднего фонового сигнала
+        win._enforce_start_page()
+        assert win.stack.currentWidget() is win.empty
+    finally:
+        win.close()
+
+
 def test_startup_page_survives_autoscan(tmp_path):
     from app.main_window import MainWindow
 

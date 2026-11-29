@@ -45,6 +45,8 @@ class BackgroundCoordinatorMixin(MixinBase):
             load_overview = startup != "start"
             self._start_page_active = not load_overview
             if not load_overview:
+                # страховка: если фоновый сигнал позже переключит вид — вернуть пустую
+                QTimer.singleShot(3000, self._enforce_start_page)
                 self.stack.setCurrentWidget(self.empty)
                 self._panel_title.setText("Стартовая страница")
                 self.stats_bar.hide()
@@ -63,6 +65,15 @@ class BackgroundCoordinatorMixin(MixinBase):
         self._scan_ctrl.apply_settings()
         if not cfg["scan/startup"] or not self.catalog.list_roots():
             QTimer.singleShot(5000, self._maybe_start_hashing)
+
+    def _enforce_start_page(self):
+        """Вернуть чистую стартовую, если её переключили фоновые сигналы."""
+        if self._closing or self._user_navigated or not self._start_page_active:
+            return
+        if self.stack.currentWidget() is not self.empty:
+            self.stack.setCurrentWidget(self.empty)
+            self._panel_title.setText("Стартовая страница")
+            self.stats_bar.hide()
 
     def _on_scan_cancelled(self, root: str):
         if self._closing:
