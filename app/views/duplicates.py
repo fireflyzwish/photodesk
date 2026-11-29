@@ -1551,14 +1551,13 @@ class DuplicatesPage(QWidget):
         src = self._cluster()
         # Жёсткое отсечение по ползунку: группа показывается, только если её
         # реальная похожесть (семантика/ORB) не ниже значения ползунка.
-        # Группы без реальной оценки (legacy-кэш, тестовый fallback) не
-        # режем — dHash-проценты для фильтрации недостоверны.
+        # Группы без оценки не показываем: пользователь видит 83 % и ждёт
+        # именно 83+ %, а не набор «неизвестно» + «90 %».
         min_pct = similarity_pct(self._threshold)
         kept = []
         for g in src:
             real = self._real_group_pct(g)
-            # 0.0 означает «оценки нет» (старый/спасённый кэш), а не 0 % сходства
-            if real is None or real <= 0 or real >= min_pct:
+            if real is not None and real > 0 and real >= min_pct:
                 kept.append(g)
         self.similar_groups = kept
         self._ensure_info(self.similar_groups)
@@ -1608,7 +1607,6 @@ class DuplicatesPage(QWidget):
         if self._new_ctrl is not None and self._new_ctrl.searching:
             return
         self._searched_once = True
-        self._search_threshold = self._threshold
         self._info = {}
         self.exact_groups = []
         self.similar_groups = []
@@ -1627,10 +1625,14 @@ class DuplicatesPage(QWidget):
         # напрямую: если выбрана «Папка» — ищем в ней, иначе — всю библиотеку
         scope = self.current_folder if self._rb_current.isChecked() else None
 
-        # Порог этапа Б = значение ползунка («Похожести от: N %»), а не
-        # фиксированная константа: иначе пары ниже ползунка попадали в группы
-        # и пользователь видел «мусор» ниже заявленного минимума.
-        semantic_threshold = semantic_threshold_from_similarity(similarity_pct(self._threshold))
+        # Порог поиска задаётся в настройках и не зависит от ползунка:
+        # ползунок в главном окне лишь фильтрует уже найденные группы по их
+        # реальной оценке. Так «83 %» означает именно 83+ %, а не «ищем всё,
+        # а потом показываем то, что прошло по другой шкале».
+        search_pct = as_int(settings().value("duplicates/search_threshold_pct", 70), 70)
+        search_bits = max(0, min(SIMILAR_MAX_THRESHOLD, round(64 * (1 - search_pct / 100.0))))
+        self._search_threshold = search_bits
+        semantic_threshold = semantic_threshold_from_similarity(similarity_pct(search_bits))
 
         config = SearchConfig(
             scope=scope,

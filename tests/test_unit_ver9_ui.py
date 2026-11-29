@@ -264,6 +264,17 @@ def test_crop_guides_width_and_sections():
     assert len(view._crop_grid_items) == 6  # сетка 4×4
 
 
+def test_groups_without_real_score_are_hidden(tmp_path):
+    page = _page(tmp_path)
+    a, b = "/p/a.jpg", "/p/b.jpg"
+    page._info = {p: {"mtime": 1, "folder": "/p"} for p in (a, b)}
+    page._all_similar = [[a, b]]
+    page._new_ctrl = None
+    page._cache_scores = {}
+    page._recluster()
+    assert page.similar_groups == []
+
+
 def test_crop_area_can_be_locked_and_moved():
     from app.views.photo_view import PhotoGraphicsView
 

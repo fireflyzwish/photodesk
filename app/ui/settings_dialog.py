@@ -379,6 +379,14 @@ def open_settings(host) -> None:
     ann_form = form_layout()
     form_row(ann_form, "Алгоритм:", backend_combo)
     form_row(ann_form, "Признаки:", space_combo)
+
+    search_thr_spin = QSpinBox()
+    search_thr_spin.setObjectName("dupSearchThresholdSpin")
+    search_thr_spin.setRange(50, 95)
+    search_thr_spin.setSuffix(" %")
+    search_thr_spin.setValue(as_int(host.settings.value("duplicates/search_threshold_pct", 70), 70))
+    search_thr_spin.setToolTip("Порог при поиске; ползунок в результатах фильтрует по реальной оценке")
+    form_row(ann_form, "Порог поиска:", search_thr_spin)
     form_row(ann_form, "Просмотр дубликатов:", view_mode_combo)
 
     knn_spin = QSpinBox()
@@ -654,6 +662,7 @@ def open_settings(host) -> None:
         host.settings.setValue("duplicates/knn_k", knn_spin.value())
         host.settings.setValue("duplicates/max_verify_pairs", verify_spin.value())
         host.settings.setValue("duplicates/view_mode", view_mode_combo.currentData())
+        host.settings.setValue("duplicates/search_threshold_pct", search_thr_spin.value())
 
         # database auto-optimize
         host.settings.setValue("db/auto_optimize", auto_opt_cb.isChecked())

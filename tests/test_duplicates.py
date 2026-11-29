@@ -437,6 +437,15 @@ page_fake._snap = HashSnapshot.from_rows(
 )
 _ii, _jj, _dd = compute_edges(page_fake._snap.H, 8)
 page_fake._edges = (8, _ii, _jj, _dd)
+# реальные оценки (как после верификации): p2 идентичен, p3 отличается на 6 бит
+page_fake._cache_scores = {}
+if page_fake._new_ctrl is not None:
+    pct06 = 1 - 6 / 64
+    page_fake._new_ctrl.pair_pct = {
+        ("p1", "p2"): 1.0, ("p2", "p1"): 1.0,
+        ("p1", "p3"): pct06, ("p3", "p1"): pct06,
+        ("p2", "p3"): pct06, ("p3", "p2"): pct06,
+    }
 pct = page_fake._group_similarity_pct(["p1", "p3"])
 check(
     abs(pct - (1 - 6 / 64) * 100) < 0.01,
@@ -1170,11 +1179,11 @@ def test_similarity_scores_persisted():
     page2_legacy = DuplicatesPage(cat2, os.path.join(tmp, "thumbs3"))
     check(
         page2_legacy._load_cached_results(),
-        "legacy-кэш без оценок теперь показывается (оценка неизвестна, не 0 %)",
+        "legacy-кэш без оценок загружен, чтобы не перезапускать поиск зря",
     )
     check(
-        [frozenset(g) for g in page2_legacy.similar_groups] == [frozenset({str(c), str(d)})],
-        "группа из legacy-кэша видна пользователю",
+        page2_legacy.similar_groups == [],
+        "группа без оценки не показывается: ползунок обещает реальную похожесть",
     )
     page2_legacy._stop_search()
     page._stop_search()

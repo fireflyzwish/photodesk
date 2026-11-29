@@ -421,7 +421,7 @@ def test_search_start_drops_stale_partial_rows(tmp_path):
     assert cat.load_partial_duplicate_cache(None) is None
 
 
-def test_interrupted_search_results_are_shown(tmp_path):
+def test_interrupted_search_without_scores_is_not_shown(tmp_path):
     """После аварийного закрытия чекпойнты показываются как группы."""
     cat = Catalog(tmp_path / "c.db")
     folder = tmp_path / "ph"
@@ -443,7 +443,8 @@ def test_interrupted_search_results_are_shown(tmp_path):
 
     page = DuplicatesPage(cat, str(tmp_path / "thumbs"))
     assert page._searched_once
-    assert page.similar_groups == [sorted([a, b, c])]
+    # частичный кэш без реальных оценок больше не показывается как результат
+    assert page.similar_groups == []
     assert "прерван" in page._hash_note_lbl.text()
     # «Найти» не принимает частичный кэш за готовый: должен идти пересчёт
     assert page._load_cached_results(allow_partial=False) is False
