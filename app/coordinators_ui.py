@@ -474,6 +474,8 @@ class MainWindowUIMixin(MixinBase):
         self._selected_paths: list[str] = []
         self._view_elapsed = 0.0
         self._startup_done = False
+        self._user_navigated = False
+        self._start_page_active = False
         self._failed_thumbs: set[str] = set()
         self._folder_aggregates = None  # кэш счётчиков/размеров/дат папок
         self._aggregates_thread = None

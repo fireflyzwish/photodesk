@@ -296,6 +296,19 @@ def test_startup_page_is_empty_by_default(tmp_path):
         win.close()
 
 
+def test_startup_page_survives_autoscan(tmp_path):
+    from app.main_window import MainWindow
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        win._startup_load()
+        win._on_folder_scanned("/root", {"/root": 1})
+        app.processEvents()
+        assert win.stack.currentWidget() is win.empty
+    finally:
+        win.close()
+
+
 def test_empty_task_queue_is_hidden():
     from app.ui.task_queue import _TaskQueuePanel
 

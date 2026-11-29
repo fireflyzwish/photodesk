@@ -37,6 +37,8 @@ class LibraryStateMixin(MixinBase):
     def _load_overview(self):
         if self._closing:
             return
+        self._user_navigated = True
+        self._start_page_active = False
         self._current_folder = None
         self._current_tag = ""
         self._all_tags_view = False
@@ -83,6 +85,8 @@ class LibraryStateMixin(MixinBase):
     def _on_folder_selected(self, path: str):
         if self._closing:
             return
+        self._user_navigated = True
+        self._start_page_active = False
         self._current_folder = path
         self._current_tag = ""
         self._all_tags_view = False
@@ -109,6 +113,8 @@ class LibraryStateMixin(MixinBase):
     def _on_tag_selected(self, tag: str):
         if self._closing:
             return
+        self._user_navigated = True
+        self._start_page_active = False
         self._current_tag = tag
         self._current_folder = None
         self._search_text = ""

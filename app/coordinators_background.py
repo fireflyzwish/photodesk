@@ -30,7 +30,7 @@ class BackgroundCoordinatorMixin(MixinBase):
         # есть processEvents(), который доставляет отложенные таймеры. Повторная
         # загрузка дерева/папки после stop()/wait() оставляет работающий QThread
         # и роняет процесс на выходе (подтверждено регрессом test_tree_empty).
-        if self._closing or self._startup_done:
+        if self._closing or self._startup_done or self._user_navigated:
             return
         self._startup_done = True
         if self._restore_tree_pending:
@@ -43,6 +43,7 @@ class BackgroundCoordinatorMixin(MixinBase):
         ):
             startup = str(self.settings.value("view/startup_page", "start"))
             load_overview = startup != "start"
+            self._start_page_active = not load_overview
             if not load_overview:
                 self.stack.setCurrentWidget(self.empty)
                 self._panel_title.setText("Стартовая страница")
@@ -265,8 +266,10 @@ class BackgroundCoordinatorMixin(MixinBase):
             and not self._search_text.strip()
             and not self._current_tag
             and not self._all_tags_view
+            and not getattr(self, "_start_page_active", False)
         ):
-            # обзор открыт — подтянуть новые фото из просканированного корня
+            # обзор открыт — подтянуть новые фото из просканированного корня.
+            # На чистой стартовой странице не «автокликаем» по корню.
             self._load_overview()
     def _on_root_folders_scanned(self, root: str):
         if self._closing:
