@@ -54,14 +54,21 @@ def test_folder_tree_shows_only_search_folders(tmp_path):
         win._search_folders = {str(match)}
         win._search_match_counts = {str(match): 1}
         win._rebuild_tree()
+        root_item = win.tree.find_item_by_path(str(root))[0]
+        assert root_item is not None
+        root_item.setExpanded(True)
+        app.processEvents()
         assert win.tree.find_item_by_path(str(match))[0] is not None
-        assert win.tree.find_item_by_path(str(root))[0] is not None  # предок
         assert win.tree.find_item_by_path(str(other))[0] is None
 
         win._search_text = ""
         win._search_folders = set()
         win._search_match_counts = {}
         win._rebuild_tree()
+        root_item = win.tree.find_item_by_path(str(root))[0]
+        assert root_item is not None
+        root_item.setExpanded(True)
+        app.processEvents()
         assert win.tree.find_item_by_path(str(other))[0] is not None
     finally:
         win.close()

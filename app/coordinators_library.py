@@ -37,6 +37,9 @@ class LibraryStateMixin(MixinBase):
     def _load_overview(self):
         if self._closing:
             return
+        if getattr(self, "_start_page_active", False) and not self._user_navigated:
+            # страница старта: никакой фоновый вызов не должен открыть сетку
+            return
         self._user_navigated = True
         self._start_page_active = False
         self._current_folder = None
@@ -53,6 +56,8 @@ class LibraryStateMixin(MixinBase):
         self._lib_ctrl.load_overview(self._sort, self._sort_desc)
     def _back_to_all_folders(self):
         """Вернуться из папки/тега/поиска к обзору «Все папки»."""
+        self._user_navigated = True
+        self._start_page_active = False
         self._search_text = ""
         if hasattr(self, "search"):
             self.search.blockSignals(True)

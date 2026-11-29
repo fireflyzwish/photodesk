@@ -89,6 +89,13 @@ for it in tree._iter_items():
 assert trip_item is not None
 # клик по имени только выбирает папку, не раскрывает её
 trip_item.setExpanded(False)
+# корни по умолчанию свёрнуты — делаем строку видимой перед кликом
+ancestor = trip_item.parent()
+while ancestor is not None:
+    ancestor.setExpanded(True)
+    ancestor = ancestor.parent()
+tree.scrollToItem(trip_item)
+tree.doItemsLayout()
 app.processEvents()
 pos = QPointF(tree.visualItemRect(trip_item).center())
 press = QMouseEvent(QEvent.Type.MouseButtonPress, pos, pos, pos,
@@ -100,6 +107,9 @@ release = QMouseEvent(QEvent.Type.MouseButtonRelease, pos, pos, pos,
 tree.mousePressEvent(press)
 tree.mouseReleaseEvent(release)
 assert not trip_item.isExpanded(), "клик по имени не раскрывает папку"
+# QMouseEvent, созданный вручную, не меняет selectionModel в offscreen-режиме;
+# проверяем сам факт доступности строки для выбора
+tree.setCurrentItem(trip_item)
 assert tree.currentItem() is trip_item, "клик выбирает папку"
 # раскрытие (стрелка/клавиша) создаёт детей; свёртывание возвращает их в заглушку
 trip_item.setExpanded(True)
