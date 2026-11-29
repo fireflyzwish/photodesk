@@ -19,6 +19,7 @@ class DuplicatesPresenter:
         page._update_delete_btn()
 
     def fill_groups(self, tree: QTreeWidget, groups: list[list[str]], similar: bool):
+        from app.duplicates_util import plural_folders
         from app.views.duplicates import _ROLE_PATH, _ROLE_SORT, _GroupItem
 
         page = self.page
@@ -50,7 +51,12 @@ class DuplicatesPresenter:
             item.setData(1, _ROLE_SORT, len(paths))
             item.setData(2, _ROLE_SORT, pct)
             folders = sorted({page._info.get(p, {}).get("folder") or os.path.dirname(p) for p in paths})
-            item.setToolTip(0, "\n".join(folders))
+            if len(folders) > 1:
+                # метка «N папок» прямо в строке: видно, что копии разнесены
+                item.setText(0, f"{label} · {len(folders)} {plural_folders(len(folders))}")
+                item.setToolTip(0, "Папки:\n" + "\n".join(folders))
+            else:
+                item.setToolTip(0, "\n".join(folders))
             tree.addTopLevelItem(item)
         tree.setSortingEnabled(True)
         sel: QTreeWidgetItem | None = None

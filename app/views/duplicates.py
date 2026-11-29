@@ -1500,8 +1500,17 @@ class DuplicatesPage(QWidget):
             return "Неизвестно"
         if len(folders) == 1:
             return os.path.basename(folders[0]) or folders[0]
-        common = os.path.commonpath([f for f in folders if f])
-        return os.path.basename(common) or common
+        # дубли в разных папках: показываем пару (пару папок), а не общего
+        # предка — иначе «data» скрывает главное: копии разложены по папкам
+        common = os.path.commonpath([f for f in folders if f]) or ""
+        parts = []
+        for f in folders:
+            rel = os.path.relpath(f, common) if common else f
+            parts.append(os.path.basename(f) if rel == "." else rel)
+        label = f"{parts[0]} ↔ {parts[1]}"
+        if len(parts) > 2:
+            label += f" · +{len(parts) - 2}"
+        return label
 
     def _group_similarity_pct(self, paths: list[str]) -> float | None:
         ref = self._reference_of(paths, True)
@@ -1605,6 +1614,7 @@ class DuplicatesPage(QWidget):
         self._members_empty.setText(text)
         self._members_empty.setVisible(True)
         self._group_lbl.setText("Файлы выбранной группы")
+        self._group_lbl.setToolTip("")
 
     def _start_worker(self, target, *args, text: str = "Подготовка…"):
         self._begin_work(text)
@@ -1927,11 +1937,22 @@ class DuplicatesPage(QWidget):
                     else "Выберите группу слева"
                 )
             self._group_lbl.setText("Файлы выбранной группы")
+            self._group_lbl.setToolTip("")
             self._open_btn.setEnabled(False)
             self._compare_btn.setEnabled(False)
             self._selected_path = None
             return
         name = self._group_folder_label(paths, self._info)
+        folders = sorted({
+            self._info.get(p, {}).get("folder") or os.path.dirname(p) for p in paths
+        })
+        if len(folders) > 1:
+            common = os.path.commonpath([f for f in folders if f]) or ""
+            self._group_lbl.setToolTip(
+                "Папки:\n" + "\n".join(folders) + f"\nОбщий предок: {common}"
+            )
+        else:
+            self._group_lbl.setToolTip("")
         ref = self._reference_of(paths, similar)
         self._group_lbl.setText(
             f"«{name}» — {len(paths)} {_plural_files(len(paths))} {word}"

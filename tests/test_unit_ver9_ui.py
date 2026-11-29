@@ -252,6 +252,26 @@ def test_unknown_similarity_shows_dash_not_zero(tmp_path):
     assert tree.topLevelItem(0).text(2) == "—"
 
 
+def test_group_cross_folder_badge_and_label(tmp_path):
+    """Группа из разных папок: «A ↔ B» в заголовке и метка «2 папки» в дереве."""
+    from app.duplicates_presenter import DuplicatesPresenter
+    from PySide6.QtWidgets import QTreeWidget
+
+    page = _page(tmp_path)
+    a, b = tmp_path / "a", tmp_path / "b"
+    paths = [str(a / "x.jpg"), str(b / "y.jpg")]
+    page._info = {p: {"folder": str(f)} for p, f in zip(paths, (a, b), strict=True)}
+
+    label = page._group_folder_label(paths, page._info)
+    assert "↔" in label and "a" in label and "b" in label
+
+    tree = QTreeWidget()
+    DuplicatesPresenter(page).fill_groups(tree, [paths], similar=False)
+    item = tree.topLevelItem(0)
+    assert "2 папки" in item.text(0)
+    assert str(a) in item.toolTip(0) and str(b) in item.toolTip(0)
+
+
 def test_crop_guides_width_and_sections():
     from app.views.photo_view import PhotoGraphicsView
 

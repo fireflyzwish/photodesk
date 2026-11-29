@@ -292,12 +292,15 @@ check(
     f"колонки списка групп (got {[hdr.text(i) for i in range(3)]})",
 )
 grp = page._groups_exact.topLevelItem(0)
-check(grp.text(0) == "photos", f"группа называется папкой-предком (got {grp.text(0)!r})")
+check(
+    grp.text(0) == "a ↔ b · 2 папки",
+    f"группа из разных папок отмечена меткой (got {grp.text(0)!r})",
+)
 check(grp.text(1) == "2", f"колонка «Файлов» (got {grp.text(1)!r})")
 check(grp.text(2) == "100 %", f"точная группа — 100 % (got {grp.text(2)!r})")
 sim_labels = {page._groups_similar.topLevelItem(i).text(0) for i in range(2)}
 check(
-    sim_labels == {"photos", "c"},
+    sim_labels == {"a ↔ b · 2 папки", "c"},
     f"в «Похожих» группы названы папками (got {sim_labels})",
 )
 check(
@@ -313,7 +316,7 @@ check(
     "лента группы содержит orig и copy",
 )
 check(
-    "«photos»" in page._group_lbl.text() and "2 файла" in page._group_lbl.text(),
+    "«a ↔ b»" in page._group_lbl.text() and "2 файла" in page._group_lbl.text(),
     f"заголовок ленты (got {page._group_lbl.text()!r})",
 )
 
