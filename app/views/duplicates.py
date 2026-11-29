@@ -551,11 +551,16 @@ class InlineViewer(QWidget):
             )
         else:
             folder = os.path.dirname(path)
+        cross = len({
+            os.path.dirname(p) for p in getattr(self, "_paths", ()) if p
+        }) > 1
+        folder_text = f"↔ {folder}" if cross else folder
+        folder_color = "#ffc857" if cross else "#7d8794"
         return (
             f"<b>{html.escape(name)}</b>{pct}<br>"
             f"<span style='color:#9aa4b2'>{html.escape(size)} &nbsp;·&nbsp; "
             f"{html.escape(res)}</span><br>"
-            f"<span style='color:#7d8794'>{html.escape(folder)}</span>"
+            f"<span style='color:{folder_color}'>{html.escape(folder_text)}</span>"
         )
 
     def _show_current(self):
@@ -1852,6 +1857,10 @@ class DuplicatesPage(QWidget):
         self, paths: list[str], similar: bool
     ) -> tuple[list[dict], dict[int, dict]]:
         ref = self._reference_of(list(paths), similar)
+        folders = {
+            self._info.get(p, {}).get("folder") or os.path.dirname(p) for p in paths
+        }
+        cross_folder = len(folders) > 1
 
         def sim_pct(p: str) -> float:
             pct = self._pair_pct(ref, p) if similar else None
@@ -1882,6 +1891,7 @@ class DuplicatesPage(QWidget):
                 "exif_dt": row.get("exif_dt"),
                 "duration": row.get("duration"),
                 "note": note_of(p),
+                "cross_folder": cross_folder,
             })
         if self._sort == "name":
             # по имени: эталон первым, его папка — первой группой, внутри папок — по имени

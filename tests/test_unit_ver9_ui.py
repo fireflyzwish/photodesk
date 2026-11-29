@@ -269,6 +269,7 @@ def test_group_cross_folder_badge_and_label(tmp_path):
     DuplicatesPresenter(page).fill_groups(tree, [paths], similar=False)
     item = tree.topLevelItem(0)
     assert "2 папки" in item.text(0)
+    assert not item.icon(0).isNull(), "в дереве должен быть значок межпапочной группы"
     assert str(a) in item.toolTip(0) and str(b) in item.toolTip(0)
 
 
@@ -442,10 +443,25 @@ def test_collapse_button_hides_both_panels_and_restores_them():
         split.deleteLater()
 
 
+def test_cross_folder_role_in_photo_model(tmp_path):
+    from app.models import PhotoListModel
+
+    model = PhotoListModel(str(tmp_path / "thumbs"))
+    model.setPhotos([
+        {"path": "/a/x.jpg", "name": "x.jpg", "folder": "/a", "size": 1,
+         "mtime": 1, "cross_folder": True},
+        {"path": "/b/y.jpg", "name": "y.jpg", "folder": "/b", "size": 1,
+         "mtime": 1},
+    ])
+    assert model.data(model.index(0), model.CrossFolderRole) is True
+    assert model.data(model.index(1), model.CrossFolderRole) is False
+
+
 def test_compare_caption_elides_long_name_to_one_line(tmp_path):
     """Длинное имя в режиме сравнения усекается, % остаётся видимым."""
     viewer = InlineViewer()
     viewer._similarity = 99.4
+    viewer._paths = [str(tmp_path / "x.jpg"), str(tmp_path / "other" / "y.jpg")]
     label = QLabel()
     label.resize(300, 40)
     name = "long_sample_photo_name_2020.10.27_collection_part_01_item_0042.jpg"
@@ -454,6 +470,7 @@ def test_compare_caption_elides_long_name_to_one_line(tmp_path):
     assert text.count("<br>") == 2
     assert "99.4 %" in text
     assert "test_compare_caption_elides_lo0" in text
+    assert "↔" in text and "#ffc857" in text
     viewer.deleteLater()
     label.deleteLater()
 

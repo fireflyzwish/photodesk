@@ -10,7 +10,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QDrag, QFont, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QBrush, QDrag, QFont, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -235,6 +235,24 @@ class CardDelegate(QStyledItemDelegate):
             ph = QPainterPath()
             ph.addRoundedRect(QRectF(img_box), 6, 6)
             painter.fillPath(ph, theme.color("card_placeholder"))
+
+        if index.data(PhotoListModel.CrossFolderRole):
+            # дубль из другой папки: заметный значок в углу миниатюры
+            chip = 20
+            cx = img_box.x() + PAD - 3
+            cy = img_box.y() + PAD - 3
+            path_chip = QPainterPath()
+            path_chip.addRoundedRect(QRectF(cx, cy, chip, chip), 5, 5)
+            painter.fillPath(path_chip, QBrush(theme.color("accent")))
+            painter.setPen(QPen(theme.color("accent_dark"), 1))
+            font_chip = QFont(option.font)
+            font_chip.setPixelSize(13)
+            font_chip.setBold(True)
+            painter.setFont(font_chip)
+            painter.drawText(
+                int(cx), int(cy), chip, chip,
+                int(Qt.AlignmentFlag.AlignCenter), "↔",
+            )
 
         if selected:
             badge = 26

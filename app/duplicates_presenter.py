@@ -1,8 +1,32 @@
 """Presenter для отрисовки групп дубликатов в DuplicatesPage."""
 
 import os
+from functools import lru_cache
 
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem
+
+
+@lru_cache(maxsize=1)
+def _cross_folder_icon() -> QIcon:
+    """Значок «↔» для групп, чьи копии лежат в разных папках."""
+    pm = QPixmap(18, 18)
+    pm.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    box = QRectF(1, 1, 16, 16)
+    path = QPainterPath()
+    path.addRoundedRect(box, 4, 4)
+    painter.fillPath(path, QBrush(QColor("#ffc857")))
+    painter.setPen(QPen(QColor("#1b1e24"), 1))
+    font = painter.font()
+    font.setPixelSize(12)
+    font.setBold(True)
+    painter.setFont(font)
+    painter.drawText(box, Qt.AlignmentFlag.AlignCenter, "↔")
+    painter.end()
+    return QIcon(pm)
 
 
 class DuplicatesPresenter:
@@ -52,8 +76,11 @@ class DuplicatesPresenter:
             item.setData(2, _ROLE_SORT, pct)
             folders = sorted({page._info.get(p, {}).get("folder") or os.path.dirname(p) for p in paths})
             if len(folders) > 1:
-                # метка «N папок» прямо в строке: видно, что копии разнесены
+                # метка «N папок» и значок прямо в строке: видно, что копии
+                # разнесены по папкам, даже если колонка узкая
                 item.setText(0, f"{label} · {len(folders)} {plural_folders(len(folders))}")
+                item.setIcon(0, _cross_folder_icon())
+                item.setForeground(0, QBrush(QColor("#ffc857")))
                 item.setToolTip(0, "Папки:\n" + "\n".join(folders))
             else:
                 item.setToolTip(0, "\n".join(folders))
