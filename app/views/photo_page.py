@@ -233,7 +233,7 @@ class ThumbStrip(QWidget):
 
 
 class CollapsibleSplitterHandle(QSplitterHandle):
-    """Custom splitter handle with a toggle button to collapse the left panel."""
+    """Ручка сплиттера с кнопкой сворачивания боковых панелей."""
 
     def __init__(self, orientation, parent, collapse_callback):
         super().__init__(orientation, parent)
@@ -245,7 +245,7 @@ class CollapsibleSplitterHandle(QSplitterHandle):
         self._btn.setObjectName("collapseBtn")
         self._btn.setFixedSize(16, 40)
         self._btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._btn.setToolTip("Свернуть/развернуть панель редактирования")
+        self._btn.setToolTip("Свернуть/развернуть боковые панели")
         self._btn.clicked.connect(self._collapse_callback)
         self._update_icon(False)
 
@@ -262,7 +262,7 @@ class CollapsibleSplitterHandle(QSplitterHandle):
 
 
 class CollapsibleSplitter(QSplitter):
-    """QSplitter that uses a custom handle with collapse button for the first splitter."""
+    """Сплиттер с кнопкой, сворачивающей обе боковые панели."""
 
     def __init__(self, orientation, parent=None):
         super().__init__(orientation, parent)
@@ -270,13 +270,18 @@ class CollapsibleSplitter(QSplitter):
         self._left_widget = None
         self._left_size = 320
         self._left_min = 0
+        # индекс → минимальная ширина боковых панелей (центр не трогаем)
+        self._side_mins: dict[int, int] = {}
         self._saved_sizes: list[int] = []
 
     def addWidget(self, widget):
-        if self.count() == 0:
+        idx = self.count()
+        if idx == 0:
             self._left_widget = widget
             self._left_min = widget.minimumWidth()
             self._left_size = self._left_min or 320
+        if idx != 1:
+            self._side_mins[idx] = widget.minimumWidth()
         super().addWidget(widget)
 
     def createHandle(self):
@@ -290,8 +295,11 @@ class CollapsibleSplitter(QSplitter):
         sizes = list(self.sizes())
         if self._left_collapsed:
             # вернуть минимальную ширину ДО setSizes, иначе размер
-            # останется нулевым и панель не откроется обратно
-            self._left_widget.setMinimumWidth(self._left_min)
+            # останется нулевым и панели не откроются обратно
+            for idx, minimum in self._side_mins.items():
+                w = self.widget(idx)
+                if w is not None:
+                    w.setMinimumWidth(minimum)
             if len(self._saved_sizes) == len(sizes) and sum(self._saved_sizes) > 0:
                 self.setSizes(self._saved_sizes)
             elif len(sizes) > 1:
@@ -302,10 +310,13 @@ class CollapsibleSplitter(QSplitter):
             if sizes and sizes[0] > 0:
                 self._left_size = sizes[0]
             self._saved_sizes = sizes
-            self._left_widget.setMinimumWidth(0)
-            # обнуляем только левую панель: правая (инфо) должна сохранить
-            # свою ширину и вернуться вместе с левой
-            self.setSizes([0] + sizes[1:])
+            # сворачиваем обе боковые панели, оставляя только фото
+            for idx in self._side_mins:
+                w = self.widget(idx)
+                if w is not None:
+                    w.setMinimumWidth(0)
+            self.setSizes([0 if idx in self._side_mins else size
+                           for idx, size in enumerate(sizes)])
         self._left_collapsed = not self._left_collapsed
         # Update handle icon
         handle = self.handle(1)
