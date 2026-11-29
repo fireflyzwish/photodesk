@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 
-from app import imaging, scan_settings, theme
+from app import imaging, theme
 from app.app_state import AppState
 from app.backup_service import BackupService
 from app.catalog import Catalog
@@ -374,44 +374,6 @@ class MainWindow(
 
 
 
-    def _startup_load(self):
-        # таймер старта мог сработать уже во время закрытия: внутри closeEvent
-        # есть processEvents(), который доставляет отложенные таймеры. Повторная
-        # загрузка дерева/папки после stop()/wait() оставляет работающий QThread
-        # и роняет процесс на выходе (подтверждено регрессом test_tree_empty).
-        if self._closing or self._startup_done:
-            return
-        self._startup_done = True
-        # восстановить дерево папок
-        if self._restore_tree_pending:
-            self._restore_tree_pending = False
-            self._rebuild_tree()
-        # загрузить обзор, только если пользователь ещё ничего не открыл
-        if (
-            self._current_folder is None
-            and not self._search_text.strip()
-            and not self._current_tag
-        ):
-            saved = getattr(self, "_restored_folder", None)
-            if saved:
-                self._current_folder = saved
-                if not self.tree.select_path(saved):
-                    # папки нет в дереве (например, она вне корней) — грузим
-                    # напрямую, чтобы состояние ленты всё равно восстановилось
-                    self._on_folder_selected(saved)
-            else:
-                self._load_overview()
-        # автоскан
-        cfg = scan_settings.load(self.settings)
-        if cfg["scan/startup"]:
-            QTimer.singleShot(cfg["scan/startup_delay_s"] * 1000, lambda: self._scan_all(False))
-        # периодический скан
-        self._scan_ctrl.apply_settings()
-        # хеширование: если идёт скан — запустится после его завершения (_on_root_folders_scanned).
-        # Если скана нет (отключён или корней нет) — стартуем с небольшой задержкой сами.
-        if not cfg["scan/startup"] or not self.catalog.list_roots():
-            QTimer.singleShot(5000, self._maybe_start_hashing)
-
     def _rebuild_tree(self):
         if self._closing:
             return
@@ -427,8 +389,28 @@ class MainWindow(
             return []
         root_paths = [r["path"] for r in roots]
         all_folders = self.catalog.get_folders()
-        # Режим «Оценённые фото» фильтрует только ленту, но не дерево папок:
-        # иначе при снятии последней оценки папка исчезала из левой панели.
+        if getattr(self.tree, "mode", "tree") == "rating":
+            rated = self.catalog.rated_folder_counts()
+            if not rated:
+                return []
+            keys = {self._folder_key(path): int(n or 0) for path, n in rated.items()}
+            # оставляем предков, чтобы дерево сохраняло иерархию
+            for path in list(keys):
+                parent = os.path.dirname(path)
+                while parent and parent != path:
+                    keys.setdefault(self._folder_key(parent), 0)
+                    next_parent = os.path.dirname(parent)
+                    if next_parent == parent:  # дошли до корня (/ или C:\)
+                        break
+                    parent = next_parent
+            out = []
+            for f in all_folders:
+                key = self._folder_key(f["path"])
+                if key in keys:
+                    item = dict(f)
+                    item["photo_count"] = keys[key]
+                    out.append(item)
+            return out
         searching = bool((getattr(self, "_search_text", "") or "").strip())
         if not searching:
             return [

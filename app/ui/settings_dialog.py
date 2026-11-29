@@ -147,6 +147,14 @@ def open_settings(host) -> None:
     theme_combo.setCurrentIndex(0 if str(host.settings.value("theme", "dark")) == "dark" else 1)
     form_v.addRow("Тема:", theme_combo)
 
+    startup_combo = QComboBox()
+    startup_combo.setObjectName("startupPageCombo")
+    startup_combo.addItem("Стартовая страница", "start")
+    startup_combo.addItem("Последняя открытая папка", "last_folder")
+    startup_idx = startup_combo.findData(str(host.settings.value("view/startup_page", "start")))
+    startup_combo.setCurrentIndex(max(0, startup_idx))
+    form_v.addRow("Стартовая страница:", startup_combo)
+
     thumb_combo = QComboBox()
     thumb_combo.addItems(["Маленькие", "Средние", "Большие", "Огромные"])
     ts = str(host.settings.value("thumb_size", "medium"))
@@ -617,6 +625,7 @@ def open_settings(host) -> None:
         theme_key = "dark" if theme_combo.currentIndex() == 0 else "light"
         host.settings.setValue("theme", theme_key)
         host._set_theme(theme_key)
+        host.settings.setValue("view/startup_page", startup_combo.currentData())
         ts_key = ("small", "medium", "large", "huge")[thumb_combo.currentIndex()]
         host.settings.setValue("thumb_size", ts_key)
         host._set_thumb_size(ts_key)

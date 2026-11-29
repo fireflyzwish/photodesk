@@ -190,6 +190,7 @@ def test_current_folder_survives_restart(tmp_path):
     first.close()
 
     second = MainWindow(data)
+    second.settings.setValue("view/startup_page", "last_folder")
     try:
         assert second._restored_folder == str(photos)
         second._startup_load()

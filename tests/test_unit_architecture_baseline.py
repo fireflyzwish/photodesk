@@ -65,6 +65,7 @@ def test_current_folder_is_restored_on_startup(tmp_path):
     win._current_folder = str(folder)
     win.close()
     win2 = MainWindow(data)
+    win2.settings.setValue("view/startup_page", "last_folder")
     try:
         # до _startup_load папка лежит в staging-поле, а не в _current_folder
         assert win2._restored_folder == str(folder)

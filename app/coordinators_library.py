@@ -176,6 +176,13 @@ class LibraryStateMixin(MixinBase):
     def _on_size_slider(self, value: int):
         keys = ("small", "medium", "large", "huge")
         self._set_thumb_size(keys[value])
+    def _on_photo_rated(self):
+        """Оценка изменилась — обновляем динамическое дерево оценённых папок."""
+        if getattr(self.tree, "mode", "tree") != "rating":
+            return
+        self._rebuild_tree()
+        self._lib_ctrl.load_rated(self._current_folder, self._sort, self._sort_desc)
+
     def _apply_rated_view(self, title, photos):
         """Показать оценённые фото (все или в выбранной папке)."""
         if self._closing:

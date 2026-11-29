@@ -452,6 +452,7 @@ class MainWindowUIMixin(MixinBase):
         self.photo_page.backRequested.connect(self._back_to_library)
         self.photo_page.currentIndexChanged.connect(self._on_photo_index_changed)
         self.photo_page.photoEdited.connect(self._on_photo_edited)
+        self.photo_page.ratingChanged.connect(self._on_photo_rated)
         self.pages.addWidget(self.photo_page)
 
         self._current_folder: str | None = None

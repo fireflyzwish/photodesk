@@ -12,7 +12,7 @@ import os
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Q_ARG, QCoreApplication, QMetaObject, Qt
+from PySide6.QtCore import Q_ARG, QCoreApplication, QMetaObject, Qt, QTimer
 from PySide6.QtWidgets import QMessageBox
 
 from app import scan_settings
@@ -25,6 +25,44 @@ logger = logging.getLogger(__name__)
 
 
 class BackgroundCoordinatorMixin(MixinBase):
+    def _startup_load(self):
+        # таймер старта мог сработать уже во время закрытия: внутри closeEvent
+        # есть processEvents(), который доставляет отложенные таймеры. Повторная
+        # загрузка дерева/папки после stop()/wait() оставляет работающий QThread
+        # и роняет процесс на выходе (подтверждено регрессом test_tree_empty).
+        if self._closing or self._startup_done:
+            return
+        self._startup_done = True
+        if self._restore_tree_pending:
+            self._restore_tree_pending = False
+            self._rebuild_tree()
+        if (
+            self._current_folder is None
+            and not self._search_text.strip()
+            and not self._current_tag
+        ):
+            startup = str(self.settings.value("view/startup_page", "start"))
+            load_overview = startup != "start"
+            if not load_overview:
+                self.stack.setCurrentWidget(self.empty)
+                self._panel_title.setText("Стартовая страница")
+                self.stats_bar.hide()
+                saved = None
+            else:
+                saved = getattr(self, "_restored_folder", None)
+            if saved:
+                self._current_folder = saved
+                if not self.tree.select_path(saved):
+                    self._on_folder_selected(saved)
+            elif load_overview:
+                self._load_overview()
+        cfg = scan_settings.load(self.settings)
+        if cfg["scan/startup"]:
+            QTimer.singleShot(cfg["scan/startup_delay_s"] * 1000, lambda: self._scan_all(False))
+        self._scan_ctrl.apply_settings()
+        if not cfg["scan/startup"] or not self.catalog.list_roots():
+            QTimer.singleShot(5000, self._maybe_start_hashing)
+
     def _on_scan_cancelled(self, root: str):
         if self._closing:
             return

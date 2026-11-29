@@ -187,7 +187,7 @@ def test_cancelled_empty_search_restores_cached_groups(tmp_path):
     assert "кэша" in page._hash_note_lbl.text()
 
 
-def test_rating_mode_keeps_all_folders(tmp_path):
+def test_rating_mode_shows_only_rated_folders(tmp_path):
     from app.main_window import MainWindow
 
     root = tmp_path / "photos"
@@ -197,7 +197,7 @@ def test_rating_mode_keeps_all_folders(tmp_path):
     win = MainWindow(tmp_path / "data")
     try:
         win.catalog.add_root(str(root))
-        for folder, name in ((a, "x.jpg"), (b, "y.jpg")):
+        for folder, name in ((root, "root.jpg"), (a, "x.jpg"), (b, "y.jpg")):
             p = folder / name
             Image.new("RGB", (10, 10), (1, 2, 3)).save(p)
             win.catalog.upsert_photos([{"path": str(p), "folder": str(folder),
@@ -206,7 +206,8 @@ def test_rating_mode_keeps_all_folders(tmp_path):
         win._set_tree_mode("rating")
         app.processEvents()
         assert win.tree.find_item_by_path(str(a))[0] is not None
-        assert win.tree.find_item_by_path(str(b))[0] is not None
+        assert win.tree.find_item_by_path(str(root))[0] is not None  # предок
+        assert win.tree.find_item_by_path(str(b))[0] is None
     finally:
         win.close()
 
@@ -277,6 +278,20 @@ def test_thumb_slider_has_four_steps(tmp_path):
             win.size_slider.setValue(value)
             app.processEvents()
             assert win._thumb_size_key == key
+    finally:
+        win.close()
+
+
+def test_startup_page_is_empty_by_default(tmp_path):
+    from app.main_window import MainWindow
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        win._restored_folder = str(tmp_path / "old")
+        win._startup_load()
+        app.processEvents()
+        assert win.stack.currentWidget() is win.empty
+        assert win._current_folder is None
     finally:
         win.close()
 

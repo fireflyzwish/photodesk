@@ -352,6 +352,7 @@ class PhotoPage(QWidget):
     backRequested = Signal()
     currentIndexChanged = Signal(int)
     photoEdited = Signal(str)
+    ratingChanged = Signal()
 
     def __init__(self, model: PhotoListModel, parent=None):
         super().__init__(parent)
@@ -1253,6 +1254,7 @@ class PhotoPage(QWidget):
             logger.warning("rating write failed", exc_info=True)
             return
         self._show_rating(stars)
+        self.ratingChanged.emit()
         self.model.dataChanged.emit(
             self.model.index(self._pos, 0), self.model.index(self._pos, 0)
         )
