@@ -317,6 +317,7 @@ class _ComparePanel(QWidget):
         self.view = PhotoGraphicsView()
         lay.addWidget(self.view, 1)
         self.info = QLabel("—")
+        self.info.setTextFormat(Qt.TextFormat.RichText)
         self.info.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.info.setWordWrap(True)
         lay.addWidget(self.info)
@@ -521,8 +522,18 @@ class InlineViewer(QWidget):
             res = f"{dim.width()}×{dim.height()}" if dim.isValid() else "—"
         except Exception:
             res = "—"
-        pct = f" · {self._similarity:.1f} %" if self._similarity is not None else ""
-        return f"{os.path.basename(path)} · {size} · {res}{pct}"
+        name = os.path.basename(path)
+        if self._similarity is not None:
+            pct = (
+                f" &nbsp;·&nbsp; <span style='color:#ffc857;font-weight:bold'>"
+                f"{self._similarity:.1f} %</span>"
+            )
+        else:
+            pct = ""
+        return (
+            f"<b>{name}</b>{pct}<br>"
+            f"<span style='color:#9aa4b2'>{size} &nbsp;·&nbsp; {res}</span>"
+        )
 
     def _show_current(self):
         if not self._paths:
@@ -1469,7 +1480,7 @@ class DuplicatesPage(QWidget):
         common = os.path.commonpath([f for f in folders if f])
         return os.path.basename(common) or common
 
-    def _group_similarity_pct(self, paths: list[str]) -> float:
+    def _group_similarity_pct(self, paths: list[str]) -> float | None:
         ref = self._reference_of(paths, True)
         pcts = []
         for p in paths:
@@ -1478,8 +1489,8 @@ class DuplicatesPage(QWidget):
                 if pct is not None:
                     pcts.append(pct)
         if not pcts:
-            # Нет реальных значений сходства — возвращаем 0.0 вместо захардкоженного 100%
-            return 0.0
+            # Оценки нет: 0 % вводил в заблуждение при высоком пороге ползунка.
+            return None
         return sum(pcts) / len(pcts)
 
     def _rule_reference(self, paths: list[str]) -> str:
@@ -1669,6 +1680,17 @@ class DuplicatesPage(QWidget):
             all_paths = {p for g in (self.exact_groups + self._all_similar) for p in g}
             if all_paths:
                 self._info = self.catalog.photo_infos(sorted(all_paths))
+        # Отменённый поиск не должен стирать с экрана прежний результат:
+        # если новый поиск ничего не успел найти, возвращаем сохранённый кэш.
+        if cancelled and not (self.exact_groups or self._all_similar):
+            if self._load_cached_results():
+                self._was_cancelled = True
+                self._hash_note_lbl.setText(
+                    "Поиск прерван — показан результат из сохранённого кэша"
+                )
+                self._hash_note_lbl.setVisible(True)
+                self._update_delete_btn()
+                return
         # Персистентность: сохраняем результаты поиска в БД (они же — то,
         # что показывает вкладка «Похожие»: _recluster уже отфильтровал
         # группы по ползунку). При отмене пустой результат НЕ пишем —

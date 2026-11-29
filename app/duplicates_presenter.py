@@ -39,15 +39,16 @@ class DuplicatesPresenter:
             if len(paths) < 2:
                 continue
             pct = page._group_similarity_pct(paths) if similar else 100.0
-            scored.append((pct, paths))
+            scored.append((pct if pct is not None else -1.0, paths))
         scored.sort(key=lambda t: (-t[0], -len(t[1])))
         for pct, paths in scored:
             label = page._group_folder_label(paths, page._info)
-            item = _GroupItem([label, str(len(paths)), f"{pct:.0f} %"])
+            shown = f"{pct:.0f} %" if pct is not None and pct >= 0 else "—"
+            item = _GroupItem([label, str(len(paths)), shown])
             item.setData(0, _ROLE_PATH, paths)
             item.setData(0, _ROLE_SORT, label.lower())
             item.setData(1, _ROLE_SORT, len(paths))
-            item.setData(2, _ROLE_SORT, float(pct))
+            item.setData(2, _ROLE_SORT, pct)
             folders = sorted({page._info.get(p, {}).get("folder") or os.path.dirname(p) for p in paths})
             item.setToolTip(0, "\n".join(folders))
             tree.addTopLevelItem(item)

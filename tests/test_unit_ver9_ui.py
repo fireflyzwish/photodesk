@@ -77,7 +77,10 @@ def test_compare_panels_have_delete_button_and_info(tmp_path):
     assert viewer._dup_panel.path == str(dup)
     assert "200×100" in viewer._ref_panel.info.text()
     assert "100×200" in viewer._dup_panel.info.text()
-    assert "93.5 %" in viewer._dup_panel.info.text()
+    html = viewer._dup_panel.info.text()
+    assert "93.5 %" in html
+    assert "<br>" in html
+    assert "#ffc857" in html  # процент выделен цветом
 
     emitted = []
     viewer.deleteRequested.connect(emitted.append)
@@ -152,6 +155,31 @@ def test_arrow_keys_navigate_pairs_in_compare_mode():
     assert host._dup_page.moves == [1, -1]
 
 
+def test_cancelled_empty_search_restores_cached_groups(tmp_path):
+    a, b = tmp_path / "a.jpg", tmp_path / "b.jpg"
+    for p in (a, b):
+        Image.new("RGB", (20, 20), (7, 8, 9)).save(p)
+    cat = Catalog(tmp_path / "c.db")
+    cat.upsert_photos([
+        {"path": str(p), "folder": str(tmp_path), "name": p.name, "size": 1, "mtime": 1}
+        for p in (a, b)
+    ])
+    cat.save_duplicate_cache(
+        None, 12, True, cat.scope_signature(None), [], [[str(a), str(b)]], [92.0]
+    )
+
+    page = DuplicatesPage(cat, str(tmp_path / "thumbs"))
+    page._new_ctrl = type(
+        "C", (), {
+            "exact_groups": [], "similar_groups": [], "_lazy_semantic": False,
+            "pair_pct": {}, "phash_by_path": {},
+        }
+    )()
+    page._on_new_finished(cancelled=True)
+    assert [set(g) for g in page.similar_groups] == [{str(a), str(b)}]
+    assert "кэша" in page._hash_note_lbl.text()
+
+
 def test_rating_mode_keeps_all_folders(tmp_path):
     from app.main_window import MainWindow
 
@@ -195,6 +223,21 @@ def test_rating_mode_icon_and_loader(tmp_path):
     rows = cat.photos_with_ratings()
     assert [r["path"] for r in rows] == list(reversed(paths))
     assert cat.rated_folder_counts() == {str(folder): 3}
+
+
+def test_unknown_similarity_shows_dash_not_zero(tmp_path):
+    from PySide6.QtWidgets import QTreeWidget
+
+    page = _page(tmp_path)
+    paths = ["/p/a.jpg", "/p/b.jpg"]
+    page._info = {p: {"mtime": 1} for p in paths}
+    assert page._group_similarity_pct(paths) is None
+
+    from app.duplicates_presenter import DuplicatesPresenter
+
+    tree = QTreeWidget()
+    DuplicatesPresenter(page).fill_groups(tree, [paths], similar=True)
+    assert tree.topLevelItem(0).text(2) == "—"
 
 
 def test_context_menu_has_rating_1_to_10():
