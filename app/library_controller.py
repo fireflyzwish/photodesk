@@ -14,6 +14,7 @@ class LibraryController(QObject):
     folderReady = Signal(str, object, int, object, object)  # path, first page, total, sections, pager
     tagReady = Signal(str, object)                       # title, photos
     ratedReady = Signal(str, object)                     # title, photos
+    taggedReady = Signal(str, object)                    # title, photos
     titleChanged = Signal(str)
 
     def __init__(self, catalog, model, parent=None, page_size: int = 2000):
@@ -71,6 +72,26 @@ class LibraryController(QObject):
         if token != self._token or kind != "rated" or payload is None:
             return
         self.ratedReady.emit(title, payload)
+
+    # ------------------------------------------------------------ помеченные фото
+    def load_tagged(self, folder, sort, desc):
+        self._token += 1
+        token = self._token
+        title = "Папки с тегами"
+        self.titleChanged.emit(title)
+        thread = self.loader.load_tagged(folder, sort, desc)
+        if thread is None:
+            return None
+        thread.result.connect(
+            lambda k, p, e, title=title, token=token: self._on_tagged_loaded(k, p, e, title, token)
+        )
+        thread.start()
+        return thread
+
+    def _on_tagged_loaded(self, kind, payload, extra, title, token):
+        if token != self._token or kind != "tagged" or payload is None:
+            return
+        self.taggedReady.emit(title, payload)
 
     # ------------------------------------------------------------ папка
     def on_folder_selected(self, path, sort, desc):

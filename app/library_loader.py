@@ -138,6 +138,14 @@ class LibraryLoader(QObject):
             return self.catalog.photos_with_ratings(folder)
         return self._start("rated", fn)
 
+    def load_tagged(self, folder, sort, desc):
+        def fn(_stop=None):
+            photos = self.catalog.photos_with_any_tag(sort, desc)
+            if folder:
+                photos = [p for p in photos if p.get("folder") == folder]
+            return photos
+        return self._start("tagged", fn)
+
     def load_tag(self, tag, sort, desc, all_tags=False):
         def fn(_stop=None):
             if tag:

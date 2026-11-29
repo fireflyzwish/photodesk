@@ -617,4 +617,6 @@ class _TaskQueuePanel(QFrame):
     def _update_count(self):
         n = len(self._tasks)
         self._count.setText(f"({n})" if n else "")
+        if not n and self._auto_hide and not self._viewer_active:
+            self.hide()
 

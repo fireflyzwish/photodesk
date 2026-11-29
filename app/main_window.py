@@ -389,6 +389,27 @@ class MainWindow(
             return []
         root_paths = [r["path"] for r in roots]
         all_folders = self.catalog.get_folders()
+        if getattr(self.tree, "mode", "tree") == "tag":
+            tagged = self.catalog.tagged_folder_counts()
+            if not tagged:
+                return []
+            keys = {self._folder_key(path): int(n or 0) for path, n in tagged.items()}
+            for path in list(keys):
+                parent = os.path.dirname(path)
+                while parent and parent != path:
+                    keys.setdefault(self._folder_key(parent), 0)
+                    next_parent = os.path.dirname(parent)
+                    if next_parent == parent:
+                        break
+                    parent = next_parent
+            out = []
+            for f in all_folders:
+                key = self._folder_key(f["path"])
+                if key in keys:
+                    item = dict(f)
+                    item["photo_count"] = keys[key]
+                    out.append(item)
+            return out
         if getattr(self.tree, "mode", "tree") == "rating":
             rated = self.catalog.rated_folder_counts()
             if not rated:
@@ -1230,6 +1251,9 @@ class MainWindow(
     def _refresh_tags(self):
         """Перечитать список тегов (после назначения/удаления/скана)."""
         self.tag_panel.refresh()
+        if getattr(self.tree, "mode", "tree") == "tag":
+            self._rebuild_tree()
+            self._lib_ctrl.load_tagged(None, self._sort, self._sort_desc)
 
     def _open_folder_manager(self):
         from app.views.folder_manager import FolderManagerDialog

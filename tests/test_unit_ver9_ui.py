@@ -346,6 +346,48 @@ def test_startup_page_survives_autoscan(tmp_path):
         win.close()
 
 
+def test_tag_mode_shows_tagged_folders_tree(tmp_path):
+    from app.main_window import MainWindow
+
+    root = tmp_path / "photos"
+    a, b = root / "a", root / "b"
+    a.mkdir(parents=True)
+    b.mkdir()
+    win = MainWindow(tmp_path / "data")
+    try:
+        win.catalog.add_root(str(root))
+        for folder, name in ((root, "r.jpg"), (a, "x.jpg"), (b, "y.jpg")):
+            p = folder / name
+            Image.new("RGB", (10, 10), (1, 2, 3)).save(p)
+            win.catalog.upsert_photos([{"path": str(p), "folder": str(folder),
+                                       "name": name, "size": 1, "mtime": 1}])
+        win.catalog.apply_tags([str(a / "x.jpg")], add=["Отпуск"])
+        win._set_tree_mode("tag")
+        app.processEvents()
+        assert win.tree.mode == "tag"
+        assert win.panel_stack.currentWidget() is win.tree
+        root_item = win.tree.find_item_by_path(str(root))[0]
+        assert root_item is not None
+        root_item.setExpanded(True)
+        app.processEvents()
+        assert win.tree.find_item_by_path(str(a))[0] is not None
+        assert win.tree.find_item_by_path(str(b))[0] is None
+    finally:
+        win.close()
+
+
+def test_duplicates_queue_not_shown_when_empty(tmp_path):
+    from app.main_window import MainWindow
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        win._task_queue.hide()
+        win._show_duplicates_queue()
+        assert win._task_queue.isHidden()
+    finally:
+        win.close()
+
+
 def test_empty_task_queue_is_hidden():
     from app.ui.task_queue import _TaskQueuePanel
 

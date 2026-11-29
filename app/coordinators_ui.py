@@ -436,6 +436,7 @@ class MainWindowUIMixin(MixinBase):
         self._lib_ctrl.folderReady.connect(self._apply_folder_view)
         self._lib_ctrl.tagReady.connect(self._apply_tag_view)
         self._lib_ctrl.ratedReady.connect(self._apply_rated_view)
+        self._lib_ctrl.taggedReady.connect(self._apply_tagged_view)
         self._lib_ctrl.titleChanged.connect(lambda t: self._panel_title.setText(t))
         self._search_ctrl.searchReady.connect(self._apply_search_results)
         self._search_ctrl.titleChanged.connect(lambda t: self._panel_title.setText(t))
@@ -578,16 +579,20 @@ class MainWindowUIMixin(MixinBase):
         self.settings.sync()
         # setCurrentItem не вызывает callback — рекурсии нет
         self.tree_mode_switch.setCurrentItem(mode)
-        if mode == "tag":
-            self.panel_stack.setCurrentWidget(self.tag_panel)
-            self._panel_title.setText("Теги")
+        self.tree.setMode(mode)
+        self.panel_stack.setCurrentWidget(self.tree)
+        if mode == "rating":
+            self._panel_title.setText("Оценённые фото")
+        elif mode == "tag":
+            self._panel_title.setText("Папки с тегами")
         else:
-            self.tree.setMode(mode)
-            self.panel_stack.setCurrentWidget(self.tree)
-            self._panel_title.setText("Оценённые фото" if mode == "rating" else "Папки")
+            self._panel_title.setText("Папки")
+        if mode in ("rating", "tag"):
+            self._rebuild_tree()
             if mode == "rating":
-                self._rebuild_tree()
                 self._lib_ctrl.load_rated(None, self._sort, self._sort_desc)
+            else:
+                self._lib_ctrl.load_tagged(None, self._sort, self._sort_desc)
     def _set_theme(self, key: str):
         """Переключить тему оформления (светлая/тёмная) и сохранить выбор."""
         if key not in ("dark", "light"):

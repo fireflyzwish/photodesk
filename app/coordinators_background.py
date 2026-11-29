@@ -435,10 +435,10 @@ class BackgroundCoordinatorMixin(MixinBase):
         QMessageBox.information(self, "Готово", "БД восстановлена. Приложение закроется.")
         self.close()
     def _show_duplicates_queue(self):
-        """Поиск дубликатов всегда показывает очередь, даже после визита в просмотрщик."""
+        """Показать очередь на время поиска; пустую панель не воскрешаем."""
         panel = self._task_queue
         panel._viewer_active = False
-        if not panel.isVisible():
+        if panel._tasks and not panel.isVisible():
             panel.show()
         self._position_task_queue()
 

@@ -127,6 +127,19 @@ class TagRepositoryMixin(CatalogBase):
         conn.commit()
         conn.close()
 
+    def tagged_folder_counts(self) -> dict[str, int]:
+        """Папки с помеченными фото и число таких фото в каждой."""
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT photos.folder AS folder, COUNT(DISTINCT photos.path) AS n "
+                "FROM photo_tags JOIN photos ON photos.path=photo_tags.path "
+                "GROUP BY photos.folder"
+            ).fetchall()
+            return {r["folder"]: int(r["n"]) for r in rows}
+        finally:
+            conn.close()
+
     def tags_for_photo(self, path: str) -> list[str]:
         conn = self._conn()
         rows = conn.execute(

@@ -100,8 +100,12 @@ class LibraryStateMixin(MixinBase):
         self._panel_title.setText(os.path.basename(os.path.normpath(path)) or path)
         self.stack.setCurrentWidget(self.grid)
         self.stats_bar.show()
-        if getattr(self.tree, "mode", "tree") == "rating":
+        tree_mode = getattr(self.tree, "mode", "tree")
+        if tree_mode == "rating":
             self._lib_ctrl.load_rated(path, self._sort, self._sort_desc)
+            return
+        if tree_mode == "tag":
+            self._lib_ctrl.load_tagged(path, self._sort, self._sort_desc)
             return
         self._lib_ctrl.on_folder_selected(path, self._sort, self._sort_desc)
     def _load_folder(self, path: str, scan: bool = True):
@@ -187,6 +191,20 @@ class LibraryStateMixin(MixinBase):
     def _on_size_slider(self, value: int):
         keys = ("small", "medium", "large", "huge")
         self._set_thumb_size(keys[value])
+    def _apply_tagged_view(self, title, photos):
+        """Показать фото с тегами (все или в выбранной папке)."""
+        if self._closing:
+            return
+        self._search_text = ""
+        self._current_tag = ""
+        self._all_tags_view = False
+        self.stack.setCurrentWidget(self.grid)
+        self.model.setPhotos(photos)
+        self.model.setSections({})
+        self._panel_title.setText(title)
+        self.stats_bar.show()
+        self._update_stats_label()
+
     def _on_photo_rated(self):
         """Оценка изменилась — обновляем динамическое дерево оценённых папок."""
         if getattr(self.tree, "mode", "tree") != "rating":
@@ -254,8 +272,12 @@ class LibraryStateMixin(MixinBase):
         """Перечитать текущий вид с новой сортировкой (всё — в фоне)."""
         if self.stack.currentWidget() is not self.grid:
             return
-        if getattr(self.tree, "mode", "tree") == "rating":
+        tree_mode = getattr(self.tree, "mode", "tree")
+        if tree_mode == "rating":
             self._lib_ctrl.load_rated(self._current_folder, self._sort, self._sort_desc)
+            return
+        if tree_mode == "tag":
+            self._lib_ctrl.load_tagged(self._current_folder, self._sort, self._sort_desc)
             return
         text = self._search_text.strip()
         if text:
