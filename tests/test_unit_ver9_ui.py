@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.catalog import Catalog  # noqa: E402
-from app.views.duplicates import DuplicatesPage, ImageCompareDialog  # noqa: E402
+from app.views.duplicates import DuplicatesPage, ImageCompareDialog, InlineViewer  # noqa: E402
 from app.views.photo_page import ThumbStrip  # noqa: E402
 from PIL import Image  # noqa: E402
 from PySide6.QtCore import QPointF, QRectF  # noqa: E402
@@ -420,6 +420,21 @@ def test_collapse_button_hides_both_panels_and_restores_them():
         assert restored[2] > 0, "правая панель не вернулась"
     finally:
         split.deleteLater()
+
+
+def test_compare_caption_elides_long_name_to_one_line(tmp_path):
+    """Длинное имя в режиме сравнения усекается, % остаётся видимым."""
+    viewer = InlineViewer()
+    viewer._similarity = 99.4
+    label = QLabel()
+    label.resize(300, 40)
+    name = "long_sample_photo_name_2020.10.27_collection_part_01_item_0042.jpg"
+    text = viewer._photo_info(str(tmp_path / name), label)
+    assert "…" in text
+    assert text.count("<br>") == 1
+    assert "99.4 %" in text
+    viewer.deleteLater()
+    label.deleteLater()
 
 
 def test_crop_grid_survives_image_reload(tmp_path):

@@ -2,6 +2,7 @@
 и похожие фото (dHash с поддержкой поворотов), по механизму digiKam.
 """
 
+import html
 import logging
 import os
 import shutil
@@ -319,7 +320,7 @@ class _ComparePanel(QWidget):
         self.info = QLabel("—")
         self.info.setTextFormat(Qt.TextFormat.RichText)
         self.info.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.info.setWordWrap(True)
+        self.info.setWordWrap(False)  # имя всегда одна строка (усекается в _photo_info)
         lay.addWidget(self.info)
         self.delete_btn = QPushButton("Удалить это фото")
         self.delete_btn.setObjectName("comparePhotoDeleteBtn")
@@ -512,7 +513,7 @@ class InlineViewer(QWidget):
             if getattr(self, "_strip", None) is not None:
                 self._strip.setCurrentRow(self._pos)
 
-    def _photo_info(self, path: str) -> str:
+    def _photo_info(self, path: str, label: QLabel | None = None) -> str:
         try:
             size = human_size(os.path.getsize(path))
         except OSError:
@@ -523,16 +524,31 @@ class InlineViewer(QWidget):
         except Exception:
             res = "—"
         name = os.path.basename(path)
+        pct_plain = ""
+        pct = ""
         if self._similarity is not None:
+            pct_plain = f" · {self._similarity:.1f} %"
             pct = (
-                f" &nbsp;·&nbsp; <span style='color:#ffc857;font-weight:bold'>"
+                " &nbsp;·&nbsp; <span style='color:#ffc857;font-weight:bold'>"
                 f"{self._similarity:.1f} %</span>"
             )
-        else:
-            pct = ""
+        if label is not None:
+            # имя должно гарантированно помещаться в одну строку вместе с %;
+            # метрики берём жирными — в подписи имя выделено <b>
+            font = label.font()
+            font.setBold(True)
+            from PySide6.QtGui import QFontMetrics
+
+            fm = QFontMetrics(font)
+            available = max(60, label.width() - 16)
+            reserved = QFontMetrics(label.font()).horizontalAdvance(pct_plain) + 12 if pct_plain else 0
+            name = fm.elidedText(
+                name, Qt.TextElideMode.ElideMiddle, max(20, available - reserved)
+            )
         return (
-            f"<b>{name}</b>{pct}<br>"
-            f"<span style='color:#9aa4b2'>{size} &nbsp;·&nbsp; {res}</span>"
+            f"<b>{html.escape(name)}</b>{pct}<br>"
+            f"<span style='color:#9aa4b2'>{html.escape(size)} &nbsp;·&nbsp; "
+            f"{html.escape(res)}</span>"
         )
 
     def _show_current(self):
@@ -546,8 +562,8 @@ class InlineViewer(QWidget):
                 ok = False
             self._ref_panel.set_path(ref)
             self._dup_panel.set_path(path if ref != path else None)
-            self._ref_panel.info.setText(self._photo_info(ref))
-            self._dup_panel.info.setText(self._photo_info(path))
+            self._ref_panel.info.setText(self._photo_info(ref, self._ref_panel.info))
+            self._dup_panel.info.setText(self._photo_info(path, self._dup_panel.info))
         else:
             ok = self._view.load(path)
         if getattr(self, "_strip", None) is not None:
