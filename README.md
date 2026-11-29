@@ -15,6 +15,13 @@ pip install -r requirements-dev.txt
 python main.py
 ```
 
+For the working ver9 build use `./run_ver9.sh`: it sets
+`PHOTODESK_ANN_MAX_PAIRS=40000000` and launches `main.py` from this directory.
+The default startup page is empty; enable `view/startup_page=last_folder` in
+Настройки → Вид to reopen the last folder. Ratings and tags are stored only in
+`catalog.db`, never written into image files. Indexing issues are available in
+Сервис → Инструменты → Ошибки ML-индексации… (table `ml_errors`).
+
 ## Build on Debian/Ubuntu
 
 ```bash
@@ -56,7 +63,7 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=. .venv/bin/pytest -q
 - `tests/test_unit_*.py` — native pytest unit tests (paths, hashing, lsh, move_photos, edits, sections,
   duplicates UI, scale fixes, small tasks).
 - `tests/test_scripts.py` — runs the legacy integration scripts as subprocesses.
-- Все тесты проходят на момент последнего прогона.
+- Все тесты проходят: 273 passed, 3 skipped на версии v9-final.
 
 ## Type checking
 
