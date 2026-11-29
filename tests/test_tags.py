@@ -177,16 +177,16 @@ check(
     "переключатель: три кнопки (список/древо/теги)",
 )
 
-# режим «теги»: панель тегов поверх дерева
+# режим «теги»: дерево папок с помеченными фото (как для оценок)
 win._set_tree_mode("tag")
 pump(0.1)
 check(
-    win.panel_stack.currentWidget() is win.tag_panel,
-    "режим tag: показана панель тегов",
+    win.panel_stack.currentWidget() is win.tree,
+    "режим tag: показано дерево папок с тегами",
 )
 check(
-    win._panel_title.text() == "Теги",
-    f"заголовок панели: «Теги» (got {win._panel_title.text()!r})",
+    win._panel_title.text() == "Папки с тегами",
+    f"заголовок панели: «Папки с тегами» (got {win._panel_title.text()!r})",
 )
 win._set_tree_mode("tree")
 pump(0.1)
