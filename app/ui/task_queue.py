@@ -553,6 +553,9 @@ class _TaskQueuePanel(QFrame):
             return
         was_paused = row.is_paused()
         row.set_status(state)
+        if state in ("completed", "cancelled", "failed"):
+            # пустая панель не должна висеть в правом нижнем углу
+            QTimer.singleShot(1200, lambda k=key, r=row: self._remove_if_same(k, r))
         priority = self._task_priorities.get(key, TaskPriority.NORMAL)
 
         if priority >= TaskPriority.HIGH:
@@ -605,6 +608,11 @@ class _TaskQueuePanel(QFrame):
 
     def _on_cancel(self, key: str):
         self.taskCancelled.emit(key)
+
+    def _remove_if_same(self, key: str, row: _TaskRow):
+        """Удалить завершённую строку, если за это время слот не переиспользован."""
+        if self._tasks.get(key) is row:
+            self.remove_task(key)
 
     def _update_count(self):
         n = len(self._tasks)

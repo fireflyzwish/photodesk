@@ -356,6 +356,9 @@ class MainWindowUIMixin(MixinBase):
         # слайдер размера эскизов (как в Picasa: рядом с поиском, вверху)
         self.size_slider = QSlider(Qt.Orientation.Horizontal)
         self.size_slider.setRange(0, 3)
+        self.size_slider.setSingleStep(1)
+        self.size_slider.setPageStep(1)  # клик по дорожке = один шаг, а не прыжок в конец
+        self.size_slider.setTickInterval(1)
         self.size_slider.setValue(1)
         self.size_slider.setTickPosition(QSlider.TickPosition.TicksBelow)
         self.size_slider.setFixedWidth(110)

@@ -264,6 +264,36 @@ def test_crop_guides_width_and_sections():
     assert len(view._crop_grid_items) == 6  # сетка 4×4
 
 
+def test_thumb_slider_has_four_steps(tmp_path):
+    from app.main_window import MainWindow
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        assert win.size_slider.minimum() == 0
+        assert win.size_slider.maximum() == 3
+        assert win.size_slider.singleStep() == 1
+        assert win.size_slider.pageStep() == 1
+        for value, key in enumerate(("small", "medium", "large", "huge")):
+            win.size_slider.setValue(value)
+            app.processEvents()
+            assert win._thumb_size_key == key
+    finally:
+        win.close()
+
+
+def test_empty_task_queue_is_hidden():
+    from app.ui.task_queue import _TaskQueuePanel
+
+    panel = _TaskQueuePanel()
+    panel.show()
+    panel.add_task("scan", "Тест")
+    row = panel._tasks["scan"]
+    panel.set_status("scan", "completed")
+    panel._remove_if_same("scan", row)
+    assert panel._tasks == {}
+    assert panel.isHidden()
+
+
 def test_groups_without_real_score_are_hidden(tmp_path):
     page = _page(tmp_path)
     a, b = "/p/a.jpg", "/p/b.jpg"
