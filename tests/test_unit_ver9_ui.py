@@ -12,7 +12,7 @@ from app.views.duplicates import DuplicatesPage, ImageCompareDialog  # noqa: E40
 from app.views.photo_page import ThumbStrip  # noqa: E402
 from PIL import Image  # noqa: E402
 from PySide6.QtGui import QIcon, QPixmap  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -238,6 +238,21 @@ def test_unknown_similarity_shows_dash_not_zero(tmp_path):
     tree = QTreeWidget()
     DuplicatesPresenter(page).fill_groups(tree, [paths], similar=True)
     assert tree.topLevelItem(0).text(2) == "—"
+
+
+def test_photo_page_has_separate_edit_and_info_panels(tmp_path):
+    from app.models import PhotoListModel
+    from app.views.photo_page import PhotoPage
+
+    model = PhotoListModel(str(tmp_path / "thumbs"))
+    page = PhotoPage(model)
+    assert page.findChild(QWidget, "editPanel") is not None
+    info = page.findChild(QWidget, "infoPanel")
+    assert info is not None
+    assert page.tags_btn.parent() is info
+    assert page.rating_label.parent() is info
+    assert page.location_label.parent() is info
+    assert page.crop_btn.parent() is not info
 
 
 def test_context_menu_has_rating_1_to_10():

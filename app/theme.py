@@ -171,6 +171,10 @@ QWidget#editPanel {
     background: $panel_bg;
     border-right: 1px solid $border;
 }
+QWidget#infoPanel {
+    background: $panel_bg;
+    border-left: 1px solid $border;
+}
 QLabel#panelTitle {
     color: $muted;
     font-size: 12px;

@@ -18,6 +18,7 @@ from PySide6.QtGui import QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
+    QDialog,
     QDoubleSpinBox,
     QFrame,
     QHBoxLayout,
@@ -42,6 +43,7 @@ from app.imaging import format_exif_dt, human_size, mtime_str
 from app.models import PhotoListModel
 from app.qt_limits import clamp_int32
 from app.views.photo_view import PhotoGraphicsView
+from app.views.tags import TagsDialog
 from app.views.video_player import VideoPlayer
 
 logger = logging.getLogger(__name__)
@@ -509,24 +511,39 @@ class PhotoPage(QWidget):
         self.crop_cancel_btn.clicked.connect(self.view.cancelCrop)
         panel_l.addWidget(self.crop_cancel_btn)
 
+        # --- RIGHT PANEL (INFORMATION) ---
+        info_panel = QWidget()
+        info_panel.setObjectName("infoPanel")
+        info_l = QVBoxLayout(info_panel)
+        info_l.setContentsMargins(12, 12, 12, 12)
+        info_l.setSpacing(8)
+
         info_title = QLabel("Информация")
         info_title.setObjectName("panelTitle")
-        panel_l.addSpacing(8)
-        panel_l.addWidget(info_title)
+        info_l.addWidget(info_title)
 
         self.name_label = QLabel("—")
         self.name_label.setObjectName("photoName")
         self.name_label.setWordWrap(True)
         self.name_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        panel_l.addWidget(self.name_label)
+        info_l.addWidget(self.name_label)
 
         self.meta_label = CaptionLabel("")
         self.meta_label.setWordWrap(True)
         self.meta_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        panel_l.addWidget(self.meta_label)
+        info_l.addWidget(self.meta_label)
+
+        # --- Теги ---
+        info_l.addWidget(CaptionLabel("Теги"))
+        self.tags_label = CaptionLabel("—")
+        self.tags_label.setWordWrap(True)
+        info_l.addWidget(self.tags_label)
+        self.tags_btn = PushButton("Теги…")
+        self.tags_btn.clicked.connect(self._open_tags_dialog_current)
+        info_l.addWidget(self.tags_btn)
 
         # --- Оценка 1..10 ---
-        panel_l.addWidget(CaptionLabel("Оценка"))
+        info_l.addWidget(CaptionLabel("Оценка"))
         rating_row = QHBoxLayout()
         rating_row.setContentsMargins(0, 0, 0, 0)
         rating_row.setSpacing(1)
@@ -541,21 +558,30 @@ class PhotoPage(QWidget):
             self._star_buttons.append(star)
             rating_row.addWidget(star)
         rating_row.addStretch(1)
-        panel_l.addLayout(rating_row)
+        info_l.addLayout(rating_row)
         self.rating_label = CaptionLabel("без оценки")
-        panel_l.addWidget(self.rating_label)
+        info_l.addWidget(self.rating_label)
 
-        self.path_label = CaptionLabel("")
-        self.path_label.setWordWrap(True)
-        self.path_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        panel_l.addWidget(self.path_label)
-
-        # EXIF-заглушка: данные камеры появятся в следующих версиях
+        # --- EXIF / locals ---
+        info_l.addWidget(CaptionLabel("EXIF"))
         self.exif_hint = QLabel("EXIF-данные недоступны")
         self.exif_hint.setObjectName("exifHint")
         self.exif_hint.setWordWrap(True)
         self.exif_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        panel_l.addWidget(self.exif_hint)
+        info_l.addWidget(self.exif_hint)
+
+        info_l.addWidget(CaptionLabel("Расположение"))
+        self.location_label = CaptionLabel("—")
+        self.location_label.setWordWrap(True)
+        info_l.addWidget(self.location_label)
+
+        info_l.addWidget(CaptionLabel("Метаданные"))
+        self.path_label = CaptionLabel("")
+        self.path_label.setWordWrap(True)
+        self.path_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        info_l.addWidget(self.path_label)
+
+        info_l.addStretch(1)
 
         panel_l.addStretch(1)
 
@@ -599,22 +625,32 @@ class PhotoPage(QWidget):
         panel_scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
-        panel.setMinimumWidth(320)
+        panel.setMinimumWidth(300)
         panel_scroll.setWidget(panel)
-        panel_scroll.setMinimumWidth(320)
+        panel_scroll.setMinimumWidth(300)
+
+        info_scroll = QScrollArea()
+        self.info_scroll = info_scroll
+        info_scroll.setWidgetResizable(True)
+        info_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        info_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        info_panel.setMinimumWidth(300)
+        info_scroll.setWidget(info_panel)
+        info_scroll.setMinimumWidth(300)
 
         body = CollapsibleSplitter(Qt.Orientation.Horizontal)
         self._body = body
         body.addWidget(panel_scroll)
         body.addWidget(self._view_stack)
+        body.addWidget(info_scroll)
         body.setStretchFactor(0, 0)
         body.setStretchFactor(1, 1)
-        # только левая панель схлопывается кнопкой; правая всегда видна.
-        # setChildrenCollapsible(False) запрещал обе панели, из-за чего
-        # кнопка сворачивания меняла иконку, но не размеры
+        body.setStretchFactor(2, 0)
+        # обе боковые панели можно схлопнуть; центральное фото — нет
         body.setCollapsible(0, True)
         body.setCollapsible(1, False)
-        body.setSizes([320, 800])
+        body.setCollapsible(2, True)
+        body.setSizes([300, 700, 300])
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -884,6 +920,7 @@ class PhotoPage(QWidget):
             w.showNormal()
             self.top.show()
             self.panel_scroll.show()
+            self.info_scroll.show()
             # безусловный show() оставлял полосу видеоуправления поверх фото
             self.video_controls.setVisible(
                 getattr(self, "_vc_before_fullscreen", False)
@@ -893,6 +930,7 @@ class PhotoPage(QWidget):
             w.showFullScreen()
             self.top.hide()
             self.panel_scroll.hide()
+            self.info_scroll.hide()
             self.video_controls.hide()
 
     def _load(self, pos: int):
@@ -995,6 +1033,8 @@ class PhotoPage(QWidget):
             parts.append(date)
         self.meta_label.setText("  ".join(parts))
         self.path_label.setText(path)
+        self._refresh_tags_current()
+        self._load_exif_info(path)
 
         self.prev_btn.setEnabled(pos > 0)
         self.next_btn.setEnabled(pos < self.model.photoCount() - 1 or self.model.canFetchMore())
@@ -1070,6 +1110,72 @@ class PhotoPage(QWidget):
             global_pos = self._strip_positions[row]
             if global_pos != self._pos:
                 self._load(global_pos)
+
+    def _refresh_tags_current(self):
+        catalog = getattr(self.model, "catalog", None)
+        path = self._current_path
+        if catalog is None or not path:
+            self.tags_label.setText("—")
+            return
+        try:
+            tags = catalog.tags_for_photo(path)
+        except Exception:
+            logger.debug("tags read failed", exc_info=True)
+            self.tags_label.setText("—")
+            return
+        self.tags_label.setText(", ".join(tags) if tags else "нет тегов")
+
+    def _open_tags_dialog_current(self):
+        catalog = getattr(self.model, "catalog", None)
+        path = self._current_path
+        if catalog is None or not path:
+            return
+        dlg = TagsDialog(catalog, [path], self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            dlg.apply()
+            self._refresh_tags_current()
+
+    def _load_exif_info(self, path: str):
+        """Показать EXIF, GPS-координаты и метаданные файла."""
+        self.location_label.setText("—")
+        try:
+            from PIL import ExifTags, Image
+
+            with Image.open(path) as im:
+                exif = im.getexif()
+        except Exception:
+            self.exif_hint.setText("EXIF-данные недоступны")
+            return
+        if not exif:
+            self.exif_hint.setText("EXIF-данные недоступны")
+            return
+        labels = {v: k for k, v in ExifTags.TAGS.items()}
+        parts = []
+        for tag in ("DateTimeOriginal", "Make", "Model", "ExposureTime", "FNumber", "ISOSpeedRatings", "FocalLength"):
+            key = labels.get(tag)
+            val = exif.get(key) if key is not None else None
+            if val:
+                parts.append(f"{tag}: {val}")
+        self.exif_hint.setText("\n".join(parts) if parts else "EXIF-данные есть, но пустые")
+
+        try:
+            gps = exif.get_ifd(ExifTags.IFD.GPSInfo)
+            lat = self._gps_value(gps.get(2), gps.get(1))
+            lon = self._gps_value(gps.get(4), gps.get(3))
+            if lat is not None and lon is not None:
+                self.location_label.setText(f"{lat:.5f}, {lon:.5f}")
+        except Exception:
+            pass
+
+    @staticmethod
+    def _gps_value(value, ref):
+        try:
+            v = float(value[0]) + float(value[1]) / 60 + float(value[2]) / 3600
+            if isinstance(ref, str) and ref.upper() in ("S", "W"):
+                v = -v
+            return v
+        except Exception:
+            return None
 
     def _show_rating(self, stars: int):
         for i, btn in enumerate(self._star_buttons, start=1):
