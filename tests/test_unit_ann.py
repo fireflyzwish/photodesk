@@ -208,8 +208,8 @@ def test_cluster_splits_giant_connected_component(tmp_path):
     assert sum(len(g) for g in groups) == 50
 
 
-def test_rescued_cache_without_scores_is_visible(tmp_path, monkeypatch):
-    """Группы без сохранённого процента не должны исчезать при показе."""
+def test_rescued_cache_without_scores_is_hidden(tmp_path, monkeypatch):
+    """Группа без реальной оценки не показывается: ползунок обещает 83+ %."""
     from app.catalog import Catalog
     from app.views.duplicates import DuplicatesPage
 
@@ -220,7 +220,7 @@ def test_rescued_cache_without_scores_is_visible(tmp_path, monkeypatch):
     page._new_ctrl = None
     monkeypatch.setattr(page, "_cluster", lambda: [[a, b]])
     page._recluster()
-    assert [a, b] in page.similar_groups
+    assert page.similar_groups == []
 
 
 def test_pair_pct_never_reads_files_from_gui_thread(tmp_path, monkeypatch):
