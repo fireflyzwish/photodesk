@@ -1,8 +1,10 @@
 import logging
+import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImageReader, QPainter, QPen, QPixmap, QTransform
 from PySide6.QtWidgets import (
+    QGraphicsLineItem,
     QGraphicsPixmapItem,
     QGraphicsRectItem,
     QGraphicsScene,
@@ -36,6 +38,9 @@ class PhotoGraphicsView(QGraphicsView):
         self._flip_v = False
         self._crop_mode = False
         self._crop_rect_item: QGraphicsRectItem | None = None
+        self._crop_grid_items: list[QGraphicsLineItem] = []
+        self._crop_border_width = CROP_PEN_WIDTH
+        self._crop_sections = 9
         self._crop_start_local: QPointF | None = None
         self._crop_local_rect: QRectF | None = None
         self._crop_full: QRectF | None = None
@@ -151,9 +156,52 @@ class PhotoGraphicsView(QGraphicsView):
         if self._crop_rect_item is not None:
             self._scene.removeItem(self._crop_rect_item)
             self._crop_rect_item = None
+        self._clear_crop_grid()
 
     def inCropMode(self) -> bool:
         return self._crop_mode
+
+    def set_crop_guides(self, border_width: float, sections: int):
+        """Толщина рамки выделения и число внутренних секций (9 → сетка 3×3)."""
+        self._crop_border_width = max(0.5, float(border_width))
+        self._crop_sections = max(1, int(sections))
+        if self._crop_rect_item is not None:
+            pen = QPen(QColor("black"), self._crop_border_width, Qt.PenStyle.SolidLine)
+            pen.setCosmetic(True)
+            self._crop_rect_item.setPen(pen)
+        self._update_crop_grid()
+
+    def _clear_crop_grid(self):
+        for line in self._crop_grid_items:
+            self._scene.removeItem(line)
+        self._crop_grid_items.clear()
+
+    def _update_crop_grid(self):
+        self._clear_crop_grid()
+        rect_item = self._crop_rect_item
+        if rect_item is None:
+            return
+        rect = rect_item.rect()
+        if rect.isEmpty():
+            return
+        cols = max(1, round(math.sqrt(self._crop_sections)))
+        rows = max(1, math.ceil(self._crop_sections / cols))
+        pen = QPen(QColor(255, 255, 255, 150), 1.0, Qt.PenStyle.DashLine)
+        pen.setCosmetic(True)
+        for i in range(1, cols):
+            x = rect.left() + rect.width() * i / cols
+            line = QGraphicsLineItem(x, rect.top(), x, rect.bottom())
+            line.setPen(pen)
+            line.setZValue(11)
+            self._scene.addItem(line)
+            self._crop_grid_items.append(line)
+        for i in range(1, rows):
+            y = rect.top() + rect.height() * i / rows
+            line = QGraphicsLineItem(rect.left(), y, rect.right(), y)
+            line.setPen(pen)
+            line.setZValue(11)
+            self._scene.addItem(line)
+            self._crop_grid_items.append(line)
 
     def cropRect(self) -> QRectF | None:
         return self._crop_full
@@ -221,7 +269,7 @@ class PhotoGraphicsView(QGraphicsView):
             self._crop_local_rect = None
             if self._crop_rect_item is not None:
                 self._scene.removeItem(self._crop_rect_item)
-            pen = QPen(QColor("black"), CROP_PEN_WIDTH, Qt.PenStyle.SolidLine)
+            pen = QPen(QColor("black"), self._crop_border_width, Qt.PenStyle.SolidLine)
             pen.setCosmetic(True)
             self._crop_rect_item = QGraphicsRectItem()
             self._crop_rect_item.setPen(pen)
@@ -245,6 +293,7 @@ class PhotoGraphicsView(QGraphicsView):
             self._crop_rect_item.setRect(
                 self._item.mapToScene(rect).boundingRect()
             )
+            self._update_crop_grid()
             return
         super().mouseMoveEvent(event)
 

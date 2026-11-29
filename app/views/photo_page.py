@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSlider,
+    QSpinBox,
     QSplitter,
     QSplitterHandle,
     QStackedWidget,
@@ -500,6 +501,25 @@ class PhotoPage(QWidget):
         self.crop_btn = PushButton("Выделить область")
         self.crop_btn.clicked.connect(self._toggle_crop)
         panel_l.addWidget(self.crop_btn)
+
+        crop_opts = QHBoxLayout()
+        crop_opts.setSpacing(6)
+        self.crop_border_spin = QDoubleSpinBox()
+        self.crop_border_spin.setRange(0.5, 10.0)
+        self.crop_border_spin.setSingleStep(0.5)
+        self.crop_border_spin.setDecimals(1)
+        self.crop_border_spin.setValue(2.5)
+        self.crop_border_spin.setToolTip("Толщина рамки выделения")
+        self.crop_sections_spin = QSpinBox()
+        self.crop_sections_spin.setRange(1, 16)
+        self.crop_sections_spin.setValue(9)
+        self.crop_sections_spin.setToolTip("Число внутренних секций (9 → 3×3)")
+        for spin in (self.crop_border_spin, self.crop_sections_spin):
+            spin.setMinimumHeight(30)
+            crop_opts.addWidget(spin, 1)
+        self.crop_border_spin.valueChanged.connect(self._on_crop_guides_changed)
+        self.crop_sections_spin.valueChanged.connect(self._on_crop_guides_changed)
+        panel_l.addLayout(crop_opts)
 
         self.crop_apply_btn = PushButton("Применить")
         self.crop_apply_btn.setEnabled(False)
@@ -1110,6 +1130,11 @@ class PhotoPage(QWidget):
             global_pos = self._strip_positions[row]
             if global_pos != self._pos:
                 self._load(global_pos)
+
+    def _on_crop_guides_changed(self):
+        self.view.set_crop_guides(
+            self.crop_border_spin.value(), self.crop_sections_spin.value()
+        )
 
     def _refresh_tags_current(self):
         catalog = getattr(self.model, "catalog", None)

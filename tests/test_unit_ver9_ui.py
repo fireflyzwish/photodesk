@@ -11,8 +11,14 @@ from app.catalog import Catalog  # noqa: E402
 from app.views.duplicates import DuplicatesPage, ImageCompareDialog  # noqa: E402
 from app.views.photo_page import ThumbStrip  # noqa: E402
 from PIL import Image  # noqa: E402
+from PySide6.QtCore import QRectF  # noqa: E402
 from PySide6.QtGui import QIcon, QPixmap  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QApplication,
+    QGraphicsRectItem,
+    QLabel,
+    QWidget,
+)
 
 app = QApplication.instance() or QApplication([])
 
@@ -238,6 +244,23 @@ def test_unknown_similarity_shows_dash_not_zero(tmp_path):
     tree = QTreeWidget()
     DuplicatesPresenter(page).fill_groups(tree, [paths], similar=True)
     assert tree.topLevelItem(0).text(2) == "—"
+
+
+def test_crop_guides_width_and_sections():
+    from app.views.photo_view import PhotoGraphicsView
+
+    view = PhotoGraphicsView()
+    rect = QGraphicsRectItem(QRectF(0, 0, 300, 200))
+    view.scene().addItem(rect)
+    view._crop_rect_item = rect
+
+    view.set_crop_guides(4.0, 9)
+    assert rect.pen().widthF() == 4.0
+    assert len(view._crop_grid_items) == 4  # сетка 3×3
+
+    view.set_crop_guides(2.0, 16)
+    assert rect.pen().widthF() == 2.0
+    assert len(view._crop_grid_items) == 6  # сетка 4×4
 
 
 def test_photo_page_has_separate_edit_and_info_panels(tmp_path):
