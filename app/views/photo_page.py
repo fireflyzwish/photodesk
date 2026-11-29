@@ -270,6 +270,7 @@ class CollapsibleSplitter(QSplitter):
         self._left_widget = None
         self._left_size = 320
         self._left_min = 0
+        self._saved_sizes: list[int] = []
 
     def addWidget(self, widget):
         if self.count() == 0:
@@ -286,18 +287,25 @@ class CollapsibleSplitter(QSplitter):
     def _toggle_left(self):
         if self._left_widget is None:
             return
+        sizes = list(self.sizes())
         if self._left_collapsed:
             # вернуть минимальную ширину ДО setSizes, иначе размер
             # останется нулевым и панель не откроется обратно
-            if self._left_widget is not None:
-                self._left_widget.setMinimumWidth(self._left_min)
-            self.setSizes([self._left_size, self.width() - self._left_size])
+            self._left_widget.setMinimumWidth(self._left_min)
+            if len(self._saved_sizes) == len(sizes) and sum(self._saved_sizes) > 0:
+                self.setSizes(self._saved_sizes)
+            elif len(sizes) > 1:
+                # запасной вариант: поровну остальным панелям
+                rest = max(1, (self.width() - self._left_size) // (len(sizes) - 1))
+                self.setSizes([self._left_size] + [rest] * (len(sizes) - 1))
         else:
-            if self.sizes()[0] > 0:
-                self._left_size = self.sizes()[0]
-            if self._left_widget is not None:
-                self._left_widget.setMinimumWidth(0)
-            self.setSizes([0, self.width()])
+            if sizes and sizes[0] > 0:
+                self._left_size = sizes[0]
+            self._saved_sizes = sizes
+            self._left_widget.setMinimumWidth(0)
+            # обнуляем только левую панель: правая (инфо) должна сохранить
+            # свою ширину и вернуться вместе с левой
+            self.setSizes([0] + sizes[1:])
         self._left_collapsed = not self._left_collapsed
         # Update handle icon
         handle = self.handle(1)

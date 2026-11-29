@@ -391,6 +391,37 @@ def test_ml_errors_are_recorded_and_shown(tmp_path):
         win.close()
 
 
+def test_collapse_button_restores_both_side_panels():
+    """Свёрнутая панель редактирования не должна уносить правую панель с собой."""
+    from app.views.photo_page import CollapsibleSplitter
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QWidget
+
+    split = CollapsibleSplitter(Qt.Orientation.Horizontal)
+    split.resize(1000, 400)
+    left, middle, right = QWidget(), QWidget(), QWidget()
+    for w in (left, middle, right):
+        w.setMinimumWidth(100)
+        split.addWidget(w)
+    split.setSizes([300, 400, 300])
+    split.show()
+    app.processEvents()
+    try:
+        split._toggle_left()
+        app.processEvents()
+        collapsed = split.sizes()
+        assert collapsed[0] == 0
+        assert collapsed[2] > 0, "правая панель не должна схлопываться"
+
+        split._toggle_left()
+        app.processEvents()
+        restored = split.sizes()
+        assert restored[0] > 0, "левая панель не вернулась"
+        assert restored[2] > 0, "правая панель не вернулась"
+    finally:
+        split.deleteLater()
+
+
 def test_crop_grid_survives_image_reload(tmp_path):
     """После scene.clear() сетка кадрирования не должна падать на removeItem."""
     from app.views.photo_view import PhotoGraphicsView
