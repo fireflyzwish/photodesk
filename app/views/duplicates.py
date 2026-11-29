@@ -545,10 +545,17 @@ class InlineViewer(QWidget):
             name = fm.elidedText(
                 name, Qt.TextElideMode.ElideMiddle, max(20, available - reserved)
             )
+            # путь к папке усекаем слева: конец (ближайшие папки) важнее начала
+            folder = fm.elidedText(
+                os.path.dirname(path), Qt.TextElideMode.ElideLeft, available
+            )
+        else:
+            folder = os.path.dirname(path)
         return (
             f"<b>{html.escape(name)}</b>{pct}<br>"
             f"<span style='color:#9aa4b2'>{html.escape(size)} &nbsp;·&nbsp; "
-            f"{html.escape(res)}</span>"
+            f"{html.escape(res)}</span><br>"
+            f"<span style='color:#7d8794'>{html.escape(folder)}</span>"
         )
 
     def _show_current(self):

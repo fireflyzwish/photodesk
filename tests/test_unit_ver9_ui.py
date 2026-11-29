@@ -431,8 +431,9 @@ def test_compare_caption_elides_long_name_to_one_line(tmp_path):
     name = "long_sample_photo_name_2020.10.27_collection_part_01_item_0042.jpg"
     text = viewer._photo_info(str(tmp_path / name), label)
     assert "…" in text
-    assert text.count("<br>") == 1
+    assert text.count("<br>") == 2
     assert "99.4 %" in text
+    assert "test_compare_caption_elides_lo0" in text
     viewer.deleteLater()
     label.deleteLater()
 
