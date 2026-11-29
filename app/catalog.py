@@ -77,6 +77,7 @@ from app.repositories.duplicate_cache import DuplicateCacheRepositoryMixin  # no
 from app.repositories.embeddings import EmbeddingRepositoryMixin  # noqa: E402
 from app.repositories.folders import FolderRepositoryMixin  # noqa: E402
 from app.repositories.hashes import HashRepositoryMixin  # noqa: E402
+from app.repositories.ml_errors import MlErrorRepositoryMixin  # noqa: E402
 from app.repositories.photos import PhotoRepositoryMixin  # noqa: E402
 from app.repositories.ratings import RatingRepositoryMixin  # noqa: E402
 from app.repositories.roots import RootRepositoryMixin  # noqa: E402
@@ -104,7 +105,7 @@ _SIM_MIGRATE_BATCH = 10_000
 _SIM_SCHEMA_VERSION = 2
 
 
-class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositoryMixin, FolderRepositoryMixin, RootRepositoryMixin, TagRepositoryMixin, RatingRepositoryMixin, SemanticRepositoryMixin, EmbeddingRepositoryMixin):
+class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositoryMixin, FolderRepositoryMixin, RootRepositoryMixin, TagRepositoryMixin, RatingRepositoryMixin, MlErrorRepositoryMixin, SemanticRepositoryMixin, EmbeddingRepositoryMixin):
     def __init__(self, db_path: Path, similarity_path: Path | None = None):
         self.db_path = str(db_path)
         if similarity_path is None:
@@ -655,6 +656,11 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
                 "path TEXT PRIMARY KEY, stars INTEGER NOT NULL CHECK(stars BETWEEN 1 AND 10), "
                 "updated INTEGER NOT NULL)"
             )),
+            Migration(12, "ml_errors", lambda c: c.execute(
+                "CREATE TABLE IF NOT EXISTS ml_errors("
+                "path TEXT PRIMARY KEY, reason TEXT NOT NULL, "
+                "updated_at INTEGER NOT NULL)"
+            )),
         ]
 
     @staticmethod
@@ -776,5 +782,6 @@ _apply_guards(PhotoRepositoryMixin)
 _apply_guards(RootRepositoryMixin)
 _apply_guards(TagRepositoryMixin)
 _apply_guards(RatingRepositoryMixin)
+_apply_guards(MlErrorRepositoryMixin)
 _apply_guards(SemanticRepositoryMixin)
 _apply_guards(EmbeddingRepositoryMixin)

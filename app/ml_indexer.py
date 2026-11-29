@@ -93,8 +93,9 @@ class MlIndexer(QObject):
                     continue
                 try:
                     mtime = int(os.path.getmtime(path))
-                except OSError:
+                except OSError as exc:
                     self.failed += 1
+                    self._record_error(path, f"нет доступа к файлу: {exc}")
                     continue
                 pending.append((path, mtime))
                 if len(pending) >= batch_size:
@@ -119,6 +120,12 @@ class MlIndexer(QObject):
             self._running = False
             self.finished.emit(self._cancel.is_set())
 
+    def _record_error(self, path: str, reason: str):
+        try:
+            self.catalog.record_ml_error(path, reason)
+        except Exception:
+            logger.debug("не удалось записать ошибку ML для %s", path, exc_info=True)
+
     def _flush(self, pending: list[tuple[str, int]], version: str, threads: int):
         from PIL import Image, ImageOps
 
@@ -129,11 +136,19 @@ class MlIndexer(QObject):
                 with Image.open(path) as opened:
                     images.append(ImageOps.exif_transpose(opened).convert("RGB"))
                 good.append((path, mtime))
-            except Exception:
+            except Exception as exc:
                 self.failed += 1
+                self._record_error(path, f"{type(exc).__name__}: {exc}")
         if not images:
             return
-        vectors = ml.encode_images(images, threads=threads)
+        try:
+            vectors = ml.encode_images(images, threads=threads)
+        except Exception as exc:
+            logger.warning("ML: не удалось вычислить векторы для %d файлов", len(images))
+            for path, _mtime in good:
+                self.failed += 1
+                self._record_error(path, f"ошибка модели: {type(exc).__name__}: {exc}")
+            return
         rows = [
             (
                 path, ml.SPACE, ml.MODEL_ID, version, ml.DIM, mtime,
@@ -142,4 +157,5 @@ class MlIndexer(QObject):
             for (path, mtime), vector in zip(good, vectors, strict=False)
         ]
         self.catalog.upsert_embeddings(rows)
+        self.catalog.clear_ml_errors([path for path, _mtime in good])
         self.indexed += len(rows)

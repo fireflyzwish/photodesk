@@ -333,6 +333,64 @@ def test_closing_task_queue_keeps_auto_hide():
     assert panel._auto_hide
 
 
+def test_switching_back_from_tag_restores_full_folder_tree(tmp_path):
+    from app.main_window import MainWindow
+
+    root = tmp_path / "photos"
+    a, b = root / "a", root / "b"
+    a.mkdir(parents=True)
+    b.mkdir()
+    win = MainWindow(tmp_path / "data")
+    try:
+        win.catalog.add_root(str(root))
+        for folder, name in ((a, "x.jpg"), (b, "y.jpg")):
+            p = folder / name
+            Image.new("RGB", (10, 10), (5, 5, 5)).save(p)
+            win.catalog.upsert_photos([{"path": str(p), "folder": str(folder),
+                                       "name": name, "size": 1, "mtime": 1}])
+        win.catalog.apply_tags([str(a / "x.jpg")], add=["Отпуск"])
+
+        win._set_tree_mode("tag")
+        app.processEvents()
+        assert win.tree.find_item_by_path(str(b))[0] is None
+
+        win._set_tree_mode("tree")
+        app.processEvents()
+        assert win.tree.find_item_by_path(str(a))[0] is not None
+        assert win.tree.find_item_by_path(str(b))[0] is not None
+    finally:
+        win.close()
+
+
+def test_ml_errors_are_recorded_and_shown(tmp_path):
+    from app.main_window import MainWindow
+    from app.ml_indexer import MlIndexer
+    from app.views.ml_errors import MlErrorsDialog
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        broken = tmp_path / "broken.jpg"
+        broken.write_bytes(b"not an image")
+        indexer = MlIndexer(win.catalog)
+        indexer._flush([(str(broken), 1)], "ver", 1)
+        assert indexer.failed == 1
+        errors = win.catalog.ml_errors()
+        assert len(errors) == 1
+        assert errors[0]["path"] == str(broken)
+        assert "не является" in errors[0]["reason"] or errors[0]["reason"]
+
+        dlg = MlErrorsDialog(win.catalog)
+        try:
+            assert dlg._table.rowCount() == 1
+        finally:
+            dlg.deleteLater()
+
+        win.catalog.clear_ml_errors()
+        assert win.catalog.ml_error_count() == 0
+    finally:
+        win.close()
+
+
 def test_crop_grid_survives_image_reload(tmp_path):
     """После scene.clear() сетка кадрирования не должна падать на removeItem."""
     from app.views.photo_view import PhotoGraphicsView

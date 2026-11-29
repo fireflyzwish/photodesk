@@ -217,7 +217,10 @@ class BackgroundCoordinatorMixin(MixinBase):
         if self._closing or self._is_scanning(root):
             return
         if select:
-            # открытие папки пользователем делает её отслеживаемым корнем
+            # открытие папки пользователем делает её отслеживаемым корнем;
+            # это осознанный переход, снимаем защиту стартовой страницы
+            self._start_page_active = False
+            self._user_navigated = True
             root_n = os.path.normpath(root)
             known = {os.path.normpath(r["path"]) for r in self.catalog.list_roots()}
             if root_n not in known:

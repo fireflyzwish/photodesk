@@ -255,6 +255,13 @@ class MainWindowUIMixin(MixinBase):
         cache_act.triggered.connect(self._enforce_thumb_cache_limit)
         tools_menu.addAction(cache_act)
 
+        ml_errors_act = QAction("Ошибки ML-индексации…", self)
+        ml_errors_act.setStatusTip(
+            "Файлы, которые не удалось превратить в ML-векторы, и причины"
+        )
+        ml_errors_act.triggered.connect(self._open_ml_errors)
+        tools_menu.addAction(ml_errors_act)
+
         tools_menu.addSeparator()
         compress_act = QAction("Сжать старые миниатюры (WebP)", self)
         compress_act.triggered.connect(self._compress_old_thumbs)
@@ -593,6 +600,21 @@ class MainWindowUIMixin(MixinBase):
                 self._lib_ctrl.load_rated(None, self._sort, self._sort_desc)
             else:
                 self._lib_ctrl.load_tagged(None, self._sort, self._sort_desc)
+        else:
+            # возврат из тегов/оценок: дерево хранило отфильтрованный список,
+            # поэтому перестраиваем его заново по всем папкам
+            self._rebuild_tree()
+            if self._current_folder:
+                self._lib_ctrl.on_folder_selected(
+                    self._current_folder, self._sort, self._sort_desc
+                )
+    def _open_ml_errors(self):
+        """Показать файлы, которые ML-индексатор не смог обработать."""
+        from app.views.ml_errors import MlErrorsDialog
+
+        dlg = MlErrorsDialog(self.catalog, self)
+        dlg.exec()
+
     def _set_theme(self, key: str):
         """Переключить тему оформления (светлая/тёмная) и сохранить выбор."""
         if key not in ("dark", "light"):
