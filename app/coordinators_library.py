@@ -6,9 +6,13 @@
 
 from __future__ import annotations
 
+import logging
 import os
 
-from PySide6.QtCore import QModelIndex
+from PySide6.QtCore import QModelIndex, Qt
+from PySide6.QtWidgets import QApplication
+
+logger = logging.getLogger(__name__)
 
 from app import feed as feed_mod
 from app.mixins_base import MixinBase
@@ -90,6 +94,20 @@ class LibraryStateMixin(MixinBase):
     def _on_folder_selected(self, path: str):
         if self._closing:
             return
+        user_click = QApplication.mouseButtons() != Qt.MouseButton.NoButton
+        if (
+            getattr(self, "_start_page_active", False)
+            and not self._user_navigated
+            and not user_click
+        ):
+            import traceback
+            logger.warning(
+                "Игнорирую автоматический выбор папки %s на стартовой: %s",
+                path, "".join(traceback.format_stack(limit=6)),
+            )
+            return
+        if user_click:
+            self._start_page_active = False
         self._user_navigated = True
         self._start_page_active = False
         self._current_folder = path
