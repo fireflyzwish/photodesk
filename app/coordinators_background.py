@@ -149,8 +149,8 @@ class BackgroundCoordinatorMixin(MixinBase):
                     self._worker.pause_scan()
                     self._task_queue.set_status("scan", "paused")
     def _on_task_queue_closed(self):
-        """User clicked close button on task queue - disable auto-hide so it stays closed."""
-        self._task_queue.set_auto_hide(False)
+        """Панель скрыта пользователем; автоскрытие при пустой очереди остаётся включённым."""
+        self._task_queue.hide()
     def _stop_worker(self):
         worker = getattr(self, "_worker", None)
         if worker is not None:
@@ -235,7 +235,8 @@ class BackgroundCoordinatorMixin(MixinBase):
         if not roots:
             return
         for r in roots:
-            self._scan_root(r["path"], full)
+            # фоновый автопрогон не должен «открывать» папку в ленте
+            self._scan_root(r["path"], full, select=False)
             if full:
                 scan_settings.mark_full_done(self.settings, r["path"])
         if full:

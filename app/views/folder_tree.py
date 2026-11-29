@@ -447,17 +447,15 @@ class FolderTree(QTreeWidget):
             for r in roots_sorted:
                 item = self._make_item(r)
                 self.addTopLevelItem(item)
-            # восстановить состояние раскрытия: по умолчанию корни раскрыты,
-            # но пользовательски свёрнутые ветки остаются свёрнутыми; вложенные
-            # раскрытые папки восстанавливаются по сохранённому набору
+            # по умолчанию корни свёрнуты; раскрываются только те, которые
+            # пользователь действительно раскрывал (и не сворачивал обратно)
             for r in roots_sorted:
-                if r in self._collapsed_paths:
+                if r in self._collapsed_paths or r not in self._expanded_paths:
                     continue
                 root_item = self._items.get(r)
                 if root_item is not None:
                     self._materialize(root_item)
                     root_item.setExpanded(True)
-                    self._expanded_paths.add(r)
             for p in sorted(self._expanded_paths, key=lambda x: x.count(os.sep)):
                 if p in roots_sorted or p not in self._folder_of:
                     continue

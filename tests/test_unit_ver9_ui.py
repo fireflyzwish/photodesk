@@ -205,6 +205,10 @@ def test_rating_mode_shows_only_rated_folders(tmp_path):
         win.catalog.set_rating(str(a / "x.jpg"), 5)
         win._set_tree_mode("rating")
         app.processEvents()
+        root_item = win.tree.find_item_by_path(str(root))[0]
+        assert root_item is not None
+        root_item.setExpanded(True)
+        app.processEvents()
         assert win.tree.find_item_by_path(str(a))[0] is not None
         assert win.tree.find_item_by_path(str(root))[0] is not None  # предок
         assert win.tree.find_item_by_path(str(b))[0] is None
@@ -294,6 +298,39 @@ def test_startup_page_is_empty_by_default(tmp_path):
         assert win._current_folder is None
     finally:
         win.close()
+
+
+def test_root_folders_collapsed_by_default(tmp_path):
+    from app.main_window import MainWindow
+
+    root = tmp_path / "root"
+    sub = root / "sub"
+    sub.mkdir(parents=True)
+    win = MainWindow(tmp_path / "data")
+    try:
+        win.catalog.add_root(str(root))
+        for folder, name in ((root, "a.jpg"), (sub, "b.jpg")):
+            p = folder / name
+            Image.new("RGB", (10, 10), (1, 2, 3)).save(p)
+            win.catalog.upsert_photos([{"path": str(p), "folder": str(folder),
+                                       "name": name, "size": 1, "mtime": 1}])
+        win._rebuild_tree()
+        app.processEvents()
+        item = win.tree.find_item_by_path(str(root))[0]
+        assert item is not None
+        assert not item.isExpanded()
+    finally:
+        win.close()
+
+
+def test_closing_task_queue_keeps_auto_hide():
+    from app.ui.task_queue import _TaskQueuePanel
+
+    panel = _TaskQueuePanel()
+    panel.show()
+    panel._on_close()
+    assert panel.isHidden()
+    assert panel._auto_hide
 
 
 def test_startup_page_survives_autoscan(tmp_path):
