@@ -156,6 +156,26 @@ def test_prune_tree_removes_only_affected_group(tmp_path):
     assert tree.indexFromItem(tree.currentItem()).row() == 1
 
 
+def test_prune_tree_keeps_group_after_one_of_three_deleted(tmp_path):
+    from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem
+
+    page = _page(tmp_path)
+    tree = QTreeWidget()
+    groups = [[f"/p/{i}/a.jpg", f"/p/{i}/b.jpg", f"/p/{i}/c.jpg"] for i in range(2)]
+    for paths in groups:
+        item = QTreeWidgetItem(["group", "3"])
+        item.setData(0, dup_role(), paths)
+        tree.addTopLevelItem(item)
+    tree.setCurrentItem(tree.topLevelItem(0))
+
+    page._prune_tree(tree, {groups[0][1]})
+    assert tree.topLevelItemCount() == 2
+    kept = list(tree.topLevelItem(0).data(0, dup_role()))
+    assert kept == [groups[0][0], groups[0][2]]
+    assert tree.topLevelItem(0).text(1) == "2"
+    assert tree.currentItem() is tree.topLevelItem(0)
+
+
 def dup_role():
     from app.views.duplicates import _ROLE_PATH
     return _ROLE_PATH

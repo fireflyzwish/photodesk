@@ -60,6 +60,7 @@ from app.duplicate_search import (
 )
 from app.duplicates_presenter import DuplicatesPresenter
 from app.duplicates_util import plural_files as _plural_files
+from app.duplicates_util import plural_folders as _plural_folders
 from app.features import CV2_ERROR, HAVE_CV2
 from app.fsutil import move_to_recycle_bin
 from app.hashindex import (
@@ -391,30 +392,59 @@ class InlineViewer(QWidget):
             btn.clicked.connect(lambda _=False, k=key: self.set_view_mode(k))
             self._mode_group.addButton(btn)
             bar.addWidget(btn)
-        self._prev_pair = QPushButton("← пара")
-        self._prev_pair.setToolTip("Предыдущая пара дубликатов")
-        self._prev_pair.clicked.connect(self.prevPairRequested.emit)
-        self._prev_pair.setVisible(False)
-        bar.addWidget(self._prev_pair)
-        self._next_pair = QPushButton("пара →")
-        self._next_pair.setToolTip("Следующая пара дубликатов")
-        self._next_pair.clicked.connect(self.nextPairRequested.emit)
-        self._next_pair.setVisible(False)
-        bar.addWidget(self._next_pair)
 
         lay.addLayout(bar)
 
-        # карусель миниатюр, как в обычном просмотре фото
+        # карусель миниатюр, как в обычном просмотре фото: стрелки по бокам
         try:
-            from app.views.photo_page import ThumbStrip
+            from app.views.photo_page import (
+                ThumbStrip,
+                _nav_button_style,
+                _themed_arrow_icon,
+            )
 
             self._strip = ThumbStrip()
             self._strip.photoChosen.connect(self._on_strip_chosen)
             # ThumbStrip имеет фиксированную высоту (88px) — не даём ему растягиваться по вертикали
             self._strip.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-            lay.addWidget(self._strip)
+
+            strip_container = QWidget()
+            strip_l = QHBoxLayout(strip_container)
+            strip_l.setContentsMargins(0, 0, 0, 0)
+            strip_l.setSpacing(8)
+
+            self._prev_pair = QPushButton()
+            self._prev_pair.setObjectName("navBtn")
+            self._prev_pair.setFixedSize(36, 72)
+            self._prev_pair.setIconSize(QSize(18, 18))
+            self._prev_pair.setToolTip("Предыдущая пара дубликатов")
+            self._prev_pair.clicked.connect(self.prevPairRequested.emit)
+            strip_l.addWidget(self._prev_pair)
+
+            strip_l.addWidget(self._strip, 1)
+
+            self._next_pair = QPushButton()
+            self._next_pair.setObjectName("navBtn")
+            self._next_pair.setFixedSize(36, 72)
+            self._next_pair.setIconSize(QSize(18, 18))
+            self._next_pair.setToolTip("Следующая пара дубликатов")
+            self._next_pair.clicked.connect(self.nextPairRequested.emit)
+            strip_l.addWidget(self._next_pair)
+
+            self._nav_button_style = _nav_button_style()
+            self._themed_arrow_icon = _themed_arrow_icon
+            for btn in (self._prev_pair, self._next_pair):
+                btn.setStyleSheet(self._nav_button_style)
+            self._prev_pair.setIcon(_themed_arrow_icon(left=True, muted=True))
+            self._next_pair.setIcon(_themed_arrow_icon(left=False, muted=True))
+            strip_container.setVisible(False)
+            self._strip_container = strip_container
+            lay.addWidget(strip_container)
         except Exception:
             self._strip = None
+            self._strip_container = None
+            self._prev_pair = None
+            self._next_pair = None
 
         self._view = PhotoGraphicsView()
         lay.addWidget(self._view, 1)
@@ -442,9 +472,23 @@ class InlineViewer(QWidget):
             btn.setChecked(btn.objectName() == f"viewMode_{mode}")
         self._view.setVisible(mode == "normal")
         self._compare.setVisible(mode == "compare")
-        self._prev_pair.setVisible(mode == "compare")
-        self._next_pair.setVisible(mode == "compare")
+        if self._strip_container is not None:
+            self._strip_container.setVisible(mode == "compare")
+            self._strip.setVisible(mode == "compare")
         self._show_current()
+
+    def set_pair_navigation(self, has_prev: bool, has_next: bool):
+        """Приглушаем стрелки на краях списка групп."""
+        if self._prev_pair is None or self._next_pair is None:
+            return
+        self._prev_pair.setEnabled(has_prev)
+        self._next_pair.setEnabled(has_next)
+        self._prev_pair.setIcon(
+            self._themed_arrow_icon(left=True, muted=not has_prev)
+        )
+        self._next_pair.setIcon(
+            self._themed_arrow_icon(left=False, muted=not has_next)
+        )
 
     def _panel_delete_requested(self, panel: _ComparePanel):
         if panel.path:
@@ -1237,9 +1281,8 @@ class DuplicatesPage(QWidget):
         self._hash_note_lbl.setVisible(True)
         return True
 
-    @staticmethod
-    def _prune_tree(tree: QTreeWidget, gone: set[str]):
-        """Убрать из дерева только группы, затронутые удалением."""
+    def _prune_tree(self, tree: QTreeWidget, gone: set[str]):
+        """Убрать удалённые пути из дерева, сохранив уцелевшие группы."""
         cur = tree.currentItem()
         old_row = tree.indexFromItem(cur).row() if cur is not None else -1
         removed = False
@@ -1247,9 +1290,27 @@ class DuplicatesPage(QWidget):
             item = tree.topLevelItem(row)
             if item is None:
                 continue
-            if any(p in gone for p in (item.data(0, _ROLE_PATH) or ())):
+            paths = list(item.data(0, _ROLE_PATH) or ())
+            kept = [p for p in paths if p not in gone]
+            if len(kept) == len(paths):
+                continue
+            if len(kept) < 2:
                 tree.takeTopLevelItem(row)
                 removed = True
+                continue
+            # группа ещё жива: обновляем пути/счётчик, оставляя её выбранной
+            item.setData(0, _ROLE_PATH, tuple(kept))
+            item.setText(1, str(len(kept)))
+            label = self._group_folder_label(kept, self._info)
+            folders = {
+                self._info.get(p, {}).get("folder") or os.path.dirname(p) for p in kept
+            }
+            if len(folders) > 1:
+                label += f" · {len(folders)} {_plural_folders(len(folders))}"
+                from app.duplicates_presenter import _cross_folder_icon
+
+                item.setIcon(0, _cross_folder_icon())
+            item.setText(0, label)
         if removed:
             count = tree.topLevelItemCount()
             if count:
@@ -2037,6 +2098,14 @@ class DuplicatesPage(QWidget):
                 paths.append(p)
         return paths
 
+    def _update_pair_navigation(self):
+        """Доступность стрелок «предыдущая/следующая пара» по позиции в дереве."""
+        tree = self._active_groups_tree()
+        item = tree.currentItem()
+        row = tree.indexFromItem(item).row() if item is not None else -1
+        count = tree.topLevelItemCount()
+        self._viewer.set_pair_navigation(row > 0, 0 <= row < count - 1)
+
     def _on_grid_open(self):
         """Двойной клик по карточке: просмотр фото группы."""
         index = self._grid.currentIndex()
@@ -2052,6 +2121,7 @@ class DuplicatesPage(QWidget):
         similarity = self._pair_pct(reference, path)
         self._viewer.show_photos(paths, paths.index(path), reference, similarity)
         self._stack.setCurrentIndex(1)
+        self._update_pair_navigation()
         self._header_layout.setContentsMargins(0, 0, 0, 0)
         for i in range(self._header_layout.count()):
             item = self._header_layout.itemAt(i)
@@ -2075,6 +2145,7 @@ class DuplicatesPage(QWidget):
         current = paths[1] if paths[0] == reference and len(paths) > 1 else paths[0]
         similarity = self._pair_pct(reference, current)
         self._viewer.show_photos(paths, max(0, paths.index(current)), reference, similarity)
+        self._update_pair_navigation()
 
     def _close_viewer(self):
         self._stack.setCurrentIndex(0)
@@ -2267,27 +2338,45 @@ class DuplicatesPage(QWidget):
     def _delete_paths_from_viewer(self, paths: list[str]):
         """Удалить фото из сравнения и остаться в просмотрщике.
 
-        После удаления показываем следующую пару (или следующую группу), а не
-        сбрасываем вид на список результатов.
+        После удаления показываем эталон и следующий дубликат из той же
+        группы, а не перескакиваем в следующую группу.
         """
         if self.searching:
             return
+        # запоминаем состав группы ДО удаления: после перестройки дерева
+        # текущим может стать уже другой узел
+        group_paths = self._group_photo_paths() or list(self._viewer._paths)
+        old_reference = self._viewer._reference
+        deleted = set(paths or [])
         allowed = self._current_group_paths()
-        self._checked = set(paths or []) & allowed
+        self._checked = deleted & allowed
         if not self._checked:
             return
         self._delete_checked(confirm=False)
         if self._stack.currentIndex() != 1:
             return  # удаление не состоялось — вьюер и так закрыт
 
-        remaining = [p for p in self._group_photo_paths() if os.path.isfile(p)]
+        remaining = [p for p in group_paths if os.path.isfile(p)]
         if len(remaining) < 2:
             self._close_viewer()
             return
-        reference = self._reference_of(remaining, self._tabs.currentIndex() == 1)
-        idx = 1 if remaining[0] == reference and len(remaining) > 1 else 0
+        similar = self._tabs.currentIndex() == 1
+        reference = old_reference if old_reference in remaining else self._reference_of(remaining, similar)
+        # следующий по порядку дубликат после удалённого (по кругу)
+        next_dup = None
+        removed_path = next(iter(deleted), None)
+        if removed_path in group_paths:
+            i = group_paths.index(removed_path)
+            for cand in group_paths[i + 1:] + group_paths[:i]:
+                if cand in remaining and cand != reference:
+                    next_dup = cand
+                    break
+        if next_dup is None:
+            next_dup = next((p for p in remaining if p != reference), None)
+        idx = remaining.index(next_dup) if next_dup else (1 if remaining[0] == reference else 0)
         similarity = self._pair_pct(reference, remaining[idx])
         self._viewer.show_photos(remaining, idx, reference, similarity)
+        self._update_pair_navigation()
 
     def _delete_checked(self, paths: list[str] | None = None, confirm: bool = True):
         # страховка: удаляем только фото из выбранной группы

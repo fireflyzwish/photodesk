@@ -114,7 +114,7 @@ def test_delete_from_compare_stays_in_viewer(tmp_path, monkeypatch):
     assert page._viewer._paths == [str(b), str(c)]
 
 
-def test_three_photos_after_delete_show_remaining_pair(tmp_path, monkeypatch):
+def test_three_photos_after_delete_keeps_reference_and_next_duplicate(tmp_path, monkeypatch):
     a, b, c = (tmp_path / f"{n}.jpg" for n in ("a", "b", "c"))
     for p in (a, b, c):
         Image.new("RGB", (20, 20), (4, 5, 6)).save(p)
@@ -124,14 +124,36 @@ def test_three_photos_after_delete_show_remaining_pair(tmp_path, monkeypatch):
     page._checked = {str(b)}
     monkeypatch.setattr(page, "_delete_checked", lambda **_k: None)
     monkeypatch.setattr(page, "_current_group_paths", lambda: {str(a), str(b), str(c)})
-    monkeypatch.setattr(page, "_group_photo_paths", lambda: [str(a), str(c)])
+    # до удаления группа из трёх, файл дубликата уже в Корзине
+    monkeypatch.setattr(page, "_group_photo_paths", lambda: [str(a), str(b), str(c)])
+    b.unlink()
 
     page._delete_paths_from_viewer([str(b)])
     assert page._stack.currentIndex() == 1
     assert page._viewer._paths == [str(a), str(c)]
-    ref = page._viewer._reference
-    assert ref in {str(a), str(c)}
-    assert page._viewer._paths[page._viewer._pos] != ref
+    assert page._viewer._reference == str(a), "эталон должен остаться прежним"
+    assert page._viewer._paths[page._viewer._pos] == str(c)
+
+
+def test_compare_mode_has_pair_arrows_around_carousel():
+    viewer = InlineViewer()
+    try:
+        viewer.show()
+        viewer.set_view_mode("compare")
+        app.processEvents()
+        assert viewer._strip_container.isVisible()
+        for btn in (viewer._prev_pair, viewer._next_pair):
+            assert btn.objectName() == "navBtn"
+            assert btn.width() == 36 and btn.height() == 72
+            assert not btn.icon().isNull()
+        emitted = []
+        viewer.prevPairRequested.connect(lambda: emitted.append(-1))
+        viewer.nextPairRequested.connect(lambda: emitted.append(1))
+        viewer._prev_pair.click()
+        viewer._next_pair.click()
+        assert emitted == [-1, 1]
+    finally:
+        viewer.deleteLater()
 
 
 def test_arrow_keys_navigate_pairs_in_compare_mode():
