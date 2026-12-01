@@ -289,12 +289,17 @@ class _InlineThumbTask(QRunnable):
 
     def run(self):
         try:
-            from PySide6.QtCore import QSize
+            from PySide6.QtCore import QSize, Qt
             from PySide6.QtGui import QImageReader
 
             reader = QImageReader(self._path)
-            reader.setScaledSize(QSize(80, 60))
             reader.setAutoTransform(True)
+            # жёсткий setScaledSize(80x60) растягивал портретные фото в
+            # ландшафт: масштабируем с сохранением пропорций
+            box = QSize(80, 60)
+            src = reader.size()
+            if src.isValid() and src.width() > 0 and src.height() > 0:
+                reader.setScaledSize(src.scaled(box, Qt.AspectRatioMode.KeepAspectRatio))
             image = reader.read()
             if not image.isNull():
                 self._signals.ready.emit(self._row, image, self._generation)

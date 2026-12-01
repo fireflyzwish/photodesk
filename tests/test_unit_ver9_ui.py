@@ -329,6 +329,28 @@ def test_group_cross_folder_badge_and_label(tmp_path):
     assert str(a) in item.toolTip(0) and str(b) in item.toolTip(0)
 
 
+def test_inline_thumbs_keep_aspect_ratio(tmp_path):
+    """Портретные превью в карусели не должны растягиваться в 80×60."""
+    from app.views.duplicates import _InlineThumbTask
+
+    p = tmp_path / "portrait.jpg"
+    Image.new("RGB", (60, 100), (40, 90, 140)).save(p)
+
+    class _Signals:
+        def __init__(self):
+            self.ready = self
+            self.image = None
+
+        def emit(self, _row, image, _generation):
+            self.image = image
+
+    signals = _Signals()
+    _InlineThumbTask(signals, 0, str(p), 1).run()
+    assert signals.image is not None
+    assert signals.image.width() < signals.image.height()
+    assert abs(signals.image.width() / signals.image.height() - 0.6) < 0.05
+
+
 def test_crop_guides_width_and_sections():
     from app.views.photo_view import PhotoGraphicsView
 
