@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
+    QSizePolicy,
     QSlider,
     QSplitter,
     QStackedWidget,
@@ -313,8 +314,12 @@ class MainWindowUIMixin(MixinBase):
         header.setSpacing(4)
         self._panel_title = QLabel("Папки")
         self._panel_title.setObjectName("panelHeader")
+        self._panel_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self._panel_title.setMinimumWidth(0)
         header.addWidget(self._panel_title)
         header.addStretch(1)
+        panel_l.addLayout(header)
+
         self.tree_mode_switch = SegmentedToggleToolWidget()
         list_item = SegmentedToggleToolItem()
         list_item.setIcon(list_icon())
@@ -333,8 +338,14 @@ class MainWindowUIMixin(MixinBase):
         self.tree_mode_switch.addWidget("tag", tag_item, lambda: self._set_tree_mode("tag"))
         self.tree_mode_switch.addWidget("rating", rating_item, lambda: self._set_tree_mode("rating"))
         self.tree_mode_switch.setCurrentItem("tree")
-        header.addWidget(self.tree_mode_switch)
-        panel_l.addLayout(header)
+        # отдельная строка: при узкой панели (свежий конфиг AppImage) заголовок
+        # «Стартовая страница» вытеснял переключатель видов за границы панели
+        mode_row = QHBoxLayout()
+        mode_row.setContentsMargins(0, 0, 0, 0)
+        mode_row.setSpacing(4)
+        mode_row.addWidget(self.tree_mode_switch)
+        mode_row.addStretch(1)
+        panel_l.addLayout(mode_row)
 
         self.tree = FolderTree()
         self.tree.setObjectName("folderTree")

@@ -410,6 +410,25 @@ def test_closing_task_queue_keeps_auto_hide():
     assert panel._auto_hide
 
 
+def test_mode_switch_fits_narrow_panel(tmp_path):
+    """Свежий конфиг: узкая панель + длинный заголовок не вытесняют режимы."""
+    from app.main_window import MainWindow
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        win.show()
+        win.resize(1366, 768)
+        win.splitter.setSizes([260, 900])
+        win._panel_title.setText("Стартовая страница")
+        app.processEvents()
+        panel = win.panel_stack.parentWidget()
+        switch = win.tree_mode_switch
+        assert switch.geometry().right() <= panel.width() - 8
+        assert switch.geometry().top() >= win._panel_title.geometry().bottom()
+    finally:
+        win.close()
+
+
 def test_switching_back_from_tag_restores_full_folder_tree(tmp_path):
     from app.main_window import MainWindow
 
