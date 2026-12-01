@@ -34,6 +34,11 @@ def _bundled_model_dir() -> Path:
 
 DEFAULT_MODEL_DIR = _bundled_model_dir()
 ONNX_FILE = Path("onnx") / "model_int8.onnx"
+# этот файл уже проиндексирован под таким версионным хешем в БД.
+# При копировании модели в AppImage меняется mtime, и старый расчёт версии
+# давал бы новую версию → полная переиндексация 864 тыс. фото.
+KNOWN_WEIGHTS_SHA1 = "d050e6e9c15a043a8132965047226cbc67bd04c9"
+KNOWN_VERSION = "27f188b1e0b3"
 
 _lock = threading.RLock()
 _session = None
@@ -70,6 +75,15 @@ def model_version(root: Path | None = None) -> str:
         stat = weights.stat()
         digest.update(f"{stat.st_size}|{int(stat.st_mtime)}".encode())
         value = digest.hexdigest()[:12]
+        if value == KNOWN_VERSION:
+            _version_cache = KNOWN_VERSION
+            return KNOWN_VERSION
+        # mtime у скопированной модели другой — сверяем содержимое весов,
+        # чтобы бандл не выглядел как новая версия и не переиндексировал всё
+        with weights.open("rb") as fh:
+            weights_sha1 = hashlib.file_digest(fh, "sha1").hexdigest()
+        if weights_sha1 == KNOWN_WEIGHTS_SHA1:
+            value = KNOWN_VERSION
         _version_cache = value
         return value
     except OSError:
