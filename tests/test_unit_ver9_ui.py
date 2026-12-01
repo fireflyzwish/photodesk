@@ -135,6 +135,40 @@ def test_three_photos_after_delete_keeps_reference_and_next_duplicate(tmp_path, 
     assert page._viewer._paths[page._viewer._pos] == str(c)
 
 
+def test_delete_last_duplicate_moves_to_next_pair(tmp_path, monkeypatch):
+    a, b, d, e = (tmp_path / f"{n}.jpg" for n in ("a", "b", "d", "e"))
+    for p in (a, b, d, e):
+        Image.new("RGB", (20, 20), (7, 8, 9)).save(p)
+    from app.views.duplicates import _ROLE_PATH
+    from PySide6.QtWidgets import QTreeWidgetItem
+
+    page = _page(tmp_path)
+    groups = [[str(a), str(b)], [str(d), str(e)]]
+    tree = page._groups_exact
+    for paths in groups:
+        item = QTreeWidgetItem(["group", "2"])
+        item.setData(0, _ROLE_PATH, paths)
+        tree.addTopLevelItem(item)
+    tree.setCurrentItem(tree.topLevelItem(0))
+    page._info = {p: {"folder": str(tmp_path), "size": 1, "mtime": 1}
+                  for group in groups for p in group}
+    page._viewer.show_photos(groups[0], 1, str(a), 90.0)
+    page._stack.setCurrentIndex(1)
+
+    monkeypatch.setattr(page, "_delete_checked", lambda **_k: page._prune_tree(tree, {str(b)}))
+    monkeypatch.setattr(page, "_current_group_paths", lambda: set(groups[0]))
+    monkeypatch.setattr(
+        page, "_group_photo_paths",
+        lambda: list(tree.currentItem().data(0, _ROLE_PATH) or ()),
+    )
+    b.unlink()
+
+    page._delete_paths_from_viewer([str(b)])
+    assert page._stack.currentIndex() == 1, "просмотр не должен закрываться"
+    assert set(page._viewer._paths) == {str(d), str(e)}
+    assert tree.currentItem() is tree.topLevelItem(0)
+
+
 def test_compare_mode_has_pair_arrows_around_carousel():
     viewer = InlineViewer()
     try:

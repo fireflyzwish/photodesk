@@ -2129,23 +2129,29 @@ class DuplicatesPage(QWidget):
                 item.widget().hide()
         self._viewer.setFocus()
 
+    def _open_group_row(self, row: int) -> bool:
+        """Открыть пару из строки дерева; True, если переход состоялся."""
+        tree = self._active_groups_tree()
+        if not (0 <= row < tree.topLevelItemCount()):
+            return False
+        tree.setCurrentItem(tree.topLevelItem(row))
+        paths = self._group_photo_paths()
+        if len(paths) < 2:
+            return False
+        similar = self._tabs.currentIndex() == 1
+        reference = self._reference_of(paths, similar)
+        current = paths[1] if paths[0] == reference and len(paths) > 1 else paths[0]
+        similarity = self._pair_pct(reference, current)
+        self._viewer.show_photos(paths, max(0, paths.index(current)), reference, similarity)
+        self._update_pair_navigation()
+        return True
+
     def _open_adjacent_group(self, delta: int):
         """Перейти к следующей/предыдущей паре дубликатов прямо из просмотра."""
         tree = self._active_groups_tree()
         item = tree.currentItem()
         row = tree.indexFromItem(item).row() if item is not None else -1
-        target = row + delta
-        if not (0 <= target < tree.topLevelItemCount()):
-            return
-        tree.setCurrentItem(tree.topLevelItem(target))
-        paths = self._group_photo_paths()
-        if len(paths) < 2:
-            return
-        reference = self._reference_of(paths, self._tabs.currentIndex() == 1)
-        current = paths[1] if paths[0] == reference and len(paths) > 1 else paths[0]
-        similarity = self._pair_pct(reference, current)
-        self._viewer.show_photos(paths, max(0, paths.index(current)), reference, similarity)
-        self._update_pair_navigation()
+        self._open_group_row(row + delta)
 
     def _close_viewer(self):
         self._stack.setCurrentIndex(0)
@@ -2343,10 +2349,13 @@ class DuplicatesPage(QWidget):
         """
         if self.searching:
             return
-        # запоминаем состав группы ДО удаления: после перестройки дерева
-        # текущим может стать уже другой узел
+        # запоминаем состав группы и её строку ДО удаления: после перестройки
+        # дерева текущим может стать уже другой узел
         group_paths = self._group_photo_paths() or list(self._viewer._paths)
         old_reference = self._viewer._reference
+        _tree = self._active_groups_tree()
+        _item = _tree.currentItem()
+        old_row = _tree.indexFromItem(_item).row() if _item is not None else -1
         deleted = set(paths or [])
         allowed = self._current_group_paths()
         self._checked = deleted & allowed
@@ -2358,6 +2367,10 @@ class DuplicatesPage(QWidget):
 
         remaining = [p for p in group_paths if os.path.isfile(p)]
         if len(remaining) < 2:
+            # группа исчерпана: вместо закрытия просмотра переходим на
+            # следующую пару (она оказалась на месте удалённой строки)
+            if self._open_group_row(old_row) or self._open_group_row(max(0, old_row - 1)):
+                return
             self._close_viewer()
             return
         similar = self._tabs.currentIndex() == 1
