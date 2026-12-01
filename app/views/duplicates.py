@@ -311,10 +311,17 @@ class _ComparePanel(QWidget):
         super().__init__(parent)
         self.path: str | None = None
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(6, 6, 6, 6)
-        lay.setSpacing(6)
+        lay.setContentsMargins(6, 4, 6, 4)
+        lay.setSpacing(4)
+        is_reference = title.startswith("Эталон")
         header = QLabel(f"<b>{title}</b>")
         header.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        if is_reference:
+            pal = theme.current()
+            header.setStyleSheet(
+                f"color: {pal['accent']}; border-bottom: 1px solid {pal['accent']}; "
+                "padding-bottom: 3px;"
+            )
         lay.addWidget(header)
         self.view = PhotoGraphicsView()
         lay.addWidget(self.view, 1)
@@ -325,6 +332,7 @@ class _ComparePanel(QWidget):
         lay.addWidget(self.info)
         self.delete_btn = QPushButton("Удалить это фото")
         self.delete_btn.setObjectName("comparePhotoDeleteBtn")
+        self.delete_btn.setFixedHeight(30)
         self.delete_btn.clicked.connect(self._on_delete)
         lay.addWidget(self.delete_btn)
 
@@ -450,6 +458,10 @@ class InlineViewer(QWidget):
         lay.addWidget(self._view, 1)
 
         self._compare = QSplitter(Qt.Orientation.Horizontal)
+        self._compare.setHandleWidth(6)
+        self._compare.setStyleSheet(
+            f"QSplitter::handle:horizontal {{ background: {theme.current()['btn_border']}; }}"
+        )
         self._ref_panel = _ComparePanel("Эталонное фото")
         self._dup_panel = _ComparePanel("Выбранный дубликат")
         self._ref_panel.deleteRequested.connect(
@@ -576,35 +588,39 @@ class InlineViewer(QWidget):
                 " &nbsp;·&nbsp; <span style='color:#ffc857;font-weight:bold'>"
                 f"{self._similarity:.1f} %</span>"
             )
-        if label is not None:
-            # имя должно гарантированно помещаться в одну строку вместе с %;
-            # метрики берём жирными — в подписи имя выделено <b>
-            font = label.font()
-            font.setBold(True)
-            from PySide6.QtGui import QFontMetrics
-
-            fm = QFontMetrics(font)
-            available = max(60, label.width() - 16)
-            reserved = QFontMetrics(label.font()).horizontalAdvance(pct_plain) + 12 if pct_plain else 0
-            name = fm.elidedText(
-                name, Qt.TextElideMode.ElideMiddle, max(20, available - reserved)
-            )
-            # путь к папке усекаем слева: конец (ближайшие папки) важнее начала
-            folder = fm.elidedText(
-                os.path.dirname(path), Qt.TextElideMode.ElideLeft, available
-            )
-        else:
-            folder = os.path.dirname(path)
+        folder_path = os.path.dirname(path)
         cross = len({
             os.path.dirname(p) for p in getattr(self, "_paths", ()) if p
         }) > 1
-        folder_text = f"↔ {folder}" if cross else folder
+        if label is not None:
+            # имя должно гарантированно помещаться в одну строку вместе с %;
+            # метрики берём жирными — в подписи имя выделено <b>
+            from PySide6.QtGui import QFontMetrics
+
+            bold = label.font()
+            bold.setBold(True)
+            fm_bold = QFontMetrics(bold)
+            plain = QFontMetrics(label.font())
+            available = max(60, label.width() - 16)
+            reserved = plain.horizontalAdvance(pct_plain) + 12 if pct_plain else 0
+            name = fm_bold.elidedText(
+                name, Qt.TextElideMode.ElideMiddle, max(20, available - reserved)
+            )
+            # путь на отдельной строке: усекаем по середине, полный путь — в тултипе
+            meta = f"{size} · {res}"
+            folder_raw = f"↔ {folder_path}" if cross else folder_path
+            folder = plain.elidedText(
+                folder_raw, Qt.TextElideMode.ElideMiddle, available
+            )
+            label.setToolTip(f"{path}\n{meta}")
+        else:
+            folder = f"↔ {folder_path}" if cross else folder_path
         folder_color = "#ffc857" if cross else "#7d8794"
         return (
             f"<b>{html.escape(name)}</b>{pct}<br>"
             f"<span style='color:#9aa4b2'>{html.escape(size)} &nbsp;·&nbsp; "
             f"{html.escape(res)}</span><br>"
-            f"<span style='color:{folder_color}'>{html.escape(folder_text)}</span>"
+            f"<span style='color:{folder_color}'>{html.escape(folder)}</span>"
         )
 
     def _show_current(self):

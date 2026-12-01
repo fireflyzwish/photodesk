@@ -544,8 +544,9 @@ def test_compare_caption_elides_long_name_to_one_line(tmp_path):
     assert "…" in text
     assert text.count("<br>") == 2
     assert "99.4 %" in text
-    assert "test_compare_caption_elides_lo0" in text
     assert "↔" in text and "#ffc857" in text
+    assert str(tmp_path) in label.toolTip(), "полный путь должен быть в тултипе"
+    assert "…" in text and tmp_path.name[-10:] in text
     viewer.deleteLater()
     label.deleteLater()
 
