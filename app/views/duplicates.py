@@ -1555,9 +1555,12 @@ class DuplicatesPage(QWidget):
         return info.get("mtime", 0) if info else 0
 
     def _ensure_info(self, groups):
+        from app.duplicates_util import fill_missing_dimensions
+
         need = [p for g in groups for p in g if p not in self._info]
         if need:
             self._info.update(self.catalog.photo_infos(need))
+        fill_missing_dimensions(self.catalog, self._info, [p for g in groups for p in g])
 
     @staticmethod
     def _group_folder_label(paths: list[str], info: dict) -> str:

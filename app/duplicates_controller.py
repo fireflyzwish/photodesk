@@ -162,34 +162,11 @@ class DuplicatesController(QObject):
         need = [p for g in groups for p in g if p not in self._info]
         if need:
             self._info.update(self.catalog.photo_infos(need))
-        # разрешение может отсутствовать и у файлов, которые уже были в
-        # self._info с прошлого поиска: проверяем все пути групп, а не только
-        # впервые добавленные
-        for group in groups:
-            for p in group:
-                info = self._info.get(p)
-                if info is None or info.get("width"):
-                    continue
-                try:
-                    from PIL import Image
+        from app.duplicates_util import fill_missing_dimensions
 
-                    with Image.open(p) as im:
-                        w, h = im.size
-                except Exception:
-                    # PIL не понимает часть форматов — пробуем Qt-читатель
-                    try:
-                        from PySide6.QtGui import QImageReader
-
-                        size = QImageReader(p).size()
-                        if not size.isValid():
-                            continue
-                        w, h = size.width(), size.height()
-                    except Exception:
-                        logger.debug("не удалось прочитать разрешение: %s", p, exc_info=True)
-                        continue
-                info["width"] = w
-                info["height"] = h
-                self.catalog.update_photo_dimensions(p, w, h)
+        fill_missing_dimensions(
+            self.catalog, self._info, [p for g in groups for p in g]
+        )
 
     @staticmethod
     def _group_folder_label(paths: list[str], info: dict[str, dict]) -> str:

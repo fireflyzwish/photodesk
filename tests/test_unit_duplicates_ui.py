@@ -319,6 +319,13 @@ def test_ensure_info_fills_missing_dimensions_for_cached_photo(tmp_path):
     assert ctrl._info[str(p)]["height"] == 77
     assert cat.photo_infos([str(p)])[str(p)]["width"] == 123
 
+    # страница дубликатов использует свой _ensure_info — он тоже должен
+    # догружать разрешение, даже если запись уже была в кэше без него
+    page = DuplicatesPage(cat, str(tmp_path / "thumbs2"))
+    page._info[str(p)] = {"path": str(p), "folder": str(tmp_path), "size": 1, "mtime": 1}
+    page._ensure_info([[str(p)]])
+    assert page._info[str(p)]["width"] == 123
+
 
 def test_exact_phase_emits_partial_results(tmp_path, monkeypatch):
     """Точные дубликаты должны отдаваться по ходу хеширования, а не в конце."""

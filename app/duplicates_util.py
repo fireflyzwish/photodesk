@@ -1,8 +1,51 @@
 """Вспомогательные чистые функции для поиска дубликатов."""
 
+from __future__ import annotations
+
+import logging
+
+logger = logging.getLogger(__name__)
+
 
 def pair_key(a: str, b: str) -> tuple[str, str]:
     return (a, b) if a <= b else (b, a)
+
+
+def fill_missing_dimensions(catalog, info: dict[str, dict], paths: list[str]) -> int:
+    """Догрузить разрешение для фото, у которых оно не записано в каталоге.
+
+    Старые записи и группы из кэша могут приходить без width/height; читаем
+    только заголовок файла (без полной декодировки) и сохраняем результат.
+    """
+    filled = 0
+    for path in paths:
+        row = info.get(path)
+        if row is None or row.get("width"):
+            continue
+        try:
+            from PIL import Image
+
+            with Image.open(path) as image:
+                width, height = image.size
+        except Exception:
+            try:
+                from PySide6.QtGui import QImageReader
+
+                size = QImageReader(path).size()
+                if not size.isValid():
+                    continue
+                width, height = size.width(), size.height()
+            except Exception:
+                logger.debug("не удалось прочитать разрешение: %s", path, exc_info=True)
+                continue
+        row["width"] = width
+        row["height"] = height
+        try:
+            catalog.update_photo_dimensions(path, width, height)
+        except Exception:
+            logger.debug("не удалось сохранить разрешение: %s", path, exc_info=True)
+        filled += 1
+    return filled
 
 
 def plural_folders(n: int) -> str:
