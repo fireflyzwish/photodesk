@@ -24,14 +24,34 @@ The default startup page is empty; enable `view/startup_page=last_folder` in
 
 ## Build on Debian/Ubuntu
 
+Install system libraries once:
+
 ```bash
 sudo apt update
 sudo apt install -y python3 python3-venv python3-pip libgl1 libglib2.0-0 libxcb-cursor0
-chmod +x build_debian.sh
-./build_debian.sh
 ```
 
-The executable will be at `dist/PhotoDesk/PhotoDesk`.
+To get a single portable file (`PhotoDesk-x86_64.AppImage`):
+
+```bash
+python3 -m pip install --upgrade pip
+python3 -m pip install -r requirements.txt -r requirements-cv.txt
+python3 -m pip install pyinstaller huggingface_hub Pillow
+chmod +x tools/build_appimage.sh
+./tools/build_appimage.sh
+```
+
+The DINOv2 model (~24 МБ) is downloaded automatically to `.model-cache`
+and embedded into the AppImage; search still works without it (graceful
+degradation). `run_ver9.sh` remains the fastest way to run from source.
+
+## Build for Windows
+
+A ready-to-use GitHub Actions workflow builds `PhotoDesk.exe` on a Windows
+runner: `.github/workflows/build-windows.yml`. Push a `v*` tag or run the
+workflow manually, then download the `PhotoDesk-windows` artifact. Local
+cross-compilation from Linux is not supported by PyInstaller; Wine is not
+a reliable substitute. The Windows exe bundles the DINOv2 model too.
 
 ## Architecture
 

@@ -1,0 +1,43 @@
+name: Build Windows exe
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -r requirements-cv.txt
+          python -m pip install pyinstaller huggingface_hub
+
+      - name: Download DINOv2 model
+        run: python tools/download_model.py
+
+      - name: Build one-file exe
+        run: |
+          python -m PyInstaller --noconfirm --clean --onefile --windowed `
+            --name PhotoDesk --icon app_icon.ico `
+            --hidden-import onnxruntime --hidden-import cv2 `
+            --hidden-import hnswlib --hidden-import faiss `
+            --hidden-import qfluentwidgets `
+            --add-data ".model-cache/candidates/dinov2-small-int8;.model-cache/candidates/dinov2-small-int8" `
+            main.py
+
+      - name: Upload exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhotoDesk-windows
+          path: dist/PhotoDesk.exe
+          if-no-files-found: error

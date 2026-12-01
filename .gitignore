@@ -21,7 +21,13 @@ photodesk.log
 # Build
 dist/
 build/
+AppDir/
 *.spec.bak
+*.AppImage
+appimagetool*
+
+# Local test artifacts
+_worker_shutdown_data/
 
 # OS
 .DS_Store

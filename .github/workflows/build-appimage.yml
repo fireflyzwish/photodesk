@@ -1,0 +1,33 @@
+name: Build AppImage (Debian/Ubuntu)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -r requirements-cv.txt
+          python -m pip install pyinstaller huggingface_hub Pillow
+
+      - name: Build AppImage
+        run: bash tools/build_appimage.sh
+
+      - name: Upload AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhotoDesk-linux-x86_64
+          path: PhotoDesk-x86_64.AppImage
+          if-no-files-found: error

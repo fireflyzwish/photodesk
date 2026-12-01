@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import sys
 import threading
 from pathlib import Path
 
@@ -20,9 +21,18 @@ logger = logging.getLogger(__name__)
 SPACE = "dinov2_small"
 DIM = 384
 MODEL_ID = "onnx-community/dinov2-small-ONNX"
-DEFAULT_MODEL_DIR = (
-    Path(__file__).resolve().parent.parent / ".model-cache" / "candidates" / "dinov2-small-int8"
-)
+def _bundled_model_dir() -> Path:
+    """Каталог модели внутри PyInstaller-бандла (_MEIPASS/_internal)."""
+    base = getattr(sys, "_MEIPASS", None)
+    if base:
+        return Path(base) / ".model-cache" / "candidates" / "dinov2-small-int8"
+    return (
+        Path(__file__).resolve().parent.parent
+        / ".model-cache" / "candidates" / "dinov2-small-int8"
+    )
+
+
+DEFAULT_MODEL_DIR = _bundled_model_dir()
 ONNX_FILE = Path("onnx") / "model_int8.onnx"
 
 _lock = threading.RLock()
