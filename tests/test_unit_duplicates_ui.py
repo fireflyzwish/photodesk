@@ -299,6 +299,27 @@ def _fake_snap(paths):
     )
 
 
+def test_ensure_info_fills_missing_dimensions_for_cached_photo(tmp_path):
+    """Разрешение подгружается даже для файлов, уже бывших в _info без него."""
+    from PIL import Image
+
+    p = tmp_path / "a.jpg"
+    Image.new("RGB", (123, 77), (10, 20, 30)).save(p)
+    cat = Catalog(tmp_path / "c.db")
+    cat.upsert_photos([{
+        "path": str(p), "folder": str(tmp_path), "name": p.name,
+        "size": 1, "mtime": 1,
+    }])
+    ctrl = DuplicatesController(cat, str(tmp_path / "thumbs"))
+    ctrl._info[str(p)] = {"path": str(p), "folder": str(tmp_path), "size": 1, "mtime": 1}
+
+    ctrl._ensure_info([[str(p)]])
+
+    assert ctrl._info[str(p)]["width"] == 123
+    assert ctrl._info[str(p)]["height"] == 77
+    assert cat.photo_infos([str(p)])[str(p)]["width"] == 123
+
+
 def test_exact_phase_emits_partial_results(tmp_path, monkeypatch):
     """Точные дубликаты должны отдаваться по ходу хеширования, а не в конце."""
     from app import duplicates_controller as dc
