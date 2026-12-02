@@ -112,14 +112,16 @@ def _load(path: Path | None = None) -> None:
 
 def encode_images(images: list[Image.Image], path: Path | None = None) -> list[SiglipResult]:
     """Батчевый инференс: L2-эмбеддинг + вероятности 5 классов."""
-    import numpy as np
-    import torch
-
     if not images:
         return []
     with _lock:
+        # сначала проверяем модель: при её отсутствии зависимые библиотеки
+        # вообще не должны импортироваться (graceful degradation)
         _load(path)
         try:
+            import numpy as np
+            import torch
+
             inputs = _processor(images=images, return_tensors="pt")
             with torch.inference_mode():
                 outputs = _model(**inputs)
