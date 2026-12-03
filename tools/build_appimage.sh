@@ -52,6 +52,12 @@ cp "$APPDIR/PhotoDesk.desktop" "$APPDIR/usr/share/applications/PhotoDesk.desktop
 cat > "$APPDIR/AppRun" <<'RUN'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
+# PyInstaller внутри AppImage иногда теряет путь к Qt-плагинам: задаём явно,
+# иначе Qt не находит ни wayland, ни xcb и приложение выходит сразу.
+PLUGINS="$HERE/usr/bin/_internal/PySide6/Qt/plugins/platforms"
+if [ -d "$PLUGINS" ]; then
+    export QT_QPA_PLATFORM_PLUGIN_PATH="$PLUGINS"
+fi
 exec "$HERE/usr/bin/PhotoDesk" "$@"
 RUN
 chmod +x "$APPDIR/AppRun"
