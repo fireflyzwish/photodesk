@@ -41,3 +41,14 @@ def branch_name() -> str:
 
 
 APP_TITLE = f"PhotoDesk · {commit_tag()} [{branch_name()}]"
+
+
+def about_text() -> str:
+    """Текст диалога «Справка → О программе»."""
+    return (
+        f"PhotoDesk {APP_VERSION}\n"
+        f"Сборка: {commit_tag()}\n"
+        f"Дата: {RELEASE_DATE}\n\n"
+        "Менеджер фотографий с тегами, оценками, поиском дубликатов "
+        "и редактированием."
+    )
