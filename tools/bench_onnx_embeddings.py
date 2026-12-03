@@ -85,14 +85,22 @@ def embed(session, cfg, output, path: Path) -> np.ndarray:
     return vector
 
 
-def collect_synthetic_pairs(db: Path, limit: int = 200):
-    """Позитив — то же фото с кадрированием/ресайзом; негатив — случайные фото."""
+def collect_synthetic_pairs(db: Path, limit: int = 200, path_prefix: str | None = None):
+    """Позитив — то же фото с кадрированием/ресайзом; негатив — случайные фото.
+
+    ``path_prefix`` ограничивает выборку одним каталогом; без него берутся
+    любые доступные файлы из каталога.
+    """
     cat = sqlite3.connect(db / "catalog.db")
-    # Берём только реально смонтированные локальные папки (остальное — /media,
-    # который в этом запуске отсутствует)
-    all_paths = [r[0] for r in cat.execute(
-        "SELECT path FROM photos WHERE path LIKE '/home/developer/%' LIMIT 200000"
-    )]
+    if path_prefix:
+        prefix = str(path_prefix).rstrip("/\\") + "/%"
+        all_paths = [r[0] for r in cat.execute(
+            "SELECT path FROM photos WHERE path LIKE ? LIMIT 200000", (prefix,)
+        )]
+    else:
+        all_paths = [r[0] for r in cat.execute(
+            "SELECT path FROM photos LIMIT 200000"
+        )]
     cat.close()
     if len(all_paths) < 100:  # чистая БД после сброса — фото прямо с диска
         root = Path.home() / "Изображения"
@@ -176,9 +184,13 @@ def main():
     ap.add_argument("--pairs", type=int, default=300)
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--synthetic", action="store_true")
+    ap.add_argument("--path-prefix", default=None,
+                    help="ограничить выборку фото одним каталогом (например, /home/user/Photos)")
     args = ap.parse_args()
     if args.synthetic:
-        pairs_pos, pairs_neg = collect_synthetic_pairs(Path(args.db), args.pairs)
+        pairs_pos, pairs_neg = collect_synthetic_pairs(
+            Path(args.db), args.pairs, args.path_prefix
+        )
     else:
         pairs_pos, pairs_neg = collect_pairs(Path(args.db), args.pairs * 2)
     paths = []

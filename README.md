@@ -1,6 +1,13 @@
-# PhotoDesk (Debian port)
+# PhotoDesk 0.9
 
-Photo manager with tagging, file-type filtering, photo editing, video playback and duplicate search.
+Photo manager for Debian/Ubuntu: tagging, 1–10 star ratings, file-type
+filtering, photo editing, video playback and duplicate search (exact copies
+plus visually similar images with DINOv2).
+
+Licensed under the [MIT license](LICENSE). Binary bundles include third-party
+components — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (notably
+`qfluentwidgets` is GPLv3, so distributing the binary requires GPLv3
+compliance).
 
 ## Run from source
 
