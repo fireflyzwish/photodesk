@@ -245,5 +245,8 @@
   "ui_cc91c1243de9": "Scan mode:",
   "ui_4a367130141f": "Don't scan.",
   "ui_957b62b43cb8": "Remove the files from the PhotoDesk database?\nThe files on the disk will remain intact.",
-  "ui_60271c153530": "This folder has already been added."
+  "ui_60271c153530": "This folder has already been added.",
+  "ram_presets": "Budget presets:",
+  "custom_value": "Custom value:",
+  "mb": "MB"
 }

@@ -16,7 +16,7 @@ from PySide6.QtGui import QPixmap
 logger = logging.getLogger(__name__)
 
 MIN_BUDGET_MB = 64
-MAX_BUDGET_MB = 1024
+MAX_BUDGET_MB = 8192
 DEFAULT_BUDGET_MB = 150
 
 

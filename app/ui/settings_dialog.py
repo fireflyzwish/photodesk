@@ -565,6 +565,22 @@ def open_settings(host) -> None:
     ram_spin.setObjectName("thumbRamBudget")
     ram_spin.setRange(MIN_BUDGET_MB, MAX_BUDGET_MB)
     ram_spin.setValue(host._thumb_ram_budget())
+
+    # четыре предустановки + пятое поле ручного ввода (сам spinbox ниже)
+    ram_presets = (1024, 2048, 3072, 4096)
+    ram_preset_combo = QComboBox()
+    ram_preset_combo.setObjectName("thumbRamPresets")
+    for value in ram_presets:
+        ram_preset_combo.addItem(f"{value} {t('mb', 'МБ')}", value)
+    ram_preset_combo.addItem(t("custom_value", "Своё значение:"), 0)
+    preset_index = ram_presets.index(ram_spin.value()) if ram_spin.value() in ram_presets else len(ram_presets)
+    ram_preset_combo.setCurrentIndex(preset_index)
+    def _on_ram_preset(index):
+        value = ram_preset_combo.itemData(index)
+        if value:
+            ram_spin.setValue(int(value))
+    ram_preset_combo.currentIndexChanged.connect(_on_ram_preset)
+    form_row(limits_form, t("ram_presets", "Предустановки бюджета:"), ram_preset_combo)
     form_row(limits_form, t("thumb_budget", "Бюджет миниатюр в RAM (МБ):"), ram_spin)
 
     features_size_spin = QSpinBox()
@@ -621,7 +637,7 @@ def open_settings(host) -> None:
         (rebuild_ml_btn, "tip_rebuild_ml"),
         (host._cache_rb_current, "tip_prefetch_scope"), (host._cache_rb_custom, "tip_prefetch_scope"),
         (count_spin, "tip_prefetch_count"), (prefetch_spin, "tip_prefetch_count"),
-        (ram_spin, "tip_thumb_budget"), (features_size_spin, "tip_feature_cache"),
+        (ram_preset_combo, "tip_thumb_budget"), (ram_spin, "tip_thumb_budget"), (features_size_spin, "tip_feature_cache"),
         (video_pct_spin, "tip_video_preview"),
     )
     for widget, key in tips:
