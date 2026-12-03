@@ -45,6 +45,7 @@ from app import theme
 from app.config import as_int
 from app.coordinators_maintenance import _MenuJobThread
 from app.hashservice import HashService
+from app.i18n import t
 from app.library_controller import LibraryController
 from app.mixins_base import MixinBase
 from app.models import PhotoListModel
@@ -62,7 +63,7 @@ logger = logging.getLogger(__name__)
 class MainWindowUIMixin(MixinBase):
     def _show_integrity_warning(self, result: str):
         QMessageBox.warning(
-            self, "Проверка базы данных",
+            self, t('ui_69a6684a1e47', "Проверка базы данных"),
             f"Обнаружена проблема целостности БД: {result}\n\n"
             "Рекомендуется восстановить из бэкапа (Сервис → Инструменты).",
             QMessageBox.StandardButton.Ok,
@@ -128,15 +129,15 @@ class MainWindowUIMixin(MixinBase):
         bar = self.menuBar()
 
         file_menu = bar.addMenu("Файл")
-        open_act = QAction("Открыть папку…", self)
+        open_act = QAction(t('ui_d149582cec59', "Открыть папку…"), self)
         open_act.triggered.connect(self._open_folder_dialog)
         file_menu.addAction(open_act)
         file_menu.addSeparator()
-        del_act = QAction("Удалить выбранное", self)
+        del_act = QAction(t('ui_81fe5bce7000', "Удалить выбранное"), self)
         del_act.triggered.connect(self._delete_selected)
         file_menu.addAction(del_act)
         file_menu.addSeparator()
-        exit_act = QAction("Выход", self)
+        exit_act = QAction(t('ui_c42457057d1a', "Выход"), self)
         exit_act.triggered.connect(self.close)
         file_menu.addAction(exit_act)
 
@@ -144,7 +145,7 @@ class MainWindowUIMixin(MixinBase):
         self._view_menu = bar.addMenu("Вид")
 
         # вместо клавиши F11: полноэкранный режим доступен из меню
-        fullscreen_act = QAction("Полноэкранный просмотр", self)
+        fullscreen_act = QAction(t('ui_014461c4a327', "Полноэкранный просмотр"), self)
         fullscreen_act.triggered.connect(lambda: self.photo_page._toggle_fullscreen())
         self._view_menu.addAction(fullscreen_act)
         self._view_menu.addSeparator()
@@ -162,8 +163,8 @@ class MainWindowUIMixin(MixinBase):
 
         files_menu.addSeparator()
         self._sort_dir_group = QActionGroup(self)
-        self._sort_asc_act = QAction("По возрастанию", self, checkable=True)
-        self._sort_desc_act = QAction("По убыванию", self, checkable=True)
+        self._sort_asc_act = QAction(t('ui_a67f9c288678', "По возрастанию"), self, checkable=True)
+        self._sort_desc_act = QAction(t('ui_e13ca2f9c43f', "По убыванию"), self, checkable=True)
         self._sort_asc_act.setChecked(True)
         self._sort_dir_group.addAction(self._sort_asc_act)
         self._sort_dir_group.addAction(self._sort_desc_act)
@@ -192,8 +193,8 @@ class MainWindowUIMixin(MixinBase):
 
         folders_menu.addSeparator()
         self._folder_dir_group = QActionGroup(self)
-        self._folder_asc_act = QAction("По возрастанию", self, checkable=True)
-        self._folder_desc_act = QAction("По убыванию", self, checkable=True)
+        self._folder_asc_act = QAction(t('ui_a67f9c288678', "По возрастанию"), self, checkable=True)
+        self._folder_desc_act = QAction(t('ui_e13ca2f9c43f', "По убыванию"), self, checkable=True)
         self._folder_asc_act.setChecked(True)
         self._folder_dir_group.addAction(self._folder_asc_act)
         self._folder_dir_group.addAction(self._folder_desc_act)
@@ -229,71 +230,71 @@ class MainWindowUIMixin(MixinBase):
         service_menu = bar.addMenu("Сервис")
 
         # --- Настройки ---
-        settings_act = QAction("Настройки…", self)
-        settings_act.setStatusTip("Общие настройки приложения")
+        settings_act = QAction(t('ui_9d861982b098', "Настройки…"), self)
+        settings_act.setStatusTip(t('ui_399333bd1a08', "Общие настройки приложения"))
         settings_act.triggered.connect(self._open_settings)
         service_menu.addAction(settings_act)
 
         # --- Инструменты ---
         tools_menu = service_menu.addMenu("Инструменты")
-        self._dup_act = QAction("Поиск дубликатов", self)
+        self._dup_act = QAction(t('ui_3e4348aa06a6', "Поиск дубликатов"), self)
         self._dup_act.setStatusTip(
-            "Найти одинаковые и похожие фото по библиотеке или текущей папке"
+            t('ui_711ec825e929', "Найти одинаковые и похожие фото по библиотеке или текущей папке")
         )
         self._dup_act.triggered.connect(self._open_duplicates)
         tools_menu.addAction(self._dup_act)
 
-        cleanup_act = QAction("Удаление пустых директорий…", self)
+        cleanup_act = QAction(t('ui_ccc2a98d1bab', "Удаление пустых директорий…"), self)
         cleanup_act.setStatusTip(
-            "Найти и удалить пустые папки внутри отслеживаемых корней"
+            t('ui_99a9f078fda8', "Найти и удалить пустые папки внутри отслеживаемых корней")
         )
         cleanup_act.triggered.connect(self._cleanup_empty_dirs)
         tools_menu.addAction(cleanup_act)
 
         tools_menu.addSeparator()
-        cache_act = QAction("Очистить кэш миниатюр…", self)
-        cache_act.setStatusTip("Удалить старые миниатюры, если кэш превышает лимит")
+        cache_act = QAction(t('ui_bbfe58414003', "Очистить кэш миниатюр…"), self)
+        cache_act.setStatusTip(t('ui_d63d471adfc1', "Удалить старые миниатюры, если кэш превышает лимит"))
         cache_act.triggered.connect(self._enforce_thumb_cache_limit)
         tools_menu.addAction(cache_act)
 
-        ml_errors_act = QAction("Ошибки ML-индексации…", self)
+        ml_errors_act = QAction(t('ui_e7c125c3cf10', "Ошибки ML-индексации…"), self)
         ml_errors_act.setStatusTip(
-            "Файлы, которые не удалось превратить в ML-векторы, и причины"
+            t('ui_97560f5edad1', "Файлы, которые не удалось превратить в ML-векторы, и причины")
         )
         ml_errors_act.triggered.connect(self._open_ml_errors)
         tools_menu.addAction(ml_errors_act)
 
         tools_menu.addSeparator()
-        compress_act = QAction("Сжать старые миниатюры (WebP)", self)
+        compress_act = QAction(t('ui_de377f1123b3', "Сжать старые миниатюры (WebP)"), self)
         compress_act.triggered.connect(self._compress_old_thumbs)
         tools_menu.addAction(compress_act)
 
         tools_menu.addSeparator()
-        backup_act = QAction("Создать бэкап БД сейчас", self)
-        backup_act.setStatusTip("Создать резервную копию catalog.db и similarity.db")
+        backup_act = QAction(t('ui_575f9cb05ccd', "Создать бэкап БД сейчас"), self)
+        backup_act.setStatusTip(t('ui_83d4e964842a', "Создать резервную копию catalog.db и similarity.db"))
         backup_act.triggered.connect(self._backup_now)
         tools_menu.addAction(backup_act)
 
-        restore_act = QAction("Восстановить из бэкапа…", self)
-        restore_act.setStatusTip("Восстановить БД из файла бэкапа (требуется перезапуск)")
+        restore_act = QAction(t('ui_dffdb9ce0e31', "Восстановить из бэкапа…"), self)
+        restore_act.setStatusTip(t('ui_f454f4baed65', "Восстановить БД из файла бэкапа (требуется перезапуск)"))
         restore_act.triggered.connect(self._restore_backup)
         tools_menu.addAction(restore_act)
 
         # --- Менеджер папок ---
-        fm_act = QAction("Менеджер папок…", self)
-        fm_act.setStatusTip("Режимы сканирования папок (как в Picasa Folder Manager)")
+        fm_act = QAction(t('ui_ad28088187da', "Менеджер папок…"), self)
+        fm_act.setStatusTip(t('ui_a8b68a94889f', "Режимы сканирования папок (как в Picasa Folder Manager)"))
         fm_act.triggered.connect(self._open_folder_manager)
         service_menu.addAction(fm_act)
 
         # --- Менеджер тегов ---
-        tags_act = QAction("Менеджер тегов…", self)
-        tags_act.setStatusTip("Управление тегами (создание, переименование, удаление)")
+        tags_act = QAction(t('ui_ea52fbd7834b', "Менеджер тегов…"), self)
+        tags_act.setStatusTip(t('ui_4821d072a119', "Управление тегами (создание, переименование, удаление)"))
         tags_act.triggered.connect(self._tags_or_tag_manager)
         service_menu.addAction(tags_act)
         self._tag_manager_act = tags_act
 
         help_menu = bar.addMenu("Справка")
-        about_act = QAction("О программе", self)
+        about_act = QAction(t('ui_3da0b9ef719f', "О программе"), self)
         about_act.triggered.connect(self._show_about)
         help_menu.addAction(about_act)
     def _build_ui(self):
@@ -312,7 +313,7 @@ class MainWindowUIMixin(MixinBase):
 
         header = QHBoxLayout()
         header.setSpacing(4)
-        self._panel_title = QLabel("Папки")
+        self._panel_title = QLabel(t('ui_38ee4ea3f9e8', "Папки"))
         self._panel_title.setObjectName("panelHeader")
         self._panel_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self._panel_title.setMinimumWidth(0)
@@ -323,16 +324,16 @@ class MainWindowUIMixin(MixinBase):
         self.tree_mode_switch = SegmentedToggleToolWidget()
         list_item = SegmentedToggleToolItem()
         list_item.setIcon(list_icon())
-        list_item.setToolTip("Список папок")
+        list_item.setToolTip(t('ui_74346635c746', "Список папок"))
         tree_item = SegmentedToggleToolItem()
         tree_item.setIcon(tree_icon())
-        tree_item.setToolTip("Древо папок")
+        tree_item.setToolTip(t('ui_a8a1d7fbd28e', "Древо папок"))
         tag_item = SegmentedToggleToolItem()
         tag_item.setIcon(tag_icon())
-        tag_item.setToolTip("Теги")
+        tag_item.setToolTip(t('ui_5e52520af44e', "Теги"))
         rating_item = SegmentedToggleToolItem()
         rating_item.setIcon(rating_icon())
-        rating_item.setToolTip("Оценённые фото")
+        rating_item.setToolTip(t('ui_4fc3f5b6a6f7', "Оценённые фото"))
         self.tree_mode_switch.addWidget("list", list_item, lambda: self._set_tree_mode("list"))
         self.tree_mode_switch.addWidget("tree", tree_item, lambda: self._set_tree_mode("tree"))
         self.tree_mode_switch.addWidget("tag", tag_item, lambda: self._set_tree_mode("tag"))
@@ -380,11 +381,11 @@ class MainWindowUIMixin(MixinBase):
         self.size_slider.setValue(1)
         self.size_slider.setTickPosition(QSlider.TickPosition.TicksBelow)
         self.size_slider.setFixedWidth(110)
-        self.size_slider.setToolTip("Размер эскизов")
+        self.size_slider.setToolTip(t('ui_0526c3eea05d', "Размер эскизов"))
         toolbar_l.addWidget(self.size_slider)
         self.search = LineEdit()
         self.search.setAccessibleName("Поиск фото")
-        self.search.setPlaceholderText("Поиск по имени файла или папке…")
+        self.search.setPlaceholderText(t('ui_9fbeb9103feb', "Поиск по имени файла или папке…"))
         self.search.setClearButtonEnabled(True)
         # поиск — с паузой после ввода: на большой базе каждый символ запускал бы
         # запрос; очистка поля применяется сразу
@@ -414,7 +415,7 @@ class MainWindowUIMixin(MixinBase):
         self.empty = QWidget()
         self.empty.setObjectName("emptyPage")
         empty_l = QVBoxLayout(self.empty)
-        hint = QLabel("Откройте папку (Файл → Открыть папку…)\nили перетащите её в окно")
+        hint = QLabel(t('ui_ecb7c6a5595c', "Откройте папку (Файл → Открыть папку…)\nили перетащите её в окно"))
         hint.setObjectName("emptyHint")
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty_l.addWidget(hint)
@@ -438,7 +439,7 @@ class MainWindowUIMixin(MixinBase):
         self.pages.addWidget(library_page)
 
         self.setCentralWidget(self.pages)
-        self.setStatusTip("Готово")
+        self.setStatusTip(t('ui_398c7d4f7b0d', "Готово"))
 
         self.model = PhotoListModel(self.thumbs_dir, budget_mb=self._thumb_ram_budget())
         self.model.catalog = self.catalog
@@ -600,11 +601,11 @@ class MainWindowUIMixin(MixinBase):
         self.tree.setMode(mode)
         self.panel_stack.setCurrentWidget(self.tree)
         if mode == "rating":
-            self._panel_title.setText("Оценённые фото")
+            self._panel_title.setText(t('ui_4fc3f5b6a6f7', "Оценённые фото"))
         elif mode == "tag":
-            self._panel_title.setText("Папки с тегами")
+            self._panel_title.setText(t('ui_879e94c01620', "Папки с тегами"))
         else:
-            self._panel_title.setText("Папки")
+            self._panel_title.setText(t('ui_38ee4ea3f9e8', "Папки"))
         if mode in ("rating", "tag"):
             self._rebuild_tree()
             if mode == "rating":

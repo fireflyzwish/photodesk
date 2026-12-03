@@ -72,6 +72,7 @@ from app.hashing import (
     dhash_file,
     similarity_pct,
 )
+from app.i18n import t
 from app.imaging import human_size, process_image
 from app.models import ROW_PHOTO, PhotoListModel
 from app.paths import is_under as _is_within
@@ -172,7 +173,7 @@ class ImageCompareDialog(QDialog):
         parent=None, inliers: int | None = None, similarity: float | None = None,
     ):
         super().__init__(parent)
-        self.setWindowTitle("Визуальное сравнение изображений")
+        self.setWindowTitle(t('ui_00b4759261db', "Визуальное сравнение изображений"))
         self.resize(1000, 650)
         self.setMinimumSize(800, 500)
         self.ref_path = ref_path
@@ -222,7 +223,7 @@ class ImageCompareDialog(QDialog):
         info_l.addWidget(info_lbl)
         info_l.addStretch(1)
 
-        btn_close = QPushButton("Закрыть")
+        btn_close = QPushButton(t('ui_4ae50d30739d', "Закрыть"))
         btn_close.clicked.connect(self.accept)
         info_l.addWidget(btn_close)
         root.addWidget(info_panel)
@@ -258,7 +259,7 @@ class ImageCompareDialog(QDialog):
             img_lbl.setPixmap(pm)
             dim_str = f"{source.width()}×{source.height()}"
         else:
-            img_lbl.setText("Не удалось загрузить фото")
+            img_lbl.setText(t('ui_1b382f7e3154', "Не удалось загрузить фото"))
             dim_str = "—"
         layout.addWidget(img_lbl, 1)
 
@@ -335,7 +336,7 @@ class _ComparePanel(QWidget):
         self.info.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.info.setWordWrap(False)  # имя всегда одна строка (усекается в _photo_info)
         lay.addWidget(self.info)
-        self.delete_btn = QPushButton("Удалить это фото")
+        self.delete_btn = QPushButton(t('ui_48f760992429', "Удалить это фото"))
         self.delete_btn.setObjectName("comparePhotoDeleteBtn")
         self.delete_btn.setFixedHeight(30)
         self.delete_btn.clicked.connect(self._on_delete)
@@ -379,7 +380,7 @@ class InlineViewer(QWidget):
 
         bar = QHBoxLayout()
         bar.setContentsMargins(0, 0, 0, 0)
-        self._back = QPushButton("← К списку дубликатов")
+        self._back = QPushButton(t('ui_da513cfc33a9', "← К списку дубликатов"))
         self._back.clicked.connect(self.closeRequested.emit)
         bar.addWidget(self._back)
         self._prev = QPushButton("‹")
@@ -430,7 +431,7 @@ class InlineViewer(QWidget):
             self._prev_pair.setObjectName("navBtn")
             self._prev_pair.setFixedSize(36, 72)
             self._prev_pair.setIconSize(QSize(18, 18))
-            self._prev_pair.setToolTip("Предыдущая пара дубликатов")
+            self._prev_pair.setToolTip(t('ui_bacd1a5cdeb1', "Предыдущая пара дубликатов"))
             self._prev_pair.clicked.connect(self.prevPairRequested.emit)
             strip_l.addWidget(self._prev_pair)
 
@@ -440,7 +441,7 @@ class InlineViewer(QWidget):
             self._next_pair.setObjectName("navBtn")
             self._next_pair.setFixedSize(36, 72)
             self._next_pair.setIconSize(QSize(18, 18))
-            self._next_pair.setToolTip("Следующая пара дубликатов")
+            self._next_pair.setToolTip(t('ui_84175fda067c', "Следующая пара дубликатов"))
             self._next_pair.clicked.connect(self.nextPairRequested.emit)
             strip_l.addWidget(self._next_pair)
 
@@ -671,7 +672,7 @@ class SampleDropWidget(QFrame):
         self.setFrameShape(QFrame.Shape.StyledPanel)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
-        self.lbl = QLabel("Перетащите фото-образец сюда\nдля поиска похожих в базе")
+        self.lbl = QLabel(t('ui_dc63fa3a89f4', "Перетащите фото-образец сюда\nдля поиска похожих в базе"))
         self.lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.lbl)
         self.apply_theme()
@@ -821,7 +822,7 @@ class DuplicatesPage(QWidget):
         self._update_views()
         self._update_delete_btn()
         if not loaded:
-            self._hash_note_lbl.setText("Нет сохранённых результатов. Нажмите «Найти».")
+            self._hash_note_lbl.setText(t('ui_c94e7fe0053e', "Нет сохранённых результатов. Нажмите «Найти»."))
             self._hash_note_lbl.setVisible(True)
 
     def applyTheme(self):
@@ -840,8 +841,8 @@ class DuplicatesPage(QWidget):
         header = QHBoxLayout()
         header.setSpacing(8)
         self._back_btn = QToolButton()
-        self._back_btn.setText("← Назад в библиотеку")
-        self._back_btn.setToolTip("Вернуться к основному просмотрщику библиотеки")
+        self._back_btn.setText(t('ui_0e688a0be117', "← Назад в библиотеку"))
+        self._back_btn.setToolTip(t('ui_297dd7e2a055', "Вернуться к основному просмотрщику библиотеки"))
         self._back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._back_btn.clicked.connect(self.backRequested.emit)
         header.addWidget(self._back_btn, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -913,8 +914,8 @@ class DuplicatesPage(QWidget):
 
         scope_box = QVBoxLayout()
         scope_box.setSpacing(2)
-        scope_box.addWidget(QLabel("Область:"))
-        self._rb_library = QRadioButton("Вся библиотека")
+        scope_box.addWidget(QLabel(t('ui_fe655097b3c4', "Область:")))
+        self._rb_library = QRadioButton(t('ui_9b1f64a4059c', "Вся библиотека"))
         self._rb_library.setChecked(self.current_folder is None)
         scope_box.addWidget(self._rb_library)
         self._rb_current = QRadioButton(
@@ -938,7 +939,7 @@ class DuplicatesPage(QWidget):
 
         thr_row = QHBoxLayout()
         thr_row.setSpacing(6)
-        thr_row.addWidget(QLabel("Похожести от:"))
+        thr_row.addWidget(QLabel(t('ui_e63a6224ae59', "Похожести от:")))
         self._thr_slider = QSlider(Qt.Orientation.Horizontal)
         self._thr_slider.setRange(0, SIMILAR_MAX_THRESHOLD)
         self._thr_slider.setValue(self._threshold)
@@ -949,7 +950,7 @@ class DuplicatesPage(QWidget):
         self._thr_slider.setInvertedAppearance(True)
         self._thr_slider.setInvertedControls(True)
         self._thr_slider.setToolTip(
-            "Влево — меньше сходство (больше результатов), вправо — строже"
+            t('ui_d45344637dc3', "Влево — меньше сходство (больше результатов), вправо — строже")
         )
         self._thr_val = QLabel(f"{similarity_pct(self._threshold):.0f} %")
         self._thr_val.setMinimumWidth(44)
@@ -984,7 +985,7 @@ class DuplicatesPage(QWidget):
 
         ref_row = QHBoxLayout()
         ref_row.setSpacing(6)
-        ref_row.addWidget(QLabel("Эталон:"))
+        ref_row.addWidget(QLabel(t('ui_7237301eb2fd', "Эталон:")))
         self._ref_combo = QComboBox()
         self._ref_combo.addItem("Из текущей папки", "folder")
         self._ref_combo.addItem("По более новой дате", "date")
@@ -993,13 +994,13 @@ class DuplicatesPage(QWidget):
 
         btn_box = QVBoxLayout()
         btn_box.setSpacing(6)
-        self._btn_search = QPushButton("Найти")
+        self._btn_search = QPushButton(t('ui_ed6e1d0308c4', "Найти"))
         btn_box.addWidget(self._btn_search)
-        self._mark_btn = QPushButton("Отметить всех в группе")
+        self._mark_btn = QPushButton(t('ui_9e28cb4b321b', "Отметить всех в группе"))
         btn_box.addWidget(self._mark_btn)
-        self._unmark_btn = QPushButton("Снять все отметки")
+        self._unmark_btn = QPushButton(t('ui_923a0e918387', "Снять все отметки"))
         btn_box.addWidget(self._unmark_btn)
-        self._del_btn = QPushButton("В Корзину (0)")
+        self._del_btn = QPushButton(t('ui_d13534512b55', "В Корзину (0)"))
         self._del_btn.setEnabled(False)
         btn_box.addWidget(self._del_btn)
         left_l.addLayout(btn_box)
@@ -1009,7 +1010,7 @@ class DuplicatesPage(QWidget):
         right_l = QVBoxLayout(right)
         right_l.setContentsMargins(0, 0, 0, 0)
         right_l.setSpacing(8)
-        self._group_lbl = QLabel("Файлы выбранной группы")
+        self._group_lbl = QLabel(t('ui_579666be632b', "Файлы выбранной группы"))
         right_l.addWidget(self._group_lbl)
         self._grid_model = PhotoListModel(self.thumbs_dir)
         self._grid = PhotoGridView()
@@ -1025,11 +1026,11 @@ class DuplicatesPage(QWidget):
 
         open_row = QHBoxLayout()
         open_row.setContentsMargins(12, 0, 0, 0)
-        self._compare_btn = QPushButton("Сравнить с эталоном…")
+        self._compare_btn = QPushButton(t('ui_50f98a1dbacf', "Сравнить с эталоном…"))
         self._compare_btn.setEnabled(False)
         open_row.addWidget(self._compare_btn)
 
-        self._open_btn = QPushButton("Показать в папке")
+        self._open_btn = QPushButton(t('ui_405006f3abe1', "Показать в папке"))
         self._open_btn.setEnabled(False)
         open_row.addWidget(self._open_btn)
         open_row.addStretch(1)
@@ -1391,7 +1392,7 @@ class DuplicatesPage(QWidget):
         except Exception:
             # раньше ошибка глоталась на уровне debug — пользователь не узнавал,
             # что результаты не сохранились
-            logger.warning("не удалось сохранить результаты дубликатов", exc_info=True)
+            logger.warning(t('ui_60586a904179', "не удалось сохранить результаты дубликатов"), exc_info=True)
 
     def _scope(self) -> str | None:
         if self._rb_library.isChecked():
@@ -1419,7 +1420,7 @@ class DuplicatesPage(QWidget):
     def _search_by_sample_file(self, sample_path: str):
         sample_dh = dhash_file(sample_path)
         if not sample_dh:
-            QMessageBox.warning(self, "Ошибка", "Не удалось прочитать файл-образец.")
+            QMessageBox.warning(self, t('ui_72aecd9ad856', "Ошибка"), t('ui_eed6c2f6d1c1', "Не удалось прочитать файл-образец."))
             return
 
         snap = self._snap
@@ -1429,7 +1430,7 @@ class DuplicatesPage(QWidget):
 
         if not matched_paths:
             QMessageBox.information(
-                self, "Поиск по образцу",
+                self, t('ui_2e6e25a562c8', "Поиск по образцу"),
                 f"В базе не найдено похожих файлов для «{os.path.basename(sample_path)}»."
             )
             return
@@ -1440,7 +1441,7 @@ class DuplicatesPage(QWidget):
         self._tabs.setCurrentIndex(1)
         self._rebuild_groups()
         QMessageBox.information(
-            self, "Поиск по образцу",
+            self, t('ui_2e6e25a562c8', "Поиск по образцу"),
             f"Найдено похожих файлов в базе: {len(matched_paths)}"
         )
 
@@ -1703,7 +1704,7 @@ class DuplicatesPage(QWidget):
         self._grid.setVisible(False)
         self._members_empty.setText(text)
         self._members_empty.setVisible(True)
-        self._group_lbl.setText("Файлы выбранной группы")
+        self._group_lbl.setText(t('ui_579666be632b', "Файлы выбранной группы"))
         self._group_lbl.setToolTip("")
 
     def _start_worker(self, target, *args, text: str = "Подготовка…"):
@@ -1811,7 +1812,7 @@ class DuplicatesPage(QWidget):
             if self._load_cached_results():
                 self._was_cancelled = True
                 self._hash_note_lbl.setText(
-                    "Поиск прерван — показан результат из сохранённого кэша"
+                    t('ui_e27d5f972b1f', "Поиск прерван — показан результат из сохранённого кэша")
                 )
                 self._hash_note_lbl.setVisible(True)
                 self._update_delete_btn()
@@ -2022,8 +2023,7 @@ class DuplicatesPage(QWidget):
             self._members_empty.setVisible(True)
             if self.searching:
                 self._members_empty.setText(
-                    "Выполняется поиск дубликатов…\n"
-                    "Прогресс и управление задачей — в «Очереди задач»."
+                    t('ui_1197c21d90ed', "Выполняется поиск дубликатов…\nПрогресс и управление задачей — в «Очереди задач».")
                 )
             else:
                 self._members_empty.setText(
@@ -2031,7 +2031,7 @@ class DuplicatesPage(QWidget):
                     if not tree.topLevelItemCount()
                     else "Выберите группу слева"
                 )
-            self._group_lbl.setText("Файлы выбранной группы")
+            self._group_lbl.setText(t('ui_579666be632b', "Файлы выбранной группы"))
             self._group_lbl.setToolTip("")
             self._open_btn.setEnabled(False)
             self._compare_btn.setEnabled(False)
@@ -2430,7 +2430,7 @@ class DuplicatesPage(QWidget):
             return
         if confirm:
             answer = QMessageBox.question(
-                self, "Удаление дубликатов",
+                self, t('ui_25185c0ec724', "Удаление дубликатов"),
                 f"Отправить в Корзину {len(paths)} {_plural_files(len(paths))} "
                 f"из выбранной группы?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -2471,7 +2471,7 @@ class DuplicatesPage(QWidget):
                 # одного файла не блокировало интерфейс
                 self._save_cache_async()
         if failed:
-            QMessageBox.warning(self, "Удаление дубликатов", f"Не удалось удалить: {len(failed)}")
+            QMessageBox.warning(self, t('ui_25185c0ec724', "Удаление дубликатов"), f"Не удалось удалить: {len(failed)}")
         self.photosDeleted.emit(list(succeeded or []))
 
     def _move_selected_to_folder(self):
@@ -2506,7 +2506,7 @@ class DuplicatesPage(QWidget):
             except OSError:
                 failed += 1
         if failed:
-            QMessageBox.warning(self, "Перемещение", f"Не удалось переместить: {failed}")
+            QMessageBox.warning(self, t('ui_3c79fb960320', "Перемещение"), f"Не удалось переместить: {failed}")
         if not moves:
             return
         try:
@@ -2572,7 +2572,7 @@ class DuplicatesPage(QWidget):
             except OSError:
                 failed += 1
         if failed:
-            QMessageBox.warning(self, "Перемещение", f"Не удалось переместить: {failed}")
+            QMessageBox.warning(self, t('ui_3c79fb960320', "Перемещение"), f"Не удалось переместить: {failed}")
         if not moves:
             return
         try:

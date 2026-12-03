@@ -11,6 +11,7 @@ import sys
 from collections.abc import Callable
 
 from app import theme
+from app.i18n import t
 from PySide6.QtCore import QPoint
 from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import QMenu, QWidget
@@ -171,7 +172,7 @@ class ContextMenuFactory:
         """Оценка от 1 до 10 звёзд (0 снимает оценку)."""
         sub = menu.addMenu("Оценка")
         _apply_menu_style(sub)
-        sub.addAction("Без оценки", lambda: callback(0))
+        sub.addAction(t('ui_9282942649f8', "Без оценки"), lambda: callback(0))
         for stars in range(1, 11):
             sub.addAction(f"{stars} ★", lambda s=stars: callback(s))
         return sub

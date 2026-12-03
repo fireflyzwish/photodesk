@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 from qfluentwidgets import PushButton
 
 from app import theme
+from app.i18n import t
 
 _ORIGINAL_QMENU_EXEC = QMenu.exec
 from app.catalog import Catalog
@@ -93,7 +94,7 @@ def _tag_row_widget(box: "_TagCheckBox") -> QWidget:
     chip = QLabel()
     chip.setPixmap(tag_label_icon(box.text()).pixmap(16, 16))
     chip.setFixedWidth(18)
-    chip.setToolTip("Цвет тега")
+    chip.setToolTip(t('ui_d71b1dff8ff4', "Цвет тега"))
     lay.addWidget(chip)
     lay.addWidget(box, 1)
     return row
@@ -172,7 +173,7 @@ class _NameDialog(QDialog):
         btns = QHBoxLayout()
         btns.setContentsMargins(0, 8, 0, 0)
         btns.addStretch(1)
-        cancel = QPushButton("Отмена")
+        cancel = QPushButton(t('ui_0ec753be8df9', "Отмена"))
         cancel.clicked.connect(self.reject)
         ok = QPushButton("OK")
         ok.setDefault(True)
@@ -319,7 +320,7 @@ class TagPanel(QWidget):
         menu = QMenu(self)
         rename_act = None
         if len(selected_tags) == 1:
-            rename_act = menu.addAction("Переименовать…")
+            rename_act = menu.addAction(t('ui_abd2de88a5bd', "Переименовать…"))
         delete_act = menu.addAction(
             "Удалить" if len(selected_tags) == 1 else f"Удалить ({len(selected_tags)})"
         )
@@ -353,7 +354,7 @@ class TagsDialog(QDialog):
         self._catalog = catalog
         self._paths = list(paths)
         _TagCheckBox._last_index = None
-        self.setWindowTitle("Теги выделенных фото")
+        self.setWindowTitle(t('ui_8802065ad955', "Теги выделенных фото"))
         self.setStyleSheet(theme.build_dialog_qss())
         self.resize(430, 300)
         self.setMinimumSize(380, 260)
@@ -371,9 +372,9 @@ class TagsDialog(QDialog):
         new_row = QHBoxLayout()
         new_row.setSpacing(6)
         self._new_edit = QLineEdit()
-        self._new_edit.setPlaceholderText("Новый тег…")
+        self._new_edit.setPlaceholderText(t('ui_2731b88613cb', "Новый тег…"))
         new_row.addWidget(self._new_edit, 1)
-        add_btn = QPushButton("Добавить")
+        add_btn = QPushButton(t('ui_559a87f7cc13', "Добавить"))
         add_btn.clicked.connect(self._on_add_new)
         new_row.addWidget(add_btn)
         root.addLayout(new_row)
@@ -414,7 +415,7 @@ class TagsDialog(QDialog):
         for b in self._checks:
             b.siblings = self._checks
         if not tags:
-            hint = QLabel("Тегов пока нет — введите новый выше.")
+            hint = QLabel(t('ui_8fbd5906a4bd', "Тегов пока нет — введите новый выше."))
             hint.setStyleSheet(muted)
             grid.addWidget(hint, 0, 0)
         root.addWidget(scroll)
@@ -423,7 +424,7 @@ class TagsDialog(QDialog):
         btns = QHBoxLayout()
         btns.setContentsMargins(0, 8, 0, 0)
         btns.addStretch(1)
-        cancel = QPushButton("Отмена")
+        cancel = QPushButton(t('ui_0ec753be8df9', "Отмена"))
         cancel.clicked.connect(self.reject)
         ok = QPushButton("OK")
         ok.setDefault(True)
@@ -484,7 +485,7 @@ class TagManagerDialog(QDialog):
     def __init__(self, catalog: Catalog, parent=None):
         super().__init__(parent)
         self._catalog = catalog
-        self.setWindowTitle("Менеджер тегов")
+        self.setWindowTitle(t('ui_24ad0b8082c9', "Менеджер тегов"))
         self.resize(500, 440)
         self.setMinimumSize(400, 360)
         self.setStyleSheet(theme.build_dialog_qss())
@@ -493,7 +494,7 @@ class TagManagerDialog(QDialog):
         root.setContentsMargins(18, 18, 18, 18)
         root.setSpacing(14)
 
-        info = QLabel("Теги библиотеки и количество помеченных ими фотографий.")
+        info = QLabel(t('ui_4f4d7781b721', "Теги библиотеки и количество помеченных ими фотографий."))
         info.setWordWrap(True)
         info.setStyleSheet(f"color: {theme.current()['muted']};")
         root.addWidget(info)
@@ -514,13 +515,13 @@ class TagManagerDialog(QDialog):
         btns_row = QHBoxLayout()
         btns_row.setContentsMargins(0, 8, 0, 0)
         btns_row.setSpacing(6)
-        self._add_btn = QPushButton("Добавить…")
+        self._add_btn = QPushButton(t('ui_d6c205bc5034', "Добавить…"))
         self._add_btn.clicked.connect(self._on_add)
         btns_row.addWidget(self._add_btn)
-        self._rename_btn = QPushButton("Переименовать…")
+        self._rename_btn = QPushButton(t('ui_abd2de88a5bd', "Переименовать…"))
         self._rename_btn.clicked.connect(self._on_rename)
         btns_row.addWidget(self._rename_btn)
-        self._delete_btn = QPushButton("Удалить")
+        self._delete_btn = QPushButton(t('ui_86ea33aef5e9', "Удалить"))
         self._delete_btn.clicked.connect(self._on_delete)
         btns_row.addWidget(self._delete_btn)
         btns_row.addStretch(1)
@@ -529,7 +530,7 @@ class TagManagerDialog(QDialog):
         bottom = QHBoxLayout()
         bottom.setContentsMargins(0, 8, 0, 0)
         bottom.addStretch(1)
-        close_btn = QPushButton("Готово")
+        close_btn = QPushButton(t('ui_398c7d4f7b0d', "Готово"))
         close_btn.setDefault(True)
         close_btn.clicked.connect(self.accept)
         bottom.addWidget(close_btn)
@@ -601,7 +602,7 @@ class TagManagerDialog(QDialog):
             text = f"Удалить теги ({len(tags)})? Назначения будут сняты."
         answer = QMessageBox.question(
             self,
-            "Удалить тег",
+            t('ui_e4aaf986b037', "Удалить тег"),
             text,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,

@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from app import scan_settings, theme
 from app.catalog import Catalog
+from app.i18n import t
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +45,7 @@ class FolderManagerDialog(QDialog):
         super().__init__(parent)
         self.catalog = catalog
         self._settings = settings
-        self.setWindowTitle("Менеджер папок")
+        self.setWindowTitle(t('ui_3a4273cfb6ae', "Менеджер папок"))
         self.resize(760, 560)
         self.setMinimumSize(600, 460)
         self.setStyleSheet(theme.build_dialog_qss())
@@ -54,9 +55,7 @@ class FolderManagerDialog(QDialog):
         root.setSpacing(10)
 
         info = QLabel(
-            "Папки, отмеченные «Сканировать всегда», обновляются автоматически "
-            "при запуске и периодически фоном. «Сканировать один раз» — папка "
-            "просканирована, новые файлы не подхватываются автоматически."
+            t('ui_e988a8e28831', "Папки, отмеченные «Сканировать всегда», обновляются автоматически при запуске и периодически фоном. «Сканировать один раз» — папка просканирована, новые файлы не подхватываются автоматически.")
         )
         info.setWordWrap(True)
         info.setStyleSheet(f"color: {theme.current()['muted']};")
@@ -82,7 +81,7 @@ class FolderManagerDialog(QDialog):
         side_l.setContentsMargins(0, 0, 0, 0)
         side_l.setSpacing(8)
 
-        side_l.addWidget(QLabel("Режим сканирования:"))
+        side_l.addWidget(QLabel(t('ui_cc91c1243de9', "Режим сканирования:")))
         self._mode_buttons: dict[str, QRadioButton] = {}
         for mode, label in MODES:
             rb = QRadioButton(label)
@@ -91,10 +90,10 @@ class FolderManagerDialog(QDialog):
             self._mode_buttons[mode] = rb
 
         side_l.addSpacing(10)
-        add_btn = QPushButton("Добавить папку…")
+        add_btn = QPushButton(t('ui_37087e875bbf', "Добавить папку…"))
         add_btn.clicked.connect(self._on_add)
         side_l.addWidget(add_btn)
-        self._remove_btn = QPushButton("Убрать из базы")
+        self._remove_btn = QPushButton(t('ui_49db26e3d150', "Убрать из базы"))
         self._remove_btn.clicked.connect(self._on_remove)
         self._remove_btn.setEnabled(False)
         side_l.addWidget(self._remove_btn)
@@ -108,7 +107,7 @@ class FolderManagerDialog(QDialog):
 
         bottom = QHBoxLayout()
         bottom.addStretch(1)
-        close_btn = QPushButton("Готово")
+        close_btn = QPushButton(t('ui_398c7d4f7b0d', "Готово"))
         close_btn.setDefault(True)
         close_btn.clicked.connect(self.accept)
         bottom.addWidget(close_btn)
@@ -183,9 +182,8 @@ class FolderManagerDialog(QDialog):
         if mode == "off" and prev != "off":
             answer = QMessageBox.question(
                 self,
-                "Не сканировать",
-                "Убрать файлы этой папки из базы PhotoDesk?\n"
-                "Сами файлы на диске останутся нетронутыми.",
+                t('ui_4a367130141f', "Не сканировать"),
+                t('ui_957b62b43cb8', "Убрать файлы этой папки из базы PhotoDesk?\nСами файлы на диске останутся нетронутыми."),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -214,7 +212,7 @@ class FolderManagerDialog(QDialog):
         folder = os.path.normpath(folder)
         roots = {r["path"] for r in self.catalog.list_roots()}
         if folder in roots:
-            QMessageBox.information(self, "Менеджер папок", "Эта папка уже добавлена.")
+            QMessageBox.information(self, t('ui_3a4273cfb6ae', "Менеджер папок"), t('ui_60271c153530', "Эта папка уже добавлена."))
             return
         self.catalog.add_root(folder, "always")
         self._reload(select_path=folder)
@@ -223,22 +221,22 @@ class FolderManagerDialog(QDialog):
 
     def _build_schedule_box(self) -> QGroupBox:
         cfg = scan_settings.load(self._settings)
-        box = QGroupBox("Автоматическое сканирование (для папок «Сканировать всегда»)")
+        box = QGroupBox(t('ui_3e528955490c', "Автоматическое сканирование (для папок «Сканировать всегда»)"))
         grid = QGridLayout(box)
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(8)
 
-        self._cb_startup = QCheckBox("Сканировать при запуске, с задержкой")
+        self._cb_startup = QCheckBox(t('ui_9e490ef73adb', "Сканировать при запуске, с задержкой"))
         self._cb_startup.setChecked(cfg["scan/startup"])
         self._sp_delay = QSpinBox()
         self._sp_delay.setRange(0, 3600)
         self._sp_delay.setSuffix(" с")
         self._sp_delay.setValue(cfg["scan/startup_delay_s"])
-        self._sp_delay.setToolTip("Пауза после открытия окна: приложение успевает загрузиться")
+        self._sp_delay.setToolTip(t('ui_e1f06b253ac0', "Пауза после открытия окна: приложение успевает загрузиться"))
         grid.addWidget(self._cb_startup, 0, 0)
         grid.addWidget(self._sp_delay, 0, 1)
 
-        self._cb_periodic = QCheckBox("Повторять каждые")
+        self._cb_periodic = QCheckBox(t('ui_90cd3a588d5a', "Повторять каждые"))
         self._cb_periodic.setChecked(cfg["scan/periodic"])
         self._sp_interval = QSpinBox()
         self._sp_interval.setRange(1, 1440)
@@ -247,7 +245,7 @@ class FolderManagerDialog(QDialog):
         grid.addWidget(self._cb_periodic, 1, 0)
         grid.addWidget(self._sp_interval, 1, 1)
 
-        full_lbl = QLabel("Полное сканирование раз в")
+        full_lbl = QLabel(t('ui_998bf0b89f8e', "Полное сканирование раз в"))
         self._sp_full = QSpinBox()
         self._sp_full.setRange(0, 720)
         self._sp_full.setSuffix(" ч")
@@ -258,10 +256,7 @@ class FolderManagerDialog(QDialog):
         grid.setColumnStretch(2, 1)
 
         hint = QLabel(
-            "Быстрое сканирование заходит только в папки, где менялся состав файлов "
-            "(добавили, удалили, переименовали) — на большой базе оно занимает секунды. "
-            "Перезапись файла «на месте» без смены имени подхватит только полное "
-            "сканирование — по расписанию выше."
+            t('ui_214ae8b33e5c', "Быстрое сканирование заходит только в папки, где менялся состав файлов (добавили, удалили, переименовали) — на большой базе оно занимает секунды. Перезапись файла «на месте» без смены имени подхватит только полное сканирование — по расписанию выше.")
         )
         hint.setWordWrap(True)
         hint.setStyleSheet(f"color: {theme.current()['muted']}; font-size: 11px;")
@@ -294,9 +289,8 @@ class FolderManagerDialog(QDialog):
             return
         answer = QMessageBox.question(
             self,
-            "Убрать из базы",
-            "Убрать папку и её файлы из базы PhotoDesk?\n"
-            "Файлы на диске останутся нетронутыми.",
+            t('ui_49db26e3d150', "Убрать из базы"),
+            t('ui_70eb01df1a3c', "Убрать папку и её файлы из базы PhotoDesk?\nФайлы на диске останутся нетронутыми."),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )

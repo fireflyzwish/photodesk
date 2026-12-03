@@ -46,6 +46,7 @@ from app.coordinators_maintenance import (
 from app.coordinators_ml import MLCoordinatorMixin
 from app.coordinators_ui import MainWindowUIMixin
 from app.fsutil import move_to_recycle_bin, remove_empty_parents
+from app.i18n import t
 from app.models import ROW_PHOTO
 from app.paths import _is_under
 from app.ui.context_menus import ContextMenuFactory, _safe_exec, ensure_selection_on_right_click
@@ -333,12 +334,12 @@ class MainWindow(
                 thread.wait(5000)
                 if thread.isRunning():
                     logger.warning("menu job %s still running at close", thread.job_id)
-        for t in list(self._maintenance_threads):
-            if t is not None and t.is_alive():
-                t.join(5.0)
+        for thread in list(self._maintenance_threads):
+            if thread is not None and thread.is_alive():
+                thread.join(5.0)
                 if t.is_alive():
                     logger.warning(
-                        "фоновый поток %s не завершился за 5 с — оставляю демоном",
+                        t('ui_9e9e8b475907', "фоновый поток %s не завершился за 5 с — оставляю демоном"),
                         t.name,
                     )
         super().closeEvent(event)
@@ -734,7 +735,7 @@ class MainWindow(
         if not paths:
             return
         reply = QMessageBox.question(
-            self, "Удалить",
+            self, t('ui_86ea33aef5e9', "Удалить"),
             f"Удалить {len(paths)} файл(ов) в корзину?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -861,7 +862,7 @@ class MainWindow(
                 failed += 1
         
         if failed:
-            QMessageBox.warning(self, "Перемещение", f"Не удалось переместить: {failed}")
+            QMessageBox.warning(self, t('ui_3c79fb960320', "Перемещение"), f"Не удалось переместить: {failed}")
         
         if not moves:
             return
@@ -901,7 +902,7 @@ class MainWindow(
                     logger.warning("could not roll back %s -> %s", dest, src, exc_info=True)
             QMessageBox.warning(
                 self,
-                "Перемещение",
+                t('ui_3c79fb960320', "Перемещение"),
                 f"Не удалось обновить каталог. Файлы возвращены: {restored} из {len(moves)}. "
                 "Повторите операцию.",
             )
@@ -1128,7 +1129,7 @@ class MainWindow(
 
         def _on_operation_error(message: str):
             _finish_task("failed", f"{title}: ошибка")
-            QMessageBox.critical(self, "Ошибка", message)
+            QMessageBox.critical(self, t('ui_72aecd9ad856', "Ошибка"), message)
 
         t.finished_err.connect(_on_operation_error)
         t.start()
@@ -1264,9 +1265,7 @@ class MainWindow(
     def _show_about(self):
         from app.version import about_text
 
-        QMessageBox.about(self, "О PhotoDesk", about_text())
-
-
+        QMessageBox.about(self, t('ui_dfaa3a808f88', "О PhotoDesk"), about_text())
 
 
 
@@ -1323,7 +1322,7 @@ class MainWindow(
             sources.add(os.path.normpath(str(sp.parent)))
 
         if failed:
-            QMessageBox.warning(self, "Перемещение", f"Не удалось переместить: {failed}")
+            QMessageBox.warning(self, t('ui_3c79fb960320', "Перемещение"), f"Не удалось переместить: {failed}")
         if not moves:
             return
 
@@ -1379,18 +1378,18 @@ class MainWindow(
             return
         name = name.strip()
         if os.sep in name or (os.altsep and os.altsep in name):
-            QMessageBox.warning(self, "Переименовать", "Имя не должно содержать разделитель пути.")
+            QMessageBox.warning(self, t('ui_715e8f0c321e', "Переименовать"), t('ui_fcd5df926f0e', "Имя не должно содержать разделитель пути."))
             return
         new = os.path.join(os.path.dirname(old), name)
         if new == old:
             return
         if os.path.exists(new):
-            QMessageBox.warning(self, "Переименовать", "Файл с таким именем уже существует.")
+            QMessageBox.warning(self, t('ui_715e8f0c321e', "Переименовать"), t('ui_14ad64f6837a', "Файл с таким именем уже существует."))
             return
         try:
             os.rename(old, new)
         except OSError as exc:
-            QMessageBox.warning(self, "Переименовать", f"Не удалось переименовать файл: {exc}")
+            QMessageBox.warning(self, t('ui_715e8f0c321e', "Переименовать"), f"Не удалось переименовать файл: {exc}")
             return
         try:
             self.catalog.move_photos([(old, new)])
@@ -1399,7 +1398,7 @@ class MainWindow(
                 os.rename(new, old)  # вернуть файл на место
             except OSError:
                 logger.warning("rename rollback failed: %s", new, exc_info=True)
-            QMessageBox.warning(self, "Переименовать", f"Не удалось обновить каталог: {exc}")
+            QMessageBox.warning(self, t('ui_715e8f0c321e', "Переименовать"), f"Не удалось обновить каталог: {exc}")
             return
         st = os.stat(new)
         self.catalog.upsert_photos([{
@@ -1426,18 +1425,18 @@ class MainWindow(
             return
         name = name.strip()
         if os.sep in name or (os.altsep and os.altsep in name):
-            QMessageBox.warning(self, "Переименовать", "Имя не должно содержать разделитель пути.")
+            QMessageBox.warning(self, t('ui_715e8f0c321e', "Переименовать"), t('ui_fcd5df926f0e', "Имя не должно содержать разделитель пути."))
             return
         new = os.path.join(os.path.dirname(old), name)
         if new == old:
             return
         if os.path.exists(new):
-            QMessageBox.warning(self, "Переименовать", "Папка с таким именем уже существует.")
+            QMessageBox.warning(self, t('ui_715e8f0c321e', "Переименовать"), t('ui_ff371fe74dc1', "Папка с таким именем уже существует."))
             return
         try:
             os.rename(old, new)
         except OSError as exc:
-            QMessageBox.warning(self, "Переименовать", f"Не удалось переименовать папку: {exc}")
+            QMessageBox.warning(self, t('ui_715e8f0c321e', "Переименовать"), f"Не удалось переименовать папку: {exc}")
             return
         try:
             self.catalog.rename_folder(old, new)
@@ -1446,7 +1445,7 @@ class MainWindow(
                 os.rename(new, old)
             except OSError:
                 logger.warning("folder rename rollback failed: %s", new, exc_info=True)
-            QMessageBox.warning(self, "Переименовать", f"Не удалось обновить каталог: {exc}")
+            QMessageBox.warning(self, t('ui_715e8f0c321e', "Переименовать"), f"Не удалось обновить каталог: {exc}")
             return
         if self._current_folder and _is_under(self._current_folder, old):
             self._current_folder = new + self._current_folder[len(old):]
@@ -1459,7 +1458,7 @@ class MainWindow(
         if not path or not os.path.isdir(path):
             return
         reply = QMessageBox.question(
-            self, "Удалить папку",
+            self, t('ui_c818ab41720f', "Удалить папку"),
             f"Удалить папку «{os.path.basename(path)}» и её содержимое в Корзину?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -1470,7 +1469,7 @@ class MainWindow(
 
         succeeded, failed = move_to_recycle_bin([path])
         if not succeeded:
-            QMessageBox.warning(self, "Удалить", "Не удалось удалить папку.")
+            QMessageBox.warning(self, t('ui_86ea33aef5e9', "Удалить"), t('ui_e0efe59b9d07', "Не удалось удалить папку."))
             return
         self.catalog.delete_root_content(path)
         self.catalog.remove_root(path)
@@ -1489,7 +1488,7 @@ class MainWindow(
     def _remove_root(self, path: str):
         """Remove a root folder from tracking."""
         reply = QMessageBox.question(
-            self, "Удалить папку",
+            self, t('ui_c818ab41720f', "Удалить папку"),
             f"Удалить папку '{os.path.basename(path)}' из отслеживаемых?\nФайлы на диске не будут затронуты.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,

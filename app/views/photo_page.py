@@ -40,6 +40,7 @@ from qfluentwidgets import CaptionLabel, PushButton
 
 from app import theme
 from app.commands import CropCommand, FlipCommand, RotateCommand, UndoStack
+from app.i18n import t
 from app.imaging import format_exif_dt, human_size, mtime_str
 from app.models import PhotoListModel
 from app.qt_limits import clamp_int32
@@ -245,7 +246,7 @@ class CollapsibleSplitterHandle(QSplitterHandle):
         self._btn.setObjectName("collapseBtn")
         self._btn.setFixedSize(16, 40)
         self._btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._btn.setToolTip("Свернуть/развернуть боковые панели")
+        self._btn.setToolTip(t('ui_7b52c44ae608', "Свернуть/развернуть боковые панели"))
         self._btn.clicked.connect(self._collapse_callback)
         self._update_icon(False)
 
@@ -423,7 +424,7 @@ class PhotoPage(QWidget):
         self.prev_btn.setObjectName("navBtn")
         self.prev_btn.setFixedSize(36, 72)
         self.prev_btn.setIconSize(QSize(18, 18))
-        self.prev_btn.setToolTip("Предыдущее фото")
+        self.prev_btn.setToolTip(t('ui_9fb66cdb959d', "Предыдущее фото"))
         self.prev_btn.clicked.connect(lambda: self.navigate(-1))
         strip_l.addWidget(self.prev_btn)
 
@@ -433,7 +434,7 @@ class PhotoPage(QWidget):
         self.next_btn.setObjectName("navBtn")
         self.next_btn.setFixedSize(36, 72)
         self.next_btn.setIconSize(QSize(18, 18))
-        self.next_btn.setToolTip("Следующее фото")
+        self.next_btn.setToolTip(t('ui_4c469deb895a', "Следующее фото"))
         self.next_btn.clicked.connect(lambda: self.navigate(1))
         strip_l.addWidget(self.next_btn)
         self._apply_nav_style()
@@ -463,7 +464,7 @@ class PhotoPage(QWidget):
         panel_l.setContentsMargins(12, 12, 12, 12)
         panel_l.setSpacing(8)
 
-        tools_title = QLabel("Редактирование")
+        tools_title = QLabel(t('ui_29f74d4302a6', "Редактирование"))
         tools_title.setObjectName("panelTitle")
         panel_l.addWidget(tools_title)
 
@@ -548,10 +549,10 @@ class PhotoPage(QWidget):
         self.crop_sections_spin.valueChanged.connect(self._on_crop_guides_changed)
         panel_l.addLayout(crop_opts)
 
-        self.crop_lock_btn = QPushButton("🔓 Свободно")
+        self.crop_lock_btn = QPushButton(t('ui_a7f2669283b9', "🔓 Свободно"))
         self.crop_lock_btn.setObjectName("cropLockBtn")
         self.crop_lock_btn.setCheckable(True)
-        self.crop_lock_btn.setToolTip("Зафиксировать область — клик внутри двигает её")
+        self.crop_lock_btn.setToolTip(t('ui_a6fe476ec340', "Зафиксировать область — клик внутри двигает её"))
         self.crop_lock_btn.toggled.connect(self._on_crop_lock_toggled)
         panel_l.addWidget(self.crop_lock_btn)
 
@@ -572,7 +573,7 @@ class PhotoPage(QWidget):
         info_l.setContentsMargins(12, 12, 12, 12)
         info_l.setSpacing(8)
 
-        info_title = QLabel("Информация")
+        info_title = QLabel(t('ui_e2a01094ae60', "Информация"))
         info_title.setObjectName("panelTitle")
         info_l.addWidget(info_title)
 
@@ -622,7 +623,7 @@ class PhotoPage(QWidget):
 
         # --- EXIF / locals ---
         info_l.addWidget(CaptionLabel("EXIF"))
-        self.exif_hint = QLabel("EXIF-данные недоступны")
+        self.exif_hint = QLabel(t('ui_f33626570359', "EXIF-данные недоступны"))
         self.exif_hint.setObjectName("exifHint")
         self.exif_hint.setWordWrap(True)
         self.exif_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -751,7 +752,7 @@ class PhotoPage(QWidget):
         self.pause_btn.clicked.connect(self.player.pause)
         self.stop_btn = PushButton("Стоп")
         self.stop_btn.clicked.connect(self.player.stop)
-        self.loop_cb = QCheckBox("Автоповтор")
+        self.loop_cb = QCheckBox(t('ui_7068035f5f9d', "Автоповтор"))
         self.loop_cb.setChecked(True)
         self.loop_cb.toggled.connect(self._on_loop_toggled)
         self.mute_btn = PushButton("Без звука")
@@ -763,7 +764,7 @@ class PhotoPage(QWidget):
         ctrl_row.addWidget(self.loop_cb)
         ctrl_row.addWidget(self.mute_btn)
 
-        vol_label = QLabel("Громкость")
+        vol_label = QLabel(t('ui_621777004a1a', "Громкость"))
         ctrl_row.addWidget(vol_label)
         self.volume_slider = QSlider(Qt.Orientation.Horizontal)
         self.volume_slider.setRange(0, 100)
@@ -1009,7 +1010,7 @@ class PhotoPage(QWidget):
             # по умолчанию без звука
             self.mute_btn.setChecked(True)
             self.video_player.set_muted(True)
-            self.mute_btn.setText("Включить звук")
+            self.mute_btn.setText(t('ui_a07b8e6b73f0', "Включить звук"))
         else:
             self._view_stack.setCurrentWidget(self.view)
             self.video_player.stop()
@@ -1077,7 +1078,7 @@ class PhotoPage(QWidget):
                 self._suppress_angle = False
             self.mute_btn.setChecked(False)
             self._audio_output.setMuted(False)
-            self.mute_btn.setText("Без звука")
+            self.mute_btn.setText(t('ui_812af98b949a', "Без звука"))
 
         from app.imaging import is_video
         self.video_controls.setVisible(is_video(path))
@@ -1211,10 +1212,10 @@ class PhotoPage(QWidget):
             with Image.open(path) as im:
                 exif = im.getexif()
         except Exception:
-            self.exif_hint.setText("EXIF-данные недоступны")
+            self.exif_hint.setText(t('ui_f33626570359', "EXIF-данные недоступны"))
             return
         if not exif:
-            self.exif_hint.setText("EXIF-данные недоступны")
+            self.exif_hint.setText(t('ui_f33626570359', "EXIF-данные недоступны"))
             return
         labels = {v: k for k, v in ExifTags.TAGS.items()}
         parts = []
@@ -1380,9 +1381,9 @@ class PhotoPage(QWidget):
         self.crop_apply_btn.setEnabled(in_crop)
         self.crop_cancel_btn.setEnabled(in_crop)
         if in_crop:
-            self.crop_btn.setText("Выделите область")
+            self.crop_btn.setText(t('ui_1eee783442b4', "Выделите область"))
         else:
-            self.crop_btn.setText("Выделить область")
+            self.crop_btn.setText(t('ui_ff8beb6ca8a0', "Выделить область"))
 
     def _apply_changes(self):
         photo = self._current_photo()

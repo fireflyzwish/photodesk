@@ -11,6 +11,7 @@ import threading
 from enum import IntEnum
 
 from app import theme
+from app.i18n import t
 from app.qt_limits import clamp_int32
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -131,7 +132,7 @@ class _TaskRow(QWidget):
         # Pause/Resume button (only for pausable tasks)
         self.pause_btn = QToolButton()
         self.pause_btn.setText("⏸")
-        self.pause_btn.setToolTip("Приостановить задачу")
+        self.pause_btn.setToolTip(t('ui_5a7e0df76143', "Приостановить задачу"))
         self.pause_btn.setMinimumSize(26, 26)
         self.pause_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.pause_btn.clicked.connect(self._on_pause_clicked)
@@ -140,7 +141,7 @@ class _TaskRow(QWidget):
         
         self.cancel = QToolButton()
         self.cancel.setText("✕")
-        self.cancel.setToolTip("Отменить задачу")
+        self.cancel.setToolTip(t('ui_00c459c4d1b5', "Отменить задачу"))
         self.cancel.setMinimumSize(26, 26)
         self.cancel.setCursor(Qt.CursorShape.PointingHandCursor)
         self.cancel.clicked.connect(lambda: self.cancelRequested.emit(self.key))
@@ -204,7 +205,7 @@ class _TaskRow(QWidget):
             self.pause_btn.setVisible(self.pausable)
             self._paused = True
             self.pause_btn.setText("▶")
-            self.pause_btn.setToolTip("Возобновить задачу")
+            self.pause_btn.setToolTip(t('ui_6de44832a91a', "Возобновить задачу"))
         else:
             self.spinner.setVisible(True)
             self.spinner.start()
@@ -212,7 +213,7 @@ class _TaskRow(QWidget):
             self.pause_btn.setVisible(self.pausable)
             self._paused = False
             self.pause_btn.setText("⏸")
-            self.pause_btn.setToolTip("Приостановить задачу")
+            self.pause_btn.setToolTip(t('ui_5a7e0df76143', "Приостановить задачу"))
 
     def set_progress(self, done: int, total: int):
         # Qt-диапазоны — 32-битные: огромные значения (например, счётчики
@@ -284,7 +285,7 @@ class _TaskQueuePanel(QFrame):
         self._header = QHBoxLayout()
         self._header.setContentsMargins(0, 0, 0, 0)
         self._header.setSpacing(8)
-        title = QLabel("Очередь задач")
+        title = QLabel(t('ui_a8a991a2f003', "Очередь задач"))
         title.setStyleSheet("font-weight: 600;")
         self._header.addWidget(title, 0, Qt.AlignmentFlag.AlignVCenter)
         self._count = QLabel("")
@@ -292,14 +293,14 @@ class _TaskQueuePanel(QFrame):
         self._header.addStretch(1)
         self._toggle = QToolButton()
         self._toggle.setText("▾")
-        self._toggle.setToolTip("Свернуть очередь задач")
+        self._toggle.setToolTip(t('ui_b7e92b1a6f7c', "Свернуть очередь задач"))
         self._toggle.setMinimumSize(26, 26)
         self._toggle.clicked.connect(self._on_toggle)
         self._header.addWidget(self._toggle, 0, Qt.AlignmentFlag.AlignVCenter)
         # Close button
         self._close_btn = QToolButton()
         self._close_btn.setText("✕")
-        self._close_btn.setToolTip("Закрыть очередь задач")
+        self._close_btn.setToolTip(t('ui_7d8d189be440', "Закрыть очередь задач"))
         self._close_btn.setMinimumSize(26, 26)
         self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._close_btn.clicked.connect(self._on_close)
