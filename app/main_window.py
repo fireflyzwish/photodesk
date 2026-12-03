@@ -55,7 +55,7 @@ from app.ui.task_queue import (
 from app.ui.task_queue import (
     _TaskQueuePanel as _TaskQueuePanel,
 )
-from app.version import APP_TITLE
+from app.version import APP_TITLE, APP_VERSION, RELEASE_DATE, commit_tag
 from app.views.tags import TagManagerDialog, TagsDialog
 from app.workers import Worker, thumb_dest_for
 
@@ -1262,7 +1262,15 @@ class MainWindow(
         self._rebuild_tree()
 
     def _show_about(self):
-        QMessageBox.about(self, "О PhotoDesk", "PhotoDesk v5\nМенеджер фотографий с тегами, поиском дубликатов и редактированием.")
+        QMessageBox.about(
+            self,
+            "О PhotoDesk",
+            f"PhotoDesk {APP_VERSION}\n"
+            f"Сборка: {commit_tag()}\n"
+            f"Дата: {RELEASE_DATE}\n\n"
+            "Менеджер фотографий с тегами, оценками, поиском дубликатов "
+            "и редактированием.",
+        )
 
 
 

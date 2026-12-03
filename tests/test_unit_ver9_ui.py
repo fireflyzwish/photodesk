@@ -432,6 +432,28 @@ def test_closing_task_queue_keeps_auto_hide():
     assert panel._auto_hide
 
 
+def test_about_dialog_shows_current_version(tmp_path):
+    from app.main_window import MainWindow
+    from PySide6.QtWidgets import QMessageBox
+
+    win = MainWindow(tmp_path / "data")
+    captured = {}
+    original = QMessageBox.about
+
+    def _fake_about(parent, title, text):
+        captured["title"] = title
+        captured["text"] = text
+
+    QMessageBox.about = staticmethod(_fake_about)
+    try:
+        win._show_about()
+    finally:
+        QMessageBox.about = original
+        win.close()
+    assert "0.9" in captured["text"]
+    assert "Сборка:" in captured["text"] and "Дата:" in captured["text"]
+
+
 def test_mode_switch_fits_narrow_panel(tmp_path):
     """Свежий конфиг: узкая панель + длинный заголовок не вытесняют режимы."""
     from app.main_window import MainWindow

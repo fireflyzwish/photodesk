@@ -9,6 +9,9 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+APP_VERSION = "0.9"
+RELEASE_DATE = "2026-12-03"
+
 
 def _git(*args: str) -> str:
     root = Path(__file__).resolve().parents[1]
