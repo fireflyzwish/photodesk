@@ -40,15 +40,16 @@ def branch_name() -> str:
     return name
 
 
-APP_TITLE = f"PhotoDesk · {commit_tag()} [{branch_name()}]"
+APP_TITLE = "PhotoDesk"
 
 
 def about_text() -> str:
-    """Текст диалога «Справка → О программе»."""
-    return (
-        f"PhotoDesk {APP_VERSION}\n"
-        f"Сборка: {commit_tag()}\n"
-        f"Дата: {RELEASE_DATE}\n\n"
+    """Текст диалога «Справка → О программе» (локализуется)."""
+    from app.i18n import t
+
+    default = (
+        f"PhotoDesk {APP_VERSION}\nСборка: {{commit}}\nДата: {RELEASE_DATE}\n\n"
         "Менеджер фотографий с тегами, оценками, поиском дубликатов "
         "и редактированием."
     )
+    return t("about_text", default).format(commit=commit_tag())

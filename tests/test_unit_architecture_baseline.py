@@ -94,15 +94,13 @@ def test_duplicates_page_is_lazy_and_wired_to_task_queue(tmp_path):
         win.close()
 
 
-def test_window_title_contains_commit_tag(tmp_path):
-    """По заголовку окна всегда видно запущенную версию кода."""
-    from app.version import APP_TITLE, commit_tag
+def test_window_title_shows_program_name_only(tmp_path):
+    """В заголовке только имя программы; версия видна в «О программе»."""
+    from app.version import APP_TITLE
 
     win = MainWindow(tmp_path / "data")
     try:
-        assert win.windowTitle() == APP_TITLE
-        assert commit_tag() in win.windowTitle()
-        assert win.windowTitle().startswith("PhotoDesk · ")
+        assert win.windowTitle() == APP_TITLE == "PhotoDesk"
     finally:
         win.close()
 

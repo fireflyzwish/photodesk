@@ -432,6 +432,17 @@ def test_closing_task_queue_keeps_auto_hide():
     assert panel._auto_hide
 
 
+def test_i18n_catalogs_switch_language(tmp_path):
+    from app import i18n
+
+    i18n.set_language("ru")
+    assert i18n.t("settings_title", "Настройки") == "Настройки"
+    i18n.set_language("en")
+    assert i18n.t("settings_title", "Настройки") == "Settings"
+    assert "Build:" in i18n.t("about_text", "")
+    i18n.set_language("ru")
+
+
 def test_about_dialog_shows_current_version(tmp_path):
     from app.main_window import MainWindow
     from PySide6.QtWidgets import QMessageBox
