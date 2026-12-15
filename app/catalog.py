@@ -188,7 +188,7 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
             conn.commit()
             # Бэкап перед ЛЮБОЙ отложенной перестройкой схемы, а не только до v7:
             # миграции идут до v10, а _migrate_similarity() DROP-ает legacy-таблицы
-            # даже на свежей версии. Жёсткое правило §2.4 beam.md: без копии нельзя.
+            # даже на свежей версии. Миграции без копии БД не запускаем.
             from app.migrations import MigrationRunner
 
             runner = MigrationRunner(conn, self.db_path)

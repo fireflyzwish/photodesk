@@ -16,6 +16,8 @@ venv/
 *.db-wal
 *.db-shm
 photodesk.ini
+photodesk.ini.*
+!photodesk.ini.example
 photodesk.log
 
 # Build
@@ -25,6 +27,8 @@ AppDir/
 *.spec.bak
 *.AppImage
 appimagetool*
+*.bak
+*.old
 
 # Local test artifacts
 _worker_shutdown_data/
@@ -32,3 +36,6 @@ _worker_shutdown_data/
 # OS
 .DS_Store
 Thumbs.db
+
+# Local working notes (may contain private paths)
+beam.md

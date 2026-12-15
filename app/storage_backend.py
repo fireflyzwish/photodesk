@@ -31,7 +31,7 @@ class LocalStorageBackend(StorageBackend):
     def _path(self, key: str) -> Path:
         # pathlib: абсолютный key полностью переопределяет root, а «..»
         # выходит за него. Иначе upload/delete пишут и удаляют произвольные
-        # файлы пользователя (правило §2.3 beam.md — данные неприкосновенны).
+        # файлы пользователя (данные пользователя неприкосновенны).
         if not key or Path(key).is_absolute():
             raise ValueError(f"invalid storage key: {key!r}")
         root = self.root.resolve()

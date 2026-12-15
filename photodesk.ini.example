@@ -1,0 +1,14 @@
+# Example configuration for PhotoDesk.
+# Copy to photodesk.ini next to the executable or project root and adjust.
+[General]
+# Leave empty to use ~/.photodesk (or $PHOTODESK_HOME when set).
+data_dir=
+theme=dark
+
+[cache]
+images=true
+video=true
+
+[scan]
+startup=false
+periodic=false

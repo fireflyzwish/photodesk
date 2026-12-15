@@ -31,12 +31,15 @@ mkdir -p "$APPDIR/usr/bin" \
          "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 cp -a dist/PhotoDesk/. "$APPDIR/usr/bin/"
 
-"$PY" - <<'PY'
+TMP_ICON="$(mktemp --suffix=.png)"
+trap 'rm -f "$TMP_ICON"' EXIT
+"$PY" - "$TMP_ICON" <<'PY'
+import sys
 from PIL import Image
-Image.open("app_icon.ico").save("$TMP_ICON")
+Image.open("app_icon.ico").save(sys.argv[1])
 PY
-cp $TMP_ICON "$APPDIR/usr/share/icons/hicolor/256x256/apps/photodesk.png"
-cp $TMP_ICON "$APPDIR/photodesk.png"
+cp "$TMP_ICON" "$APPDIR/usr/share/icons/hicolor/256x256/apps/photodesk.png"
+cp "$TMP_ICON" "$APPDIR/photodesk.png"
 cat > "$APPDIR/PhotoDesk.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application

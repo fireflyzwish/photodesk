@@ -112,7 +112,9 @@ ruff check .
 - Documents open via the system default application.
 - Default data directory follows the application's working directory (`~/.photodesk`); override with `PHOTODESK_HOME`.
 - OpenCV (`opencv-python`) is optional: without it the app works, but the second pass of similar-photo search (ORB features) is disabled.
-- Настройки хранятся в `photodesk.ini` рядом с исполняемым файлом (или корнем проекта при запуске из исходников); при первом запуске переносятся из старого расположения `~/.config/PhotoDesk`.
+- Настройки хранятся в `photodesk.ini` рядом с исполняемым файлом (или корнем проекта при запуске из исходников); при первом запуске переносятся из старого расположения `~/.config/PhotoDesk`. Начните с `photodesk.ini.example` — этот файл не содержит локальных путей.
+- The shipped `.desktop` file expects a `photodesk` launcher in `PATH`; adjust the `Exec=` line for a custom install location.
+- `run_ver9.sh` inherits display settings from the caller; set `QT_QPA_PLATFORM`/`DISPLAY` yourself when running over SSH or in an unusual session.
 - Logging is written to `$PHOTODESK_HOME/photodesk.log`.
 - Поиск дубликатов «Похожие»: dHash принимает пары от 89 % схожести (≤ 7 бит). Более мягкие совпадения
   (обрезки, кадрирование) — только при подтверждении ключевыми точками ORB (нужен OpenCV, область до 30 000 фото).

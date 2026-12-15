@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Миграция оставшихся пользовательских строк UI на i18n-каталоги.
 
-Запуск во временном venv с argostranslate:
+Запуск в venv с установленным argostranslate:
     python tools/i18n_migrate_rest.py
 """
 

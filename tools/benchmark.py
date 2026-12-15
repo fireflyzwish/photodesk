@@ -4,8 +4,8 @@
 Запуск:
     python tools/benchmark.py --db /tmp/synth_100k.db [--root /synth/root1] [--out results.md]
 
-Без UI: замеряет слой данных (Catalog + PhotoListModel). Цифры — для раздела
-«Baseline» в beam.md. Не трогает рабочую БД.
+Без UI: замеряет слой данных (Catalog + PhotoListModel). Не трогает рабочую
+БД; результаты можно использовать как baseline-замеры.
 """
 
 from __future__ import annotations
