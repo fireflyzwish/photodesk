@@ -169,7 +169,8 @@ class TagRepositoryMixin(CatalogBase):
             params.extend(ext_params)
         conn = self._conn()
         rows = conn.execute(
-            f"SELECT p.path, p.folder, p.name, p.size, p.mtime, p.thumb, p.duration "
+            f"SELECT p.path, p.folder, p.name, p.size, p.mtime, p.thumb, p.duration, "
+            f"(SELECT group_concat(t2.tag, '|') FROM photo_tags t2 WHERE t2.path=p.path) AS tags "
             f"FROM photos p JOIN photo_tags pt ON pt.path = p.path "
             f"WHERE {where} ORDER BY {order}",
             params,
@@ -195,7 +196,8 @@ class TagRepositoryMixin(CatalogBase):
             params.extend(ext_params)
         conn = self._conn()
         rows = conn.execute(
-            f"SELECT p.path, p.folder, p.name, p.size, p.mtime, p.thumb, p.duration "
+            f"SELECT p.path, p.folder, p.name, p.size, p.mtime, p.thumb, p.duration, "
+            f"(SELECT group_concat(t2.tag, '|') FROM photo_tags t2 WHERE t2.path=p.path) AS tags "
             f"FROM photos p WHERE {where} ORDER BY {order}",
             params,
         ).fetchall()

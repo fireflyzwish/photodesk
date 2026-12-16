@@ -114,6 +114,8 @@ class PhotoListModel(QAbstractListModel):
     SpecRole = int(Qt.ItemDataRole.UserRole) + 7  # «1920×1080  2,5 МБ»
     DateRole = int(Qt.ItemDataRole.UserRole) + 8  # метка времени (EXIF или mtime)
     CrossFolderRole = int(Qt.ItemDataRole.UserRole) + 9  # дубль из другой папки
+    RatingRole = int(Qt.ItemDataRole.UserRole) + 10      # оценка 1..10 (0 — нет)
+    TagsRole = int(Qt.ItemDataRole.UserRole) + 11       # список тегов фото
 
     thumbRequested = Signal(str, str, int)
 
@@ -205,6 +207,13 @@ class PhotoListModel(QAbstractListModel):
             return photo["name"]
         if role == self.CrossFolderRole:
             return bool(photo.get("cross_folder"))
+        if role == self.RatingRole:
+            return int(photo.get("rating") or 0)
+        if role == self.TagsRole:
+            raw = photo.get("tags") or ""
+            if isinstance(raw, (list, tuple)):
+                return [str(x) for x in raw]
+            return [x for x in str(raw).split("|") if x]
         if role == self.PathRole:
             return photo["path"]
         if role == self.PhotoRole:

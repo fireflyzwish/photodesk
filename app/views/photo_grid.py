@@ -236,6 +236,43 @@ class CardDelegate(QStyledItemDelegate):
             ph.addRoundedRect(QRectF(img_box), 6, 6)
             painter.fillPath(ph, theme.color("card_placeholder"))
 
+        tags = index.data(PhotoListModel.TagsRole) or []
+        if tags:
+            # теги видны прямо на карточке в режиме «Теги»: до трёх цветных
+            # ярлыков поверх нижней части миниатюры.
+            tag_font = QFont(option.font)
+            tag_font.setPixelSize(10)
+            tag_font.setBold(True)
+            painter.setFont(tag_font)
+            fm = painter.fontMetrics()
+            x = img_box.x() + 4
+            y = img_box.bottom() - 22
+            for tag in list(tags)[:3]:
+                label = tag if len(tag) <= 14 else tag[:13] + "…"
+                tw = min(img_box.width() - 8, fm.horizontalAdvance(label) + 12)
+                if x + tw > img_box.right() - 4:
+                    break
+                pill = QPainterPath()
+                pill.addRoundedRect(QRectF(x, y, tw, 18), 9, 9)
+                painter.fillPath(pill, QBrush(theme.color("accent")))
+                painter.setPen(theme.color("text_bright"))
+                painter.drawText(int(x), int(y), int(tw), 18, int(Qt.AlignmentFlag.AlignCenter), label)
+                x += tw + 4
+
+        rating = int(index.data(PhotoListModel.RatingRole) or 0)
+        if rating > 0:
+            # Оценка: заметный бейдж слева вверху миниатюры.
+            rb = QPainterPath()
+            rb.addRoundedRect(QRectF(img_box.x() + 4, img_box.y() + 4, 38, 20), 10, 10)
+            painter.fillPath(rb, QBrush(theme.color("accent")))
+            painter.setPen(theme.color("text_bright"))
+            badge_font = QFont(option.font)
+            badge_font.setPixelSize(11)
+            badge_font.setBold(True)
+            painter.setFont(badge_font)
+            painter.drawText(int(img_box.x() + 4), int(img_box.y() + 4), 38, 20,
+                             int(Qt.AlignmentFlag.AlignCenter), f"★{rating}")
+
         if index.data(PhotoListModel.CrossFolderRole):
             # дубль из другой папки: заметный значок в углу миниатюры
             chip = 20

@@ -93,9 +93,13 @@ def _tag_row_widget(box: "_TagCheckBox") -> QWidget:
     lay.setSpacing(6)
     chip = QLabel()
     chip.setPixmap(tag_label_icon(box.text()).pixmap(16, 16))
-    chip.setFixedWidth(18)
+    chip.setFixedWidth(24)
+    chip.setStyleSheet("padding-left: 2px; padding-right: 6px;")
     chip.setToolTip(t('ui_d71b1dff8ff4', "Цвет тега"))
     lay.addWidget(chip)
+    # Отступ между индикатором и текстом: цветной ярлык не должен визуально
+    # сливаться с первой буквой тега в узкой колонке диалога.
+    box.setStyleSheet("QCheckBox { spacing: 10px; }")
     lay.addWidget(box, 1)
     return row
 
@@ -356,8 +360,8 @@ class TagsDialog(QDialog):
         _TagCheckBox._last_index = None
         self.setWindowTitle(t('ui_8802065ad955', "Теги выделенных фото"))
         self.setStyleSheet(theme.build_dialog_qss())
-        self.resize(430, 300)
-        self.setMinimumSize(380, 260)
+        self.resize(520, 340)
+        self.setMinimumSize(460, 300)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 14, 16, 14)

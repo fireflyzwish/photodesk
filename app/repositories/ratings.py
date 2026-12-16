@@ -63,7 +63,7 @@ class RatingRepositoryMixin:
             where = "WHERE photos.folder=?" if folder is not None else ""
             params = (_norm(folder),) if folder is not None else ()
             rows = conn.execute(
-                "SELECT photos.* FROM photos "
+                "SELECT photos.*, photo_ratings.stars AS rating FROM photos "
                 "JOIN photo_ratings ON photo_ratings.path=photos.path "
                 f"{where} ORDER BY photo_ratings.stars DESC, photos.name COLLATE NOCASE ASC",
                 params,

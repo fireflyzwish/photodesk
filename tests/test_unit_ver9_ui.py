@@ -587,6 +587,22 @@ def test_cross_folder_role_in_photo_model(tmp_path):
     assert model.data(model.index(1), model.CrossFolderRole) is False
 
 
+def test_rating_and_tags_roles_in_photo_model(tmp_path):
+    from app.models import PhotoListModel
+
+    model = PhotoListModel(str(tmp_path / "thumbs"))
+    model.setPhotos([
+        {"path": "/a/x.jpg", "name": "x.jpg", "folder": "/a", "size": 1,
+         "mtime": 1, "rating": 7, "tags": "отпуск|море"},
+        {"path": "/b/y.jpg", "name": "y.jpg", "folder": "/b", "size": 1,
+         "mtime": 1},
+    ])
+    assert model.data(model.index(0), model.RatingRole) == 7
+    assert model.data(model.index(0), model.TagsRole) == ["отпуск", "море"]
+    assert model.data(model.index(1), model.RatingRole) == 0
+    assert model.data(model.index(1), model.TagsRole) == []
+
+
 def test_compare_caption_elides_long_name_to_one_line(tmp_path):
     """Длинное имя в режиме сравнения усекается, % остаётся видимым."""
     viewer = InlineViewer()
