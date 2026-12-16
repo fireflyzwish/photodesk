@@ -4,11 +4,42 @@ from pathlib import Path
 
 import pytest
 from app.imaging import apply_edits, export_edits
+from app.views.photo_export import PhotoExportThread
 from PIL import Image
+from PySide6.QtCore import QCoreApplication
 
 
 def _make(path: Path):
     Image.new("RGB", (64, 48), (10, 20, 30)).save(path, "JPEG", quality=90)
+
+
+def test_export_thread_emits_done_and_keeps_source(tmp_path: Path):
+    src = tmp_path / "thread_src.jpg"
+    _make(src)
+    before = src.read_bytes()
+
+    thread = PhotoExportThread(str(src), 90.0, False, False, None)
+    result = {}
+
+    def on_done(source, output, w, h):
+        result.update(source=source, output=output, w=w, h=h)
+
+    def on_failed(message):
+        result["failed"] = message
+
+    thread.done.connect(on_done)
+    thread.failed.connect(on_failed)
+    app = QCoreApplication.instance() or QCoreApplication([])
+    thread.start()
+    assert thread.wait(5000), "export thread should finish"
+    app.processEvents()
+
+    assert "failed" not in result, result
+    assert result["source"] == str(src)
+    assert result["w"] == 48 and result["h"] == 64
+    assert Path(result["output"]).exists()
+    assert result["output"] != str(src)
+    assert src.read_bytes() == before, "original file must not be modified"
 
 
 def test_apply_edits_noop(tmp_path: Path):
