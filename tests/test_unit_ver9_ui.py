@@ -837,3 +837,24 @@ def test_language_switch_retranslates_menu(tmp_path):
     finally:
         set_language(previous)
         win.close()
+
+
+def test_english_mode_translates_status_dialogs(tmp_path):
+    from app.coordinators_maintenance import CleanupReportDialog
+    from app.i18n import get_language, set_language
+    from app.views.ml_errors import MlErrorsDialog
+
+    previous = get_language()
+    set_language("en")
+    cleanup = CleanupReportDialog([], [])
+    errors = MlErrorsDialog(Catalog(tmp_path / "c.db"))
+    try:
+        assert cleanup.windowTitle() == "Delete empty folders"
+        assert "No empty folders found" in cleanup.findChild(QLabel).text()
+        assert errors.windowTitle() == "ML indexing errors"
+        assert "Files with errors: 0" in errors._head.text()
+        assert errors._table.horizontalHeaderItem(0).text() == "File"
+    finally:
+        cleanup.close()
+        errors.close()
+        set_language(previous)

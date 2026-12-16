@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication
 logger = logging.getLogger(__name__)
 
 from app import feed as feed_mod
+from app.i18n import t
 from app.mixins_base import MixinBase
 from app.views.photo_grid import thumb_size_px
 
@@ -88,7 +89,7 @@ class LibraryStateMixin(MixinBase):
             roots = ", ".join(sorted(self._scanning_roots_snapshot()))
             self._scan_lbl.setText(f"Сканирование: {roots}")
         elif self._last_scan_done:
-            self._scan_lbl.setText(f"Сканирование завершено: {self._last_scan_done}")
+            self._scan_lbl.setText(t("scan_finished", "Сканирование завершено: {}").format(self._last_scan_done))
         else:
             self._scan_lbl.setText("")
     def _on_folder_selected(self, path: str):

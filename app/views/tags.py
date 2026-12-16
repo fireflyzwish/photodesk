@@ -231,7 +231,7 @@ class TagPanel(QWidget):
         self.tree.currentItemChanged.connect(self._on_current_changed)
         layout.addWidget(self.tree, 1)
 
-        add_btn = PushButton("Новый тег…")
+        add_btn = PushButton(t("new_tag", "Новый тег…"))
         add_btn.clicked.connect(self._on_add)
         layout.addWidget(add_btn)
 
@@ -368,7 +368,7 @@ class TagsDialog(QDialog):
         root.setSpacing(10)
 
         muted = f"color: {theme.current()['muted']};"
-        head = QLabel(f"Фотографий выделено: {len(self._paths)}")
+        head = QLabel(t("selected_photos", "Фотографий выделено: {}").format(len(self._paths)))
         head.setStyleSheet(muted)
         root.addWidget(head)
 
@@ -504,7 +504,7 @@ class TagManagerDialog(QDialog):
         root.addWidget(info)
 
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Тег", "Фото"])
+        self.tree.setHeaderLabels([t("tag_column", "Тег"), t("photos_column", "Фото")])
         self.tree.setAlternatingRowColors(True)
         self.tree.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
         self.tree.setRootIsDecorated(False)

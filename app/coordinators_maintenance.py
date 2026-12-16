@@ -27,6 +27,7 @@ from qfluentwidgets import PushButton
 
 from app import theme
 from app.config import as_int
+from app.i18n import t
 from app.mixins_base import MixinBase
 
 logger = logging.getLogger(__name__)
@@ -57,18 +58,18 @@ class CleanupReportDialog(QDialog):
 
     def __init__(self, removed: list[str], failed: list[str], parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Удаление пустых директорий")
+        self.setWindowTitle(t("cleanup_title", "Удаление пустых директорий"))
         self.resize(560, 440)
         self._removed = list(removed)
         self._failed = list(failed)
         layout = QVBoxLayout(self)
         parts = []
         if self._removed:
-            parts.append(f"Удалено пустых папок: {len(self._removed)}")
+            parts.append(t("cleanup_removed", "Удалено пустых папок: {}").format(len(self._removed)))
         else:
-            parts.append("Пустых папок не найдено")
+            parts.append(t("cleanup_none", "Пустых папок не найдено"))
         if self._failed:
-            parts.append(f"Не удалось удалить: {len(self._failed)}")
+            parts.append(t("cleanup_failed", "Не удалось удалить: {}").format(len(self._failed)))
         self._summary_lbl = QLabel("  ".join(parts))
         layout.addWidget(self._summary_lbl)
         list_w = QListWidget()
@@ -77,7 +78,7 @@ class CleanupReportDialog(QDialog):
         for p in self._failed:
             list_w.addItem(QListWidgetItem(f"⚠ {p}"))
         layout.addWidget(list_w, 1)
-        close_btn = PushButton("Закрыть")
+        close_btn = PushButton(t("close", "Закрыть"))
         close_btn.clicked.connect(self.accept)
         row = QHBoxLayout()
         row.addStretch(1)

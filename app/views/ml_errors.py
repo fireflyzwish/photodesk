@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from app import theme
+from app.i18n import t
 
 
 class MlErrorsDialog(QDialog):
@@ -27,7 +28,7 @@ class MlErrorsDialog(QDialog):
     def __init__(self, catalog, parent=None):
         super().__init__(parent)
         self._catalog = catalog
-        self.setWindowTitle("Ошибки ML-индексации")
+        self.setWindowTitle(t("ml_title", "Ошибки ML-индексации"))
         self.setStyleSheet(theme.build_dialog_qss())
         self.resize(900, 520)
         self.setMinimumSize(620, 360)
@@ -38,18 +39,17 @@ class MlErrorsDialog(QDialog):
 
         rows = catalog.ml_errors()
         muted = f"color: {theme.current()['muted']};"
-        self._head = QLabel(f"Файлов с ошибками: {len(rows)}")
+        self._head = QLabel(t("ml_files_with_errors", "Файлов с ошибками: {}").format(len(rows)))
         root.addWidget(self._head)
         hint = QLabel(
-            "Эти файлы пропущены при построении ML-векторов: чаще всего это "
-            "неподдерживаемый формат (HEIC/RAW) или повреждённый файл."
+            t("ml_explanation", "Эти файлы пропущены при построении ML-векторов: чаще всего это неподдерживаемый формат (HEIC/RAW) или повреждённый файл.")
         )
         hint.setWordWrap(True)
         hint.setStyleSheet(muted)
         root.addWidget(hint)
 
         self._table = QTableWidget(0, 2)
-        self._table.setHorizontalHeaderLabels(["Файл", "Причина"])
+        self._table.setHorizontalHeaderLabels([t("ml_file_col", "Файл"), t("ml_reason_col", "Причина")])
         self._table.verticalHeader().setVisible(False)
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -69,17 +69,17 @@ class MlErrorsDialog(QDialog):
         root.addWidget(self._table, 1)
 
         btns = QHBoxLayout()
-        copy_btn = QPushButton("Копировать список")
+        copy_btn = QPushButton(t("ml_copy", "Копировать список"))
         copy_btn.clicked.connect(self._copy_all)
         btns.addWidget(copy_btn)
-        open_btn = QPushButton("Открыть папку")
+        open_btn = QPushButton(t("ml_open_folder", "Открыть папку"))
         open_btn.clicked.connect(self._open_folder)
         btns.addWidget(open_btn)
         btns.addStretch(1)
-        clear_btn = QPushButton("Очистить список")
+        clear_btn = QPushButton(t("ml_clear", "Очистить список"))
         clear_btn.clicked.connect(self._clear)
         btns.addWidget(clear_btn)
-        close_btn = QPushButton("Закрыть")
+        close_btn = QPushButton(t("close", "Закрыть"))
         close_btn.setDefault(True)
         close_btn.clicked.connect(self.accept)
         btns.addWidget(close_btn)
@@ -110,4 +110,4 @@ class MlErrorsDialog(QDialog):
     def _clear(self):
         self._catalog.clear_ml_errors()
         self._table.setRowCount(0)
-        self._head.setText("Файлов с ошибками: 0")
+        self._head.setText(t("ml_files_with_errors", "Файлов с ошибками: {}").format(0))

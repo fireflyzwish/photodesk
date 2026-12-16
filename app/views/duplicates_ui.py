@@ -76,7 +76,7 @@ def build_duplicates_ui(host, *, GroupsTree, SampleDropWidget, InlineViewer) -> 
         # точные группы — файловое тождество, перетаскивание бессмысленно
         tree_cls = GroupsTree if accept_photos else QTreeWidget
         tree = tree_cls()
-        tree.setHeaderLabels(["Папка", "Файлов", "Похожесть"])
+        tree.setHeaderLabels([t("folder_header", "Папка"), t("files_count_header", "Файлов"), t("similarity_header", "Похожесть")])
         tree.setAlternatingRowColors(True)
         tree.setRootIsDecorated(False)
         tree.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
@@ -99,12 +99,12 @@ def build_duplicates_ui(host, *, GroupsTree, SampleDropWidget, InlineViewer) -> 
     page_e, host._groups_exact, host._empty_exact = make_group_tab(
         "Файлы с полностью одинаковым содержимым (SHA-256)."
     )
-    host._tabs.addTab(page_e, "Точные")
+    host._tabs.addTab(page_e, t("dup_exact", "Точные"))
     page_s, host._groups_similar, host._empty_similar = make_group_tab(
         "Визуально похожие кадры с поддержкой поворотов (0°, 90°, 180°, 270°).",
         accept_photos=True,
     )
-    host._tabs.addTab(page_s, "Похожие")
+    host._tabs.addTab(page_s, t("dup_similar", "Похожие"))
     left_l.addWidget(host._tabs, 1)
 
     host._sample_drop = SampleDropWidget()
@@ -117,7 +117,7 @@ def build_duplicates_ui(host, *, GroupsTree, SampleDropWidget, InlineViewer) -> 
     host._rb_library.setChecked(host.current_folder is None)
     scope_box.addWidget(host._rb_library)
     host._rb_current = QRadioButton(
-        f"Папка: {host.current_folder}" if host.current_folder else "Папка: не открыта"
+        f"{t("folder_header", "Папка")}: {host.current_folder}" if host.current_folder else t("folder_not_open", "Папка: не открыта")
     )
     host._rb_current.setEnabled(bool(host.current_folder))
     # восстанавливаем область, выбранную в прошлый раз: иначе после
@@ -170,7 +170,7 @@ def build_duplicates_ui(host, *, GroupsTree, SampleDropWidget, InlineViewer) -> 
         # показываем интерпретатор, которым запущено приложение: pip нужно
         # вызвать именно им, иначе библиотека встанет в другое окружение
         cv_hint = QLabel(
-            "OpenCV не найден"
+            t("opencv_missing", "OpenCV не найден")
             + (f" ({CV2_ERROR})" if CV2_ERROR else "")
             + ".\nУстановите командой:\n"
             + f'"{sys.executable}" -m pip install opencv-python-headless numpy'
@@ -185,8 +185,8 @@ def build_duplicates_ui(host, *, GroupsTree, SampleDropWidget, InlineViewer) -> 
     ref_row.setSpacing(6)
     ref_row.addWidget(QLabel(t('ui_7237301eb2fd', "Эталон:")))
     host._ref_combo = QComboBox()
-    host._ref_combo.addItem("Из текущей папки", "folder")
-    host._ref_combo.addItem("По более новой дате", "date")
+    host._ref_combo.addItem(t("ref_current_folder", "Из текущей папки"), "folder")
+    host._ref_combo.addItem(t("ref_newer_date", "По более новой дате"), "date")
     ref_row.addWidget(host._ref_combo, 1)
     left_l.addLayout(ref_row)
 

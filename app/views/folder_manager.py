@@ -65,7 +65,7 @@ class FolderManagerDialog(QDialog):
         body.setSpacing(14)
 
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Папка", "Режим", "Фото"])
+        self.tree.setHeaderLabels([t("folder_header", "Папка"), t("mode_header", "Режим"), t("photos_header", "Фото")])
         self.tree.setAlternatingRowColors(True)
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tree.setRootIsDecorated(False)
@@ -249,7 +249,7 @@ class FolderManagerDialog(QDialog):
         self._sp_full = QSpinBox()
         self._sp_full.setRange(0, 720)
         self._sp_full.setSuffix(" ч")
-        self._sp_full.setSpecialValueText("только вручную")
+        self._sp_full.setSpecialValueText(t("manual_only", "только вручную"))
         self._sp_full.setValue(cfg["scan/full_every_h"])
         grid.addWidget(full_lbl, 2, 0)
         grid.addWidget(self._sp_full, 2, 1)

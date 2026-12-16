@@ -58,8 +58,8 @@ class ImageCompareDialog(QDialog):
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(10)
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.addWidget(self._create_image_panel("Эталонное фото", self.ref_path))
-        splitter.addWidget(self._create_image_panel("Выбранный дубликат", self.dup_path))
+        splitter.addWidget(self._create_image_panel(t("reference_photo", "Эталонное фото"), self.ref_path))
+        splitter.addWidget(self._create_image_panel(t("selected_duplicate", "Выбранный дубликат"), self.dup_path))
         splitter.setSizes([500, 500])
         root.addWidget(splitter, 1)
 
@@ -72,20 +72,20 @@ class ImageCompareDialog(QDialog):
             parts = []
             if self.similarity is not None:
                 # то же число, что в списке групп и на карточке файла
-                parts.append(f"<b>Сходство с эталоном:</b> {self.similarity:.1f} %")
+                parts.append(f"<b>{t("similarity_label", "Сходство с эталоном:")}</b> {self.similarity:.1f} %")
             details = []
             if self.distance is not None:
                 details.append(
-                    f"dHash: {self.distance} бит "
+                    f"{t("dhash_bits", "dHash: {} бит").format(self.distance)} "
                     f"({similarity_pct(self.distance):.1f} %, с учётом поворотов)"
                 )
             if self.inliers:
-                details.append(f"ключевых точек ORB + RANSAC: {self.inliers}")
+                details.append(t("orb_inliers", "ключевых точек ORB + RANSAC: {}").format(self.inliers))
             if details:
-                parts.append("<b>Способы:</b> " + "  ".join(details))
+                parts.append(f"<b>{t("methods", "Способы:")}</b> " + "  ".join(details))
             stats_text = "<br>".join(parts)
         else:
-            stats_text = "<b>Точные дубликаты</b> (SHA-256 совпадает на 100%)"
+            stats_text = f"<b>{t("dup_exact", "Точные дубликаты")}</b> ({t("exact_dup_note", "SHA-256 совпадает на 100%")})"
 
         info_lbl = QLabel(stats_text)
         info_lbl.setTextFormat(Qt.TextFormat.RichText)
@@ -128,7 +128,7 @@ class ImageCompareDialog(QDialog):
             img_lbl.setPixmap(pm)
             dim_str = f"{source.width()}×{source.height()}"
         else:
-            img_lbl.setText(t('ui_1b382f7e3154', "Не удалось загрузить фото"))
+            img_lbl.setText(t("photo_loading_failed", "Не удалось загрузить фото"))
             dim_str = "—"
         layout.addWidget(img_lbl, 1)
 
@@ -137,7 +137,7 @@ class ImageCompareDialog(QDialog):
         except OSError:
             size_str = "—"
 
-        meta_text = f"<b>Файл:</b> {os.path.basename(path)}<br><b>Размер:</b> {size_str}  <b>Разрешение:</b> {dim_str}"
+        meta_text = f"<b>{t("file_label", "Файл:")}</b> {os.path.basename(path)}<br><b>{t("size_label", "Размер:")}</b> {size_str}  <b>{t("resolution_label", "Разрешение:")}</b> {dim_str}"
         meta_lbl = QLabel(meta_text)
         meta_lbl.setTextFormat(Qt.TextFormat.RichText)
         meta_lbl.setWordWrap(True)
@@ -182,13 +182,16 @@ class _ComparePanel(QWidget):
 
     deleteRequested = Signal()
 
-    def __init__(self, title: str, parent=None):
+    def __init__(self, title: str, parent=None, reference: bool | None = None):
         super().__init__(parent)
         self.path: str | None = None
         lay = QVBoxLayout(self)
         lay.setContentsMargins(6, 4, 6, 4)
         lay.setSpacing(4)
-        is_reference = title.startswith("Эталон")
+        is_reference = (
+            title.startswith(("Эталон", "Reference"))
+            if reference is None else reference
+        )
         header = QLabel(f"<b>{title}</b>")
         header.setAlignment(Qt.AlignmentFlag.AlignCenter)
         if is_reference:
@@ -267,7 +270,7 @@ class InlineViewer(QWidget):
         # динамический выбор режима просмотра
         self._mode_group = QButtonGroup(self)
         self._mode_group.setExclusive(True)
-        for key, label in (("normal", "Обычный"), ("compare", "С эталоном")):
+        for key, label in (("normal", t("view_normal_short", "Обычный")), ("compare", t("view_compare_short", "С эталоном"))):
             btn = QPushButton(label)
             btn.setObjectName(f"viewMode_{key}")
             btn.setCheckable(True)
@@ -337,8 +340,8 @@ class InlineViewer(QWidget):
         self._compare.setStyleSheet(
             f"QSplitter::handle:horizontal {{ background: {theme.current()['btn_border']}; }}"
         )
-        self._ref_panel = _ComparePanel("Эталонное фото")
-        self._dup_panel = _ComparePanel("Выбранный дубликат")
+        self._ref_panel = _ComparePanel(t("reference_photo", "Эталонное фото"), reference=True)
+        self._dup_panel = _ComparePanel(t("selected_duplicate", "Выбранный дубликат"), reference=False)
         self._ref_panel.deleteRequested.connect(
             lambda: self._panel_delete_requested(self._ref_panel)
         )
@@ -521,10 +524,10 @@ class InlineViewer(QWidget):
             size_str = "—"
         text = (
             f"<b>{os.path.basename(path)}</b> &nbsp;·&nbsp; "
-            f"{self._pos + 1} из {len(self._paths)} &nbsp;·&nbsp; {size_str}"
+            f"{self._pos + 1} {t("of_label", "из")} {len(self._paths)} &nbsp;·&nbsp; {size_str}"
         )
         if not ok:
-            text += " &nbsp;·&nbsp; не удалось загрузить"
+            text += f" &nbsp;·&nbsp; {t("cannot_load", "не удалось загрузить")}"
         self._title.setText(text)
         self._prev.setEnabled(self._pos > 0)
         self._next.setEnabled(self._pos < len(self._paths) - 1)

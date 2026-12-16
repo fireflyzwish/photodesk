@@ -529,8 +529,8 @@ class DuplicatesPage(DuplicatesCacheMixin, DuplicatesClusteringMixin, Duplicates
         self._presenter.fill_groups(tree, groups, similar)
 
     def _update_views(self):
-        self._tabs.setTabText(0, self._tab_title("Точные", self.exact_groups, self._last_exact_on))
-        self._tabs.setTabText(1, self._tab_title("Похожие", self.similar_groups, self._last_similar_on))
+        self._tabs.setTabText(0, self._tab_title(t("dup_exact", "Точные"), self.exact_groups, self._last_exact_on))
+        self._tabs.setTabText(1, self._tab_title(t("dup_similar", "Похожие"), self.similar_groups, self._last_similar_on))
         self._groups_exact.setVisible(bool(self.exact_groups))
         self._empty_exact.setVisible(not self.exact_groups)
         if not self.exact_groups:
@@ -556,7 +556,7 @@ class DuplicatesPage(DuplicatesCacheMixin, DuplicatesClusteringMixin, Duplicates
             return "Поиск прерван"
         if self._too_many:
             return "Слишком много совпадений при таком пороге — сдвиньте слайдер вправо"
-        return "Дубликатов не найдено"
+        return t("dup_empty", "Дубликатов не найдено")
 
     def _on_tab_changed(self, _index: int):
         self._rebuild_feed()
