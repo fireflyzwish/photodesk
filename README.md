@@ -9,6 +9,20 @@ components — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (notably
 `qfluentwidgets` is GPLv3, so distributing the binary requires GPLv3
 compliance).
 
+## Screenshots
+
+All screenshots below are generated from synthetic, license-free images.
+
+<p align="center"><img src="docs/screenshots/01-library.png" width="720" alt="PhotoDesk library"></p>
+<p align="center"><img src="docs/screenshots/02-photo-viewer.png" width="720" alt="PhotoDesk photo viewer"></p>
+<p align="center"><img src="docs/screenshots/03-duplicates.png" width="720" alt="PhotoDesk duplicate search"></p>
+
+To regenerate them:
+
+```bash
+QT_QPA_PLATFORM=offscreen python tools/make_screenshots.py
+```
+
 ## Quick start
 
 ### Option A: AppImage (Debian/Ubuntu)
