@@ -4,10 +4,11 @@ Photo manager for Debian/Ubuntu: tagging, 1–10 star ratings, file-type
 filtering, photo editing, video playback and duplicate search (exact copies
 plus visually similar images with DINOv2).
 
-Licensed under the [MIT license](LICENSE). Binary bundles include third-party
-components — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (notably
-`qfluentwidgets` is GPLv3, so distributing the binary requires GPLv3
-compliance).
+Licensed under the [GNU GPL v3 or later](LICENSE). Binary bundles include
+third-party components — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The whole project is GPLv3-compatible because its UI depends on
+`qfluentwidgets` (GPLv3); this keeps source and distributed binaries under a
+consistent license.
 
 ## Screenshots
 
