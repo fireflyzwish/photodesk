@@ -2,6 +2,8 @@
 
 import os
 
+from app.i18n import get_language, t
+
 
 def build_folder_feed(catalog, folder, sort, sort_desc, is_supported, exts=None) -> tuple[list, dict]:
     # фильтр по расширениям — в SQL (до выборки), Python-проверка оставлена
@@ -47,18 +49,19 @@ def stats_text(photos: list, elapsed: float) -> str:
     total = sum(p.get("size") or 0 for p in photos)
     pixels = sum((p.get("width") or 0) * (p.get("height") or 0) for p in photos)
     if total >= 1024 ** 3:
-        size_s = f"{total / 1024 ** 3:.1f} ГБ"
+        size_s = f"{total / 1024 ** 3:.1f} {t('size_gb', 'ГБ')}"
     else:
-        size_s = f"{total / 1024 ** 2:.1f} МБ"
+        size_s = f"{total / 1024 ** 2:.1f} {t('size_mb', 'МБ')}"
     if pixels >= 1_000_000_000:
-        px_s = f"{pixels / 1e9:.1f} ГПикс"
+        px_s = f"{pixels / 1e9:.1f} {t('pixels_gpix', 'ГПикс')}"
     else:
-        px_s = f"{pixels / 1e6:.1f} МПикс"
-    text = (
-        f"Показано {n} фото в {m} {_plural_folders(m)} "
-        f"({elapsed:.3f} с)  {size_s} ({px_s})"
+        px_s = f"{pixels / 1e6:.1f} {t('pixels_mpix', 'МПикс')}"
+    folder_word = t('folder_one', 'папке') if m == 1 else t('folder_many', 'папках')
+    text = t('stats_template', 'Показано {n} фото в {m} {folders_word} ({elapsed:.3f} {seconds}) {size} ({pixels})').format(
+        n=n, m=m, folders_word=folder_word, elapsed=elapsed, seconds=t('seconds_unit', 'с'),
+        size=size_s, pixels=px_s,
     )
-    return text.replace(".", ",")
+    return text.replace('.', ',') if get_language() == 'ru' else text
 
 
 def _plural_folders(n: int) -> str:

@@ -316,5 +316,16 @@
   "resolution_label": "Разрешение:",
   "photo_loading_failed": "Не удалось загрузить фото",
   "of_label": "из",
-  "cannot_load": "не удалось загрузить"
+  "cannot_load": "не удалось загрузить",
+  "stats_template": "Показано {n} фото в {m} {folders_word} ({elapsed:.3f} {seconds}) {size} ({pixels})",
+  "folder_one": "папке",
+  "folder_many": "папках",
+  "seconds_unit": "с",
+  "size_gb": "ГБ",
+  "size_mb": "МБ",
+  "pixels_gpix": "ГПикс",
+  "pixels_mpix": "МПикс",
+  "loaded_part": "загружено {} из {}",
+  "reading_folder": "Чтение папки…",
+  "scanning_roots": "Сканирование: {}"
 }

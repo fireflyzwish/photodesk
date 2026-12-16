@@ -80,14 +80,14 @@ class LibraryStateMixin(MixinBase):
         text = feed_mod.stats_text(photos, self._view_elapsed)
         total = self.model.totalCount()
         if total > len(photos):
-            text = f"{text}  ·  загружено {len(photos)} из {total}"
+            text = f"{text}  ·  {t('loaded_part', 'загружено {} из {}').format(len(photos), total)}"
         self.stats_label.setText(text)
     def _update_scan_indicator(self):
         if self._reading_dirs:
-            self._scan_lbl.setText("Чтение папки…")
+            self._scan_lbl.setText(t('reading_folder', 'Чтение папки…'))
         elif self._scanning_roots_snapshot():
             roots = ", ".join(sorted(self._scanning_roots_snapshot()))
-            self._scan_lbl.setText(f"Сканирование: {roots}")
+            self._scan_lbl.setText(t('scanning_roots', 'Сканирование: {}').format(roots))
         elif self._last_scan_done:
             self._scan_lbl.setText(t("scan_finished", "Сканирование завершено: {}").format(self._last_scan_done))
         else:
@@ -135,7 +135,7 @@ class LibraryStateMixin(MixinBase):
         if path in self._reading_dirs:
             return
         self._reading_dirs.add(path)
-        self._scan_lbl.setText("Чтение папки…")
+        self._scan_lbl.setText(t('reading_folder', 'Чтение папки…'))
         # Trigger a fast scan (full=False)
         self._scan_root(path, full=False, select=False)
     def _on_tag_selected(self, tag: str):

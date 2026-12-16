@@ -20,6 +20,7 @@ from PySide6.QtCore import (
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
+    QLabel,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -382,6 +383,20 @@ class MainWindow(
         # QMenuBar.clear() делает build_main_menu идемпотентным.
         self._build_menu()
         self.setWindowTitle(APP_TITLE)
+        if hasattr(self, "search"):
+            self.search.setPlaceholderText(t('ui_9fbeb9103feb', "Поиск по имени файла или папке…"))
+        hint = self.findChild(QLabel, "emptyHint")
+        if hint is not None:
+            hint.setText(t('ui_ecb7c6a5595c', "Откройте папку (Файл → Открыть папку…)\nили перетащите её в окно"))
+        if hasattr(self, "_update_stats_label"):
+            self._update_stats_label()
+        if hasattr(self, "_update_scan_indicator"):
+            self._update_scan_indicator()
+        if getattr(self, "_last_scan_done", ""):
+            self.statusBar().showMessage(
+                t('scan_finished', "Сканирование завершено: {}").format(self._last_scan_done),
+                5000,
+            )
 
     def _rebuild_tree(self):
         if self._closing:

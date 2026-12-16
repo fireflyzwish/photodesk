@@ -316,5 +316,16 @@
   "resolution_label": "Resolution:",
   "photo_loading_failed": "Failed to load photo",
   "of_label": "of",
-  "cannot_load": "failed to load"
+  "cannot_load": "failed to load",
+  "stats_template": "Showing {n} photos in {m} {folders_word} ({elapsed:.3f} {seconds}) {size} ({pixels})",
+  "folder_one": "folder",
+  "folder_many": "folders",
+  "seconds_unit": "s",
+  "size_gb": "GB",
+  "size_mb": "MB",
+  "pixels_gpix": "Gpix",
+  "pixels_mpix": "Mpix",
+  "loaded_part": "loaded {} of {}",
+  "reading_folder": "Reading folder…",
+  "scanning_roots": "Scanning: {}"
 }

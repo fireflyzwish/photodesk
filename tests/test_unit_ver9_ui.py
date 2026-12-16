@@ -828,12 +828,14 @@ def test_language_switch_retranslates_menu(tmp_path):
         en_titles = [a.text() for a in win.menuBar().actions()]
         assert "File" in en_titles and "View" in en_titles
         assert "Файл" not in en_titles
+        assert "Search by file name or folder" in win.search.placeholderText()
 
         set_language("ru")
         win._retranslate_ui()
         ru_titles = [a.text() for a in win.menuBar().actions()]
         assert "Файл" in ru_titles and "Вид" in ru_titles
         assert "File" not in ru_titles
+        assert "Поиск по имени файла" in win.search.placeholderText()
     finally:
         set_language(previous)
         win.close()
@@ -857,4 +859,22 @@ def test_english_mode_translates_status_dialogs(tmp_path):
     finally:
         cleanup.close()
         errors.close()
+        set_language(previous)
+
+
+def test_stats_text_is_translated():
+    from app.feed import stats_text
+    from app.i18n import get_language, set_language
+
+    previous = get_language()
+    photos = [{"folder": "/demo", "size": 2 * 1024 ** 2, "width": 10, "height": 10}]
+    try:
+        set_language("en")
+        en = stats_text(photos, 0.0012)
+        assert "Showing 1 photos in 1 folder" in en
+        assert "MB" in en and "Показано" not in en
+        set_language("ru")
+        ru = stats_text(photos, 0.0012)
+        assert "Показано 1 фото в 1 папке" in ru
+    finally:
         set_language(previous)
