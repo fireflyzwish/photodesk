@@ -23,14 +23,22 @@ download from Actions, then attach them manually to the GitHub Release.
 
 ## 3. Пуш и тег
 
+Use SSH or a GitHub CLI-authenticated HTTPS remote. Never put account passwords
+or tokens in the repository URL.
+
 ```bash
-git remote add origin <URL>          # если remote ещё не настроен
+git remote add origin git@github.com:fireflyzwish/photodesk.git
 git push -u origin HEAD
-git tag -a v9-final-2 -m "PhotoDesk ver9 final packaging"
-git push origin v9-final-2
+git push origin v0.9.0
 ```
 
-Тег prefixed `v*` автоматически запускает оба workflow:
+Create the release tag locally before pushing it:
+
+```bash
+git tag -a v0.9.0 -m "PhotoDesk 0.9.0"
+```
+
+The `v*` tag automatically starts both workflows:
 
 - `.github/workflows/build-appimage.yml` — AppImage для Debian/Ubuntu;
 - `.github/workflows/build-windows.yml` — `PhotoDesk.exe` для Windows.
@@ -39,7 +47,7 @@ git push origin v9-final-2
 
 ## 4. GitHub Release
 
-Создать Release для тега `v9-final-2` и приложить:
+Create a GitHub Release for `v0.9.0` and attach:
 
 - `PhotoDesk-x86_64.AppImage` (собран локально через `tools/build_appimage.sh`);
 - `PhotoDesk.exe` из артефакта Windows workflow.
