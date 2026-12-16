@@ -6,7 +6,6 @@ import logging
 import os
 import shutil
 import subprocess
-import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -21,22 +20,12 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QPixmap
 from PySide6.QtWidgets import (
-    QComboBox,
     QDialog,
     QFileDialog,
     QFrame,
-    QHBoxLayout,
-    QHeaderView,
     QLabel,
     QMenu,
     QMessageBox,
-    QPushButton,
-    QRadioButton,
-    QSlider,
-    QSplitter,
-    QStackedWidget,
-    QTabWidget,
-    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -56,7 +45,6 @@ from app.duplicates_presenter import DuplicatesPresenter
 from app.duplicates_util import group_folder_label
 from app.duplicates_util import plural_files as _plural_files
 from app.duplicates_util import plural_folders as _plural_folders
-from app.features import CV2_ERROR, HAVE_CV2
 from app.fsutil import move_to_recycle_bin
 from app.hashindex import (
     HashSnapshot,
@@ -79,7 +67,7 @@ from app.views.duplicates_compare import (
     _InlineThumbSignals,  # noqa: F401
     _InlineThumbTask,  # noqa: F401
 )
-from app.views.photo_grid import PhotoGridView, thumb_size_px
+from app.views.photo_grid import thumb_size_px
 from app.views.tags import TagsDialog
 from app.workers import thumb_dest_for
 
@@ -338,225 +326,8 @@ class DuplicatesPage(QWidget):
             logger.debug("sample drop theme update failed", exc_info=True)
 
     def _build_ui(self):
-        root = QVBoxLayout(self)
-        root.setContentsMargins(16, 16, 16, 16)
-        root.setSpacing(10)
-        muted = f"color: {theme.current()['muted']};"
-
-        header = QHBoxLayout()
-        header.setSpacing(8)
-        self._back_btn = QToolButton()
-        self._back_btn.setText(t('ui_0e688a0be117', "← Назад в библиотеку"))
-        self._back_btn.setToolTip(t('ui_297dd7e2a055', "Вернуться к основному просмотрщику библиотеки"))
-        self._back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._back_btn.clicked.connect(self.backRequested.emit)
-        header.addWidget(self._back_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-        header.addStretch(1)
-        self._header_layout = header  # сохраняем ссылку для скрытия/показа
-        root.addLayout(header)
-
-        # Прогресс, фаза и управление живут в «Очереди задач» главного окна.
-        # Локальную полосу и подпись фазы здесь не дублируем: в рабочей
-        # области — одно спокойное сообщение о выполняющемся поиске.
-        list_page = QWidget()
-        list_l = QVBoxLayout(list_page)
-        list_l.setContentsMargins(0, 0, 0, 0)
-        list_l.setSpacing(root.spacing())
-
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-
-        left = QWidget()
-        left.setMinimumWidth(280)
-        left.setMaximumWidth(420)
-        left_l = QVBoxLayout(left)
-        left_l.setContentsMargins(0, 0, 0, 0)
-        left_l.setSpacing(8)
-
-        self._tabs = QTabWidget()
-
-        def make_group_tab(hint: str, accept_photos: bool = False):
-            page = QWidget()
-            lay = QVBoxLayout(page)
-            lay.setContentsMargins(0, 6, 0, 0)
-            lay.setSpacing(6)
-            # «Похожие» принимают дроп карточек из ленты (перегруппировка);
-            # точные группы — файловое тождество, перетаскивание бессмысленно
-            tree_cls = _GroupsTree if accept_photos else QTreeWidget
-            tree = tree_cls()
-            tree.setHeaderLabels(["Папка", "Файлов", "Похожесть"])
-            tree.setAlternatingRowColors(True)
-            tree.setRootIsDecorated(False)
-            tree.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
-            tree.setToolTip(hint)
-            tree.setSortingEnabled(True)
-            tree.sortByColumn(2, Qt.SortOrder.DescendingOrder)
-            h = tree.header()
-            h.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-            h.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-            h.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-            empty = QLabel("")
-            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            empty.setWordWrap(True)
-            empty.setStyleSheet(muted)
-            lay.addWidget(tree, 1)
-            lay.addWidget(empty, 1)
-            tree.setVisible(False)
-            return page, tree, empty
-
-        page_e, self._groups_exact, self._empty_exact = make_group_tab(
-            "Файлы с полностью одинаковым содержимым (SHA-256)."
-        )
-        self._tabs.addTab(page_e, "Точные")
-        page_s, self._groups_similar, self._empty_similar = make_group_tab(
-            "Визуально похожие кадры с поддержкой поворотов (0°, 90°, 180°, 270°).",
-            accept_photos=True,
-        )
-        self._tabs.addTab(page_s, "Похожие")
-        left_l.addWidget(self._tabs, 1)
-
-        self._sample_drop = SampleDropWidget()
-        left_l.addWidget(self._sample_drop)
-
-        scope_box = QVBoxLayout()
-        scope_box.setSpacing(2)
-        scope_box.addWidget(QLabel(t('ui_fe655097b3c4', "Область:")))
-        self._rb_library = QRadioButton(t('ui_9b1f64a4059c', "Вся библиотека"))
-        self._rb_library.setChecked(self.current_folder is None)
-        scope_box.addWidget(self._rb_library)
-        self._rb_current = QRadioButton(
-            f"Папка: {self.current_folder}" if self.current_folder else "Папка: не открыта"
-        )
-        self._rb_current.setEnabled(bool(self.current_folder))
-        # восстанавливаем область, выбранную в прошлый раз: иначе после
-        # перезапуска искали бы по всей библиотеке и не находили кэш папки
-        try:
-            from app.config import settings as _settings
-
-            _saved_scope = str(_settings().value("duplicates/scope", "library"))
-        except Exception:
-            _saved_scope = "library"
-        if _saved_scope == "folder" and self.current_folder:
-            self._rb_current.setChecked(True)
-        else:
-            self._rb_library.setChecked(True)
-        scope_box.addWidget(self._rb_current)
-        left_l.addLayout(scope_box)
-
-        thr_row = QHBoxLayout()
-        thr_row.setSpacing(6)
-        thr_row.addWidget(QLabel(t('ui_e63a6224ae59', "Похожести от:")))
-        self._thr_slider = QSlider(Qt.Orientation.Horizontal)
-        self._thr_slider.setRange(0, SIMILAR_MAX_THRESHOLD)
-        self._thr_slider.setValue(self._threshold)
-        # значение слайдера — допустимое расстояние в битах (больше бит = ниже
-        # похожесть). Разворачиваем слайдер: влево — процент меньше (мягче),
-        # вправо — больше (строже). invertedControls — чтобы то же происходило
-        # со стрелками клавиатуры и колесом мыши.
-        self._thr_slider.setInvertedAppearance(True)
-        self._thr_slider.setInvertedControls(True)
-        self._thr_slider.setToolTip(
-            t('ui_d45344637dc3', "Влево — меньше сходство (больше результатов), вправо — строже")
-        )
-        self._thr_val = QLabel(f"{similarity_pct(self._threshold):.0f} %")
-        self._thr_val.setMinimumWidth(44)
-        thr_row.addWidget(self._thr_slider, 1)
-        thr_row.addWidget(self._thr_val)
-        left_l.addLayout(thr_row)
-
-        self._hash_note_lbl = QLabel("")
-        self._hash_note_lbl.setWordWrap(True)
-        self._hash_note_lbl.setStyleSheet(muted + " font-size: 11px;")
-        self._hash_note_lbl.setVisible(False)
-        left_l.addWidget(self._hash_note_lbl)
-        self._diag_lbl = QLabel("")
-        self._diag_lbl.setWordWrap(True)
-        self._diag_lbl.setStyleSheet(muted + " font-size: 11px;")
-        self._diag_lbl.setVisible(False)
-        left_l.addWidget(self._diag_lbl)
-        if not HAVE_CV2:
-            # показываем интерпретатор, которым запущено приложение: pip нужно
-            # вызвать именно им, иначе библиотека встанет в другое окружение
-            cv_hint = QLabel(
-                "OpenCV не найден"
-                + (f" ({CV2_ERROR})" if CV2_ERROR else "")
-                + ".\nУстановите командой:\n"
-                + f'"{sys.executable}" -m pip install opencv-python-headless numpy'
-                + "\nи перезапустите приложение."
-            )
-            cv_hint.setWordWrap(True)
-            cv_hint.setStyleSheet(muted + " font-size: 11px;")
-            cv_hint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            left_l.addWidget(cv_hint)
-
-        ref_row = QHBoxLayout()
-        ref_row.setSpacing(6)
-        ref_row.addWidget(QLabel(t('ui_7237301eb2fd', "Эталон:")))
-        self._ref_combo = QComboBox()
-        self._ref_combo.addItem("Из текущей папки", "folder")
-        self._ref_combo.addItem("По более новой дате", "date")
-        ref_row.addWidget(self._ref_combo, 1)
-        left_l.addLayout(ref_row)
-
-        btn_box = QVBoxLayout()
-        btn_box.setSpacing(6)
-        self._btn_search = QPushButton(t('ui_ed6e1d0308c4', "Найти"))
-        btn_box.addWidget(self._btn_search)
-        self._mark_btn = QPushButton(t('ui_9e28cb4b321b', "Отметить всех в группе"))
-        btn_box.addWidget(self._mark_btn)
-        self._unmark_btn = QPushButton(t('ui_923a0e918387', "Снять все отметки"))
-        btn_box.addWidget(self._unmark_btn)
-        self._del_btn = QPushButton(t('ui_d13534512b55', "В Корзину (0)"))
-        self._del_btn.setEnabled(False)
-        btn_box.addWidget(self._del_btn)
-        left_l.addLayout(btn_box)
-        splitter.addWidget(left)
-
-        right = QWidget()
-        right_l = QVBoxLayout(right)
-        right_l.setContentsMargins(0, 0, 0, 0)
-        right_l.setSpacing(8)
-        self._group_lbl = QLabel(t('ui_579666be632b', "Файлы выбранной группы"))
-        right_l.addWidget(self._group_lbl)
-        self._grid_model = PhotoListModel(self.thumbs_dir)
-        self._grid = PhotoGridView()
-        self._grid.setModel(self._grid_model)
-        self._grid.setCardSize("medium")
-        right_l.addWidget(self._grid, 1)
-        self._members_empty = QLabel("")
-        self._members_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._members_empty.setWordWrap(True)
-        self._members_empty.setStyleSheet(muted)
-        right_l.addWidget(self._members_empty, 1)
-        self._grid.setVisible(False)
-
-        open_row = QHBoxLayout()
-        open_row.setContentsMargins(12, 0, 0, 0)
-        self._compare_btn = QPushButton(t('ui_50f98a1dbacf', "Сравнить с эталоном…"))
-        self._compare_btn.setEnabled(False)
-        open_row.addWidget(self._compare_btn)
-
-        self._open_btn = QPushButton(t('ui_405006f3abe1', "Показать в папке"))
-        self._open_btn.setEnabled(False)
-        open_row.addWidget(self._open_btn)
-        open_row.addStretch(1)
-        right_l.addLayout(open_row)
-        splitter.addWidget(right)
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        splitter.setSizes([330, 640])
-        list_l.addWidget(splitter, 1)
-        self._stack = QStackedWidget()
-        self._stack.addWidget(list_page)
-        self._viewer = InlineViewer()
-        self._viewer.closeRequested.connect(self._close_viewer)
-        self._viewer.prevPairRequested.connect(lambda: self._open_adjacent_group(-1))
-        self._viewer.nextPairRequested.connect(lambda: self._open_adjacent_group(1))
-        self._viewer.deleteRequested.connect(self._delete_paths_from_viewer)
-        from app.config import settings as get_settings
-        view_mode = str(get_settings().value("duplicates/view_mode", "normal"))
-        self._viewer.set_view_mode(view_mode if view_mode in ("normal", "compare") else "normal")
-        self._stack.addWidget(self._viewer)
-        root.addWidget(self._stack, 1)
+        from app.views.duplicates_ui import build_duplicates_ui
+        build_duplicates_ui(self, GroupsTree=_GroupsTree, SampleDropWidget=SampleDropWidget, InlineViewer=InlineViewer)
 
     def _connect(self):
         self._tabs.currentChanged.connect(self._on_tab_changed)
