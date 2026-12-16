@@ -13,8 +13,11 @@ from PySide6.QtGui import QAction, QActionGroup
 
 def build_main_menu(host) -> None:
     bar = host.menuBar()
+    # Меню пересоздаётся при смене языка: старые QAction удаляем, иначе
+    # переводится только новый слой пунктов, а пользователь видит дубли.
+    bar.clear()
 
-    file_menu = bar.addMenu("Файл")
+    file_menu = bar.addMenu(t("menu_file", "Файл"))
     open_act = QAction(t('ui_d149582cec59', "Открыть папку…"), host)
     open_act.triggered.connect(host._open_folder_dialog)
     file_menu.addAction(open_act)
@@ -28,7 +31,7 @@ def build_main_menu(host) -> None:
     file_menu.addAction(exit_act)
 
     # «Вид» — подменю для файлов и папок: сортировка + порядок отображения
-    host._view_menu = bar.addMenu("Вид")
+    host._view_menu = bar.addMenu(t("menu_view", "Вид"))
 
     # вместо клавиши F11: полноэкранный режим доступен из меню
     fullscreen_act = QAction(t('ui_014461c4a327', "Полноэкранный просмотр"), host)
@@ -36,10 +39,10 @@ def build_main_menu(host) -> None:
     host._view_menu.addAction(fullscreen_act)
     host._view_menu.addSeparator()
 
-    files_menu = host._view_menu.addMenu("Файлы")
+    files_menu = host._view_menu.addMenu(t("menu_files", "Файлы"))
     host._sort_group = QActionGroup(host)
     host._sort_actions = {}
-    for key, label in (("name", "По имени"), ("date", "По дате"), ("size", "По размеру")):
+    for key, label in (("name", t("sort_name", "По имени")), ("date", t("sort_date", "По дате")), ("size", t("sort_size", "По размеру"))):
         act = QAction(label, host, checkable=True)
         act.setChecked(key == "name")
         act.triggered.connect(lambda _=False, k=key: host._set_sort(k))
@@ -61,14 +64,14 @@ def build_main_menu(host) -> None:
 
     # «Папки» — та же структура, что у «Файлов»: сортировка, разделитель,
     # порядок. Панель слева больше не содержит своих списков сортировки.
-    folders_menu = host._view_menu.addMenu("Папки")
+    folders_menu = host._view_menu.addMenu(t("menu_folders", "Папки"))
     host._folder_sort_group = QActionGroup(host)
     host._folder_sort_actions = {}
     for key, label in (
-        ("name", "По имени"),
-        ("date", "По дате"),
-        ("size", "По размеру"),
-        ("count", "По количеству"),
+        ("name", t("sort_name", "По имени")),
+        ("date", t("sort_date", "По дате")),
+        ("size", t("sort_size", "По размеру")),
+        ("count", t("sort_count", "По количеству")),
     ):
         act = QAction(label, host, checkable=True)
         act.setChecked(key == "name")
@@ -90,10 +93,10 @@ def build_main_menu(host) -> None:
     folders_menu.addAction(host._folder_desc_act)
 
     # «Размер эскизов»
-    size_menu = bar.addMenu("Размер эскизов")
+    size_menu = bar.addMenu(t("menu_thumb_size", "Размер эскизов"))
     host._size_group = QActionGroup(host)
     host._size_actions = {}
-    for key, label in (("small", "Маленькие"), ("medium", "Средние"), ("large", "Большие"), ("huge", "Огромные")):
+    for key, label in (("small", t("thumb_small", "Маленькие")), ("medium", t("thumb_medium", "Средние")), ("large", t("thumb_large", "Большие")), ("huge", t("thumb_huge", "Огромные"))):
         act = QAction(label, host, checkable=True)
         act.setChecked(key == "medium")
         act.triggered.connect(lambda _=False, k=key: host._set_thumb_size(k))
@@ -102,10 +105,10 @@ def build_main_menu(host) -> None:
         host._size_actions[key] = act
 
     # «Тема»
-    theme_menu = bar.addMenu("Тема")
+    theme_menu = bar.addMenu(t("menu_theme", "Тема"))
     host._theme_group = QActionGroup(host)
     host._theme_actions = {}
-    for key, label in (("light", "Светлая"), ("dark", "Тёмная")):
+    for key, label in (("light", t("theme_light", "Светлая")), ("dark", t("theme_dark", "Тёмная"))):
         act = QAction(label, host, checkable=True)
         act.setChecked(key == "dark")
         act.triggered.connect(lambda _=False, k=key: host._set_theme(k))
@@ -113,7 +116,7 @@ def build_main_menu(host) -> None:
         theme_menu.addAction(act)
         host._theme_actions[key] = act
 
-    service_menu = bar.addMenu("Сервис")
+    service_menu = bar.addMenu(t("menu_service", "Сервис"))
 
     # --- Настройки ---
     settings_act = QAction(t('ui_9d861982b098', "Настройки…"), host)
@@ -122,7 +125,7 @@ def build_main_menu(host) -> None:
     service_menu.addAction(settings_act)
 
     # --- Инструменты ---
-    tools_menu = service_menu.addMenu("Инструменты")
+    tools_menu = service_menu.addMenu(t("menu_tools", "Инструменты"))
     host._dup_act = QAction(t('ui_3e4348aa06a6', "Поиск дубликатов"), host)
     host._dup_act.setStatusTip(
         t('ui_711ec825e929', "Найти одинаковые и похожие фото по библиотеке или текущей папке")
@@ -179,7 +182,7 @@ def build_main_menu(host) -> None:
     service_menu.addAction(tags_act)
     host._tag_manager_act = tags_act
 
-    help_menu = bar.addMenu("Справка")
+    help_menu = bar.addMenu(t("menu_help", "Справка"))
     about_act = QAction(t('ui_3da0b9ef719f', "О программе"), host)
     about_act.triggered.connect(host._show_about)
     help_menu.addAction(about_act)

@@ -690,8 +690,14 @@ def open_settings(host) -> None:
 
     if dlg.exec() == QDialog.DialogCode.Accepted:
         # применить
-        host.settings.setValue("ui/language", lang_combo.currentData())
-        set_language(str(lang_combo.currentData()))
+        selected_language = str(lang_combo.currentData())
+        language_changed = selected_language != str(host.settings.value("ui/language", "ru"))
+        host.settings.setValue("ui/language", selected_language)
+        set_language(selected_language)
+        if language_changed and hasattr(host, "_retranslate_ui"):
+            # Меню и другие статичные подписи создаются один раз в __init__:
+            # без явного пересоздания смена языка видна только в новых диалогах.
+            host._retranslate_ui()
         theme_key = "dark" if theme_combo.currentIndex() == 0 else "light"
         host.settings.setValue("theme", theme_key)
         host._set_theme(theme_key)

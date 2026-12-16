@@ -248,5 +248,22 @@
   "ui_60271c153530": "Эта папка уже добавлена.",
   "ram_presets": "Предустановки бюджета:",
   "custom_value": "Своё значение:",
-  "mb": "МБ"
+  "mb": "МБ",
+  "menu_file": "Файл",
+  "menu_view": "Вид",
+  "menu_files": "Файлы",
+  "menu_folders": "Папки",
+  "menu_thumb_size": "Размер эскизов",
+  "menu_theme": "Тема",
+  "menu_service": "Сервис",
+  "menu_tools": "Инструменты",
+  "menu_help": "Справка",
+  "sort_name": "По имени",
+  "sort_date": "По дате",
+  "sort_size": "По размеру",
+  "sort_count": "По количеству",
+  "thumb_small": "Маленькие",
+  "thumb_medium": "Средние",
+  "thumb_large": "Большие",
+  "thumb_huge": "Огромные"
 }

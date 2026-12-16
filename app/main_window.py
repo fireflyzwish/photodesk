@@ -377,6 +377,12 @@ class MainWindow(
 
 
 
+    def _retranslate_ui(self):
+        """Пересоздать части UI с фиксированными строками после смены языка."""
+        # QMenuBar.clear() делает build_main_menu идемпотентным.
+        self._build_menu()
+        self.setWindowTitle(APP_TITLE)
+
     def _rebuild_tree(self):
         if self._closing:
             return

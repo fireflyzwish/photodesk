@@ -814,3 +814,26 @@ def test_view_mode_switch(tmp_path):
     assert page._viewer._prev_pair.isVisible()
     page._viewer.set_view_mode("normal")
     assert page._viewer._view.isVisible()
+
+
+def test_language_switch_retranslates_menu(tmp_path):
+    from app.i18n import get_language, set_language
+    from app.main_window import MainWindow
+
+    previous = get_language()
+    win = MainWindow(tmp_path / "data")
+    try:
+        set_language("en")
+        win._retranslate_ui()
+        en_titles = [a.text() for a in win.menuBar().actions()]
+        assert "File" in en_titles and "View" in en_titles
+        assert "Файл" not in en_titles
+
+        set_language("ru")
+        win._retranslate_ui()
+        ru_titles = [a.text() for a in win.menuBar().actions()]
+        assert "Файл" in ru_titles and "Вид" in ru_titles
+        assert "File" not in ru_titles
+    finally:
+        set_language(previous)
+        win.close()

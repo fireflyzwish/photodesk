@@ -48,7 +48,7 @@ python main.py
 `requirements-ml.txt` is only needed for the experimental SigLIP content path.
 PhotoDesk's DINOv2 duplicate search uses ONNX Runtime from `requirements.txt`.
 
-For the fastest source run use `./run_ver9.sh`: it sets
+For the fastest source run use `./run.sh`: it sets
 `PHOTODESK_ANN_MAX_PAIRS=40000000` and launches `main.py` from this directory.
 It inherits the display environment from your session.
 
@@ -83,7 +83,7 @@ pip install -r requirements-dev.txt
 python main.py
 ```
 
-For the working ver9 build use `./run_ver9.sh`: it sets
+For the working ver9 build use `./run.sh`: it sets
 `PHOTODESK_ANN_MAX_PAIRS=40000000` and launches `main.py` from this directory.
 The default startup page is empty; enable `view/startup_page=last_folder` in
 Настройки → Вид to reopen the last folder. Ratings and tags are stored only in
@@ -182,7 +182,7 @@ ruff check .
 - OpenCV (`opencv-python`) is optional: without it the app works, but the second pass of similar-photo search (ORB features) is disabled.
 - Настройки хранятся в `photodesk.ini` рядом с исполняемым файлом (или корнем проекта при запуске из исходников); при первом запуске переносятся из старого расположения `~/.config/PhotoDesk`. Начните с `photodesk.ini.example` — этот файл не содержит локальных путей.
 - The shipped `.desktop` file expects a `photodesk` launcher in `PATH`; adjust the `Exec=` line for a custom install location.
-- `run_ver9.sh` inherits display settings from the caller; set `QT_QPA_PLATFORM`/`DISPLAY` yourself when running over SSH or in an unusual session.
+- `run.sh` inherits display settings from the caller; set `QT_QPA_PLATFORM`/`DISPLAY` yourself when running over SSH or in an unusual session.
 - Logging is written to `$PHOTODESK_HOME/photodesk.log`.
 - Поиск дубликатов «Похожие»: dHash принимает пары от 89 % схожести (≤ 7 бит). Более мягкие совпадения
   (обрезки, кадрирование) — только при подтверждении ключевыми точками ORB (нужен OpenCV, область до 30 000 фото).

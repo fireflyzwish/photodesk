@@ -21,6 +21,6 @@ def test_baseline_search_defaults():
 
 
 def test_launcher_enables_40m_ann_budget():
-    launcher = Path(__file__).resolve().parent.parent / "run_ver9.sh"
+    launcher = Path(__file__).resolve().parent.parent / "run.sh"
     text = launcher.read_text(encoding="utf-8")
     assert "PHOTODESK_ANN_MAX_PAIRS=40000000" in text

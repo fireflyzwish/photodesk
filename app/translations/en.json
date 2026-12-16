@@ -248,5 +248,22 @@
   "ui_60271c153530": "This folder has already been added.",
   "ram_presets": "Budget presets:",
   "custom_value": "Custom value:",
-  "mb": "MB"
+  "mb": "MB",
+  "menu_file": "File",
+  "menu_view": "View",
+  "menu_files": "Files",
+  "menu_folders": "Folders",
+  "menu_thumb_size": "Thumbnail size",
+  "menu_theme": "Theme",
+  "menu_service": "Service",
+  "menu_tools": "Tools",
+  "menu_help": "Help",
+  "sort_name": "By name",
+  "sort_date": "By date",
+  "sort_size": "By size",
+  "sort_count": "By count",
+  "thumb_small": "Small",
+  "thumb_medium": "Medium",
+  "thumb_large": "Large",
+  "thumb_huge": "Huge"
 }
