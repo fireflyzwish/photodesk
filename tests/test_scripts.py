@@ -1,8 +1,8 @@
-"""Прогон существующих интеграционных скриптов как подпроцессов.
+"""Прогон legacy-интеграционных скриптов в отдельных процессах.
 
-Скрипты, которые имеют ``sys.exit`` на верхнем уровне, запускаются напрямую.
-Файлы с тестами pytest (но без верхнеуровневого выхода) запускаются через
-pytest — иначе их ``def test_*`` только объявляются, и падения не видны.
+Большинство этих файлов исторически имеют module-level состояние и ``sys.exit``.
+Запуск подпроцессом изолирует их от основного pytest-сеанса и от пользовательских
+настроек (``PHOTODESK_CONFIG``).
 """
 
 import os
@@ -14,10 +14,41 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPTS = sorted(
-    p for p in (ROOT / "tests").glob("test_*.py")
-    if p.name != "test_scripts.py" and not p.name.startswith("test_unit_")
-)
+# Explicit manifest: adding a new legacy script is a conscious decision.
+# Legacy scripts are executed as subprocesses; real unit tests live in
+# tests/test_unit_*.py and are collected normally.
+SCRIPT_NAMES = [
+    "test_autoscan.py",
+    "test_autoscan_ui.py",
+    "test_context_menu.py",
+    "test_dragdrop_ui.py",
+    "test_duplicates.py",
+    "test_edits.py",
+    "test_empty_dirs.py",
+    "test_feed_view.py",
+    "test_fetch_more.py",
+    "test_hash_lifecycle.py",
+    "test_library_bar.py",
+    "test_mainwindow_edit.py",
+    "test_migration.py",
+    "test_move_photos.py",
+    "test_page_edits.py",
+    "test_progress_cancel.py",
+    "test_pytest_extended.py",
+    "test_pytest_smoke.py",
+    "test_regen_video_previews.py",
+    "test_sections.py",
+    "test_smoke_db.py",
+    "test_tags.py",
+    "test_theme_menu.py",
+    "test_thumbs.py",
+    "test_tree_debug.py",
+    "test_tree_empty.py",
+    "test_worker_shutdown.py",
+]
+SCRIPTS = [ROOT / "tests" / name for name in SCRIPT_NAMES]
+
+pytestmark = pytest.mark.integration
 
 
 def _pytest_style(script: Path) -> bool:

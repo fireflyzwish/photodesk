@@ -9,16 +9,17 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=. .venv/bin/python -m pytest -q
 
 ## 2. Чистка рабочей папки
 
-В репозиторий не попадают `.venv/`, `.model-cache/`, кэши, `photodesk.ini`,
-`dist/`, `build/`, `AppDir/`, `*.AppImage` (см. `.gitignore`).
-Локально можно удалить мусор командой:
+The repository intentionally ignores `.venv/`, `.model-cache/`, caches,
+`photodesk.ini`, `dist/`, `build/`, `AppDir/`, `*.AppImage` and `*.exe`
+(see `.gitignore`). Locally you can remove temporary artifacts with:
 
 ```bash
 rm -rf .mypy_cache .ruff_cache .pytest_cache _worker_shutdown_data \
        app/__pycache__ app/*/__pycache__ tests/__pycache__ build dist AppDir
 ```
 
-`PhotoDesk-x86_64.AppImage` оставить — это готовый артефакт для Release.
+The AppImage/EXE are build artifacts ignored by Git. Build them locally or
+download from Actions, then attach them manually to the GitHub Release.
 
 ## 3. Пуш и тег
 

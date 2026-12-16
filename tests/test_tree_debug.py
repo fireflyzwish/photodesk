@@ -44,7 +44,7 @@ folders3 = [
     {"path": "C:/Users/user/Pictures", "parent": None, "name": "Pictures", "photo_count": 0},
     {"path": "C:/Users/user/Pictures/Trip", "parent": "C:/Users/user/Pictures", "name": "Trip", "photo_count": 10},
     {"path": "C:/Users/user/Pictures/Trip/day1", "parent": None, "name": "day1", "photo_count": 5},
-    {"path": "C:/Users/user/Pictures/Trip/day1/morning", "parent": "C:\\Users\\me\\Pictures\\Trip\\day1",
+    {"path": "C:/Users/user/Pictures/Trip/day1/morning", "parent": "C:/Users/user/Pictures/Trip/day1",
      "name": "morning", "photo_count": 2},
 ]
 tree.rebuild(folders3)
@@ -60,7 +60,7 @@ assert trip.child(0).child(0).text(0) == "morning"
 print("forward-slash nesting OK")
 
 # select_path with a different separator style
-tree.select_path("C:\\Users\\me\\Pictures\\Trip\\day1")
+tree.select_path("C:\\Users\\user\\Pictures\\Trip\\day1")
 assert tree.currentItem() is not None and tree.currentItem().text(0) == "day1"
 print("select_path normalization OK")
 

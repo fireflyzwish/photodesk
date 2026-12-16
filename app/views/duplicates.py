@@ -59,6 +59,7 @@ from app.duplicate_search import (
     semantic_threshold_from_similarity,
 )
 from app.duplicates_presenter import DuplicatesPresenter
+from app.duplicates_util import group_folder_label
 from app.duplicates_util import plural_files as _plural_files
 from app.duplicates_util import plural_folders as _plural_folders
 from app.features import CV2_ERROR, HAVE_CV2
@@ -1586,22 +1587,7 @@ class DuplicatesPage(QWidget):
 
     @staticmethod
     def _group_folder_label(paths: list[str], info: dict) -> str:
-        folders = sorted({info.get(p, {}).get("folder") or os.path.dirname(p) for p in paths})
-        if not folders:
-            return "Неизвестно"
-        if len(folders) == 1:
-            return os.path.basename(folders[0]) or folders[0]
-        # дубли в разных папках: показываем пару (пару папок), а не общего
-        # предка — иначе «data» скрывает главное: копии разложены по папкам
-        common = os.path.commonpath([f for f in folders if f]) or ""
-        parts = []
-        for f in folders:
-            rel = os.path.relpath(f, common) if common else f
-            parts.append(os.path.basename(f) if rel == "." else rel)
-        label = f"{parts[0]} ↔ {parts[1]}"
-        if len(parts) > 2:
-            label += f" · +{len(parts) - 2}"
-        return label
+        return group_folder_label(paths, info)
 
     def _group_similarity_pct(self, paths: list[str]) -> float | None:
         ref = self._reference_of(paths, True)

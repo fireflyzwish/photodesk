@@ -1,11 +1,18 @@
 """Unit-тесты генерации timeline-sprites (T1.6)."""
 
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
+import pytest
 from app.video_sprites import generate_sprite, sprite_path_for
+
+ffmpeg_required = pytest.mark.skipif(
+    shutil.which("ffmpeg") is None,
+    reason="ffmpeg is required for video sprite tests",
+)
 
 
 def _make_video(path: Path):
@@ -17,6 +24,7 @@ def _make_video(path: Path):
     )
 
 
+@ffmpeg_required
 def test_generate_sprite(tmp_path: Path):
     vid = tmp_path / "t.mp4"
     _make_video(vid)

@@ -9,7 +9,53 @@ components — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (notably
 `qfluentwidgets` is GPLv3, so distributing the binary requires GPLv3
 compliance).
 
-## Run from source
+## Quick start
+
+### Option A: AppImage (Debian/Ubuntu)
+
+1. Download `PhotoDesk-x86_64.AppImage` from the GitHub Releases page.
+2. Make it executable: `chmod +x PhotoDesk-x86_64.AppImage`.
+3. Run it: `./PhotoDesk-x86_64.AppImage`.
+
+### Option B: run from source
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+# optional: OpenCV for the ORB feature pass of similar-photo search
+pip install -r requirements-cv.txt
+# DINOv2 runtime comes from requirements.txt; download the small ONNX model
+python tools/download_model.py
+python main.py
+```
+
+`requirements-ml.txt` is only needed for the experimental SigLIP content path.
+PhotoDesk's DINOv2 duplicate search uses ONNX Runtime from `requirements.txt`.
+
+For the fastest source run use `./run_ver9.sh`: it sets
+`PHOTODESK_ANN_MAX_PAIRS=40000000` and launches `main.py` from this directory.
+It inherits the display environment from your session.
+
+### Option C: Windows
+
+Download `PhotoDesk.exe` from the `PhotoDesk-windows` GitHub Actions artifact
+and run it. Local cross-compilation from Linux is not supported.
+
+## First run
+
+1. PhotoDesk starts on an empty page by default — this is intentional. Add a
+   folder with photos/videos as a library root.
+2. Wait for the initial scan. Ratings and tags are stored only in `catalog.db`;
+   original files are never modified by tagging/rating.
+3. Open the duplicates page and choose exact or visually similar search.
+4. DINOv2 indexing is optional. In source runs, download the model first with
+   `python tools/download_model.py`, then use
+   Settings → Neural search (DINOv2) → Index all photos….
+5. Indexing problems are available in
+   Services → Tools → ML indexing errors… (table `ml_errors`).
+
+## Run from source (details)
 
 ```bash
 python3 -m venv .venv
@@ -36,6 +82,8 @@ Install system libraries once:
 ```bash
 sudo apt update
 sudo apt install -y python3 python3-venv python3-pip libgl1 libglib2.0-0 libxcb-cursor0
+# optional: video sprites/previews and the ffmpeg-backed test
+sudo apt install -y ffmpeg
 ```
 
 To get a single portable file (`PhotoDesk-x86_64.AppImage`):
@@ -48,9 +96,10 @@ chmod +x tools/build_appimage.sh
 ./tools/build_appimage.sh
 ```
 
-The DINOv2 model (~24 МБ) is downloaded automatically to `.model-cache`
-and embedded into the AppImage; search still works without it (graceful
-degradation). `run_ver9.sh` remains the fastest way to run from source.
+Build scripts download the DINOv2 model (~24 MB) automatically to `.model-cache`
+and embed it into the AppImage/EXE. For plain source runs, call
+`python tools/download_model.py` once; search still works without the model
+(graceful degradation).
 
 ## Build for Windows
 
@@ -90,7 +139,9 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=. .venv/bin/pytest -q
 - `tests/test_unit_*.py` — native pytest unit tests (paths, hashing, lsh, move_photos, edits, sections,
   duplicates UI, scale fixes, small tasks).
 - `tests/test_scripts.py` — runs the legacy integration scripts as subprocesses.
-- Все тесты проходят: 273 passed, 3 skipped на версии v9-final.
+- Run the suite with `QT_QPA_PLATFORM=offscreen PYTHONPATH=. python -m pytest -q`.
+  It is normal to have a few skipped tests when optional system tools (for
+  example `ffmpeg`) are not installed.
 
 ## Type checking
 
@@ -109,6 +160,8 @@ ruff check .
 
 ## Notes
 - File reveal uses `xdg-open` (QDesktopServices).
+- Build artifacts (`PhotoDesk-x86_64.AppImage`, `PhotoDesk.exe`) are ignored by
+  Git; build them locally or download from Actions and attach them to a Release.
 - Documents open via the system default application.
 - Default data directory follows the application's working directory (`~/.photodesk`); override with `PHOTODESK_HOME`.
 - OpenCV (`opencv-python`) is optional: without it the app works, but the second pass of similar-photo search (ORB features) is disabled.

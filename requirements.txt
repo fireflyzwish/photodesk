@@ -4,3 +4,5 @@ Pillow>=10.4
 numpy>=1.26
 hnswlib>=0.8
 faiss-cpu>=1.7
+# DINOv2 ONNX encoder (lazy import; the model weights are downloaded separately)
+onnxruntime>=1.18

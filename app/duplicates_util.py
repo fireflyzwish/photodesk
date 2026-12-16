@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,28 @@ def fill_missing_dimensions(catalog, info: dict[str, dict], paths: list[str]) ->
             logger.debug("не удалось сохранить разрешение: %s", path, exc_info=True)
         filled += 1
     return filled
+
+
+def group_folder_label(paths: list[str], info: dict) -> str:
+    """Подпись папок группы дубликатов (a ↔ b · +N).
+
+    Чистая функция без Qt и catalog: можно использовать в тестах и минимать
+    duplicates.py.
+    """
+    folders = sorted({info.get(p, {}).get("folder") or os.path.dirname(p) for p in paths})
+    if not folders:
+        return "Неизвестно"
+    if len(folders) == 1:
+        return os.path.basename(folders[0]) or folders[0]
+    common = os.path.commonpath([f for f in folders if f]) or ""
+    parts = []
+    for f in folders:
+        rel = os.path.relpath(f, common) if common else f
+        parts.append(os.path.basename(f) if rel == "." else rel)
+    label = f"{parts[0]} ↔ {parts[1]}"
+    if len(parts) > 2:
+        label += f" · +{len(parts) - 2}"
+    return label
 
 
 def plural_folders(n: int) -> str:
