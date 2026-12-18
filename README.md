@@ -10,6 +10,9 @@ The whole project is GPLv3-compatible because its UI depends on
 `qfluentwidgets` (GPLv3); this keeps source and distributed binaries under a
 consistent license.
 
+Common questions (data location, backups, formats, duplicate search,
+performance, troubleshooting) are answered in the [FAQ](docs/FAQ.md).
+
 ## Screenshots
 
 All screenshots below are generated from synthetic, license-free images.
