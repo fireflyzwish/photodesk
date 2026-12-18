@@ -94,29 +94,31 @@ class LibraryLoader(QObject):
             for thread in running:
                 thread.wait(max(1, int(left * 1000)))
 
-    def load_overview(self, sort, desc):
+    def load_overview(self, sort, desc, min_rating: int = 0):
         def fn(_stop=None):
-            photos = self.catalog.get_all_photos(sort, desc, limit=5000)
+            photos = self.catalog.get_all_photos(sort, desc, limit=5000, min_rating=min_rating)
             from app import feed as feed_mod
             photos, sections = feed_mod.group_photos(photos, self.catalog)
             return (photos, sections)
         return self._start("overview", fn)
 
-    def load_folder(self, path, sort, desc, page_size: int = 2000):
+    def load_folder(self, path, sort, desc, page_size: int = 2000, min_rating: int = 0):
         """Первая страница поддерева + общее число + секции (всё в потоке)."""
         def fn(_stop=None):
-            total = self.catalog.count_photos_subtree(path)
+            total = self.catalog.count_photos_subtree(path, min_rating=min_rating)
             if _stop is not None and _stop.is_set():
                 return None
-            first = self.catalog.get_photos_subtree_page(path, sort, desc, 0, page_size)
+            first = self.catalog.get_photos_subtree_page(
+                path, sort, desc, 0, page_size, min_rating=min_rating
+            )
             # folder_sections — тяжёлый SQL, проверяем отмену прямо перед ним
             if _stop is not None and _stop.is_set():
                 return None
-            sections = self.catalog.folder_sections(path, sort, desc)
+            sections = self.catalog.folder_sections(path, sort, desc, min_rating)
             return (first, total, sections)
         return self._start("folder", fn)
 
-    def make_folder_pager(self, path, sort, desc, first_page, page_size: int = 2000):
+    def make_folder_pager(self, path, sort, desc, first_page, page_size: int = 2000, min_rating: int = 0):
         """Функция (offset, limit) для модели: страницы поддерева из БД.
 
         Первая страница уже загружена — отдаём её без запроса, чтобы
@@ -129,33 +131,37 @@ class LibraryLoader(QObject):
             if offset == 0:
                 return cached_first[:limit]
             with lock:
-                return self.catalog.get_photos_subtree_page(path, sort, desc, offset, limit)
+                return self.catalog.get_photos_subtree_page(
+                    path, sort, desc, offset, limit, min_rating=min_rating
+                )
 
         return fetch
 
-    def load_rated(self, folder, sort, desc):
+    def load_rated(self, folder, sort, desc, min_rating: int = 0):
         def fn(_stop=None):
-            return self.catalog.photos_with_ratings(folder)
+            return self.catalog.photos_with_ratings(folder, min_rating=min_rating)
         return self._start("rated", fn)
 
-    def load_tagged(self, folder, sort, desc):
+    def load_tagged(self, folder, sort, desc, min_rating: int = 0):
         def fn(_stop=None):
-            photos = self.catalog.photos_with_any_tag(sort, desc)
+            photos = self.catalog.photos_with_any_tag(sort, desc, min_rating=min_rating)
             if folder:
                 photos = [p for p in photos if p.get("folder") == folder]
             return photos
         return self._start("tagged", fn)
 
-    def load_tag(self, tag, sort, desc, all_tags=False):
+    def load_tag(self, tag, sort, desc, all_tags=False, min_rating: int = 0):
         def fn(_stop=None):
             if tag:
-                return self.catalog.photos_with_tag(tag, sort, desc)
+                return self.catalog.photos_with_tag(tag, sort, desc, min_rating=min_rating)
             if all_tags:
-                return self.catalog.photos_with_any_tag(sort, desc)
+                return self.catalog.photos_with_any_tag(sort, desc, min_rating=min_rating)
             return []
         return self._start("tag", fn)
 
-    def search(self, query, sort, desc, exts):
+    def search(self, query, sort, desc, exts, min_rating: int = 0):
         def fn(_stop=None):
-            return self.catalog.search_photos(query, sort, desc, limit=5000, exts=exts)
+            return self.catalog.search_photos(
+                query, sort, desc, limit=5000, exts=exts, min_rating=min_rating
+            )
         return self._start("search", fn)

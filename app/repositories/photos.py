@@ -499,7 +499,7 @@ class PhotoRepositoryMixin(CatalogBase):
         conn.close()
         return dict(row) if row is not None else None
 
-    def get_photos_subtree(self, folder: str, sort: str = "name", reverse: bool = False, exts=None) -> list[dict]:
+    def get_photos_subtree(self, folder: str, sort: str = "name", reverse: bool = False, exts=None, min_rating: int = 0) -> list[dict]:
         """Все фото папки и всех вложенных папок (Picasa-секция).
 
         Прежний вариант ``WHERE folder=? OR folder LIKE ? ORDER BY name``
@@ -531,6 +531,9 @@ class PhotoRepositoryMixin(CatalogBase):
                 clause, ext_params = self._ext_clause(exts)
                 where += f" AND {clause}"
                 params.extend(ext_params)
+            rate_sql, rate_params = self._rating_clause(min_rating)
+            where += rate_sql
+            params.extend(rate_params)
             # тот же порядок, что у постраничного чтения и у позиций секций:
             # иначе «полный» результат расходится со страницами и заголовками
             order, order_params = self._subtree_order(sort, reverse, folder)
@@ -583,8 +586,13 @@ class PhotoRepositoryMixin(CatalogBase):
         parts.append("path")
         return ", ".join(parts), params
 
-    def count_photos_subtree(self, folder: str, exts=None) -> int:
-        """Число фото в поддереве (для виртуальной модели, без чтения строк)."""
+    def count_photos_subtree(self, folder: str, exts=None, min_rating: int = 0) -> int:
+        """Число фото в поддереве (для виртуальной модели, без чтения строк).
+
+        min_rating — учитывать только фото с оценкой не ниже порога (0 — все):
+        счётчик должен соответствовать страницам, иначе виртуальная модель
+        покажет «загружено X из Y» с чужим Y.
+        """
         conn = self._conn()
         try:
             subfolders = self._subtree_folder_paths(conn, folder)
@@ -595,6 +603,9 @@ class PhotoRepositoryMixin(CatalogBase):
                 clause, ext_params = self._ext_clause(exts)
                 where += f" AND {clause}"
                 params.extend(ext_params)
+            rate_sql, rate_params = self._rating_clause(min_rating)
+            where += rate_sql
+            params.extend(rate_params)
             return int(
                 conn.execute(f"SELECT COUNT(*) FROM photos WHERE {where}", params).fetchone()[0]
             )
@@ -609,6 +620,7 @@ class PhotoRepositoryMixin(CatalogBase):
         offset: int = 0,
         limit: int = 2000,
         exts=None,
+        min_rating: int = 0,
     ) -> list[dict]:
         """Одна страница поддерева, отсортированная в SQL.
 
@@ -625,6 +637,9 @@ class PhotoRepositoryMixin(CatalogBase):
                 clause, ext_params = self._ext_clause(exts)
                 where += f" AND {clause}"
                 params.extend(ext_params)
+            rate_sql, rate_params = self._rating_clause(min_rating)
+            where += rate_sql
+            params.extend(rate_params)
             order, order_params = self._subtree_order(sort, reverse, folder)
             rows = conn.execute(
                 f"SELECT * FROM photos WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
@@ -634,7 +649,7 @@ class PhotoRepositoryMixin(CatalogBase):
         finally:
             conn.close()
 
-    def subtree_first_positions(self, folder: str, sort: str = "name", reverse: bool = False) -> dict[str, int]:
+    def subtree_first_positions(self, folder: str, sort: str = "name", reverse: bool = False, min_rating: int = 0) -> dict[str, int]:
         """Позиция первого фото каждой папки в отсортированном поддереве.
 
         Считается одним запросом с оконной функцией; нужна для заголовков
@@ -645,14 +660,15 @@ class PhotoRepositoryMixin(CatalogBase):
             subfolders = self._subtree_folder_paths(conn, folder)
             placeholders = ",".join("?" for _ in subfolders)
             order, order_params = self._subtree_order(sort, reverse, folder)
+            rate_sql, rate_params = self._rating_clause(min_rating)
             rows = conn.execute(
                 f"SELECT folder, MIN(rn) AS pos FROM ("
                 f"  SELECT folder, ROW_NUMBER() OVER (ORDER BY {order}) - 1 AS rn "
-                f"  FROM photos WHERE folder IN ({placeholders})"
+                f"  FROM photos WHERE folder IN ({placeholders}){rate_sql}"
                 f") GROUP BY folder",
                 # ORDER BY внутри SELECT стоит ДО WHERE в тексте SQL —
                 # поэтому его параметр связывается первым
-                order_params + list(subfolders),
+                order_params + list(subfolders) + rate_params,
             ).fetchall()
             return {r["folder"]: int(r["pos"]) for r in rows}
         finally:
@@ -666,8 +682,12 @@ class PhotoRepositoryMixin(CatalogBase):
         limit: int | None = None,
         offset: int = 0,
         exts=None,
+        min_rating: int = 0,
     ) -> list[dict]:
-        """Поиск по имени/папке/тегам. exts — разрешённые расширения: фильтр в SQL, до LIMIT."""
+        """Поиск по имени/папке/тегам. exts — разрешённые расширения: фильтр в SQL, до LIMIT.
+
+        min_rating — показывать только фото с оценкой не ниже порога (0 — без фильтра).
+        """
         if sort == "name":
             order = f"name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
         elif sort == "date":
@@ -695,8 +715,9 @@ class PhotoRepositoryMixin(CatalogBase):
         q = (query or "").strip()
         try:
             if not q:
-                sql = f"SELECT * FROM photos WHERE {ext_sql} ORDER BY {order}"
-                params: tuple = ext_params
+                rate_sql, rate_params = self._rating_clause(min_rating)
+                sql = f"SELECT * FROM photos WHERE {ext_sql}{rate_sql} ORDER BY {order}"
+                params: tuple = tuple(ext_params) + tuple(rate_params)
                 if limit is not None:
                     sql += " LIMIT ? OFFSET ?"
                     params = params + (limit, offset)
@@ -704,28 +725,33 @@ class PhotoRepositoryMixin(CatalogBase):
             elif len(q) < 3:
                 esc = q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
                 like = f"%{esc}%"
+                rate_sql, rate_params = self._rating_clause(min_rating)
+                # скобки вокруг OR-группы обязательны: условие оценки
+                # присоединяется через AND и не должно «съедаться» приоритетом
                 sql = like_sql(
-                    "name LIKE ? ESCAPE '!' OR folder LIKE ? ESCAPE '!' "
+                    "(name LIKE ? ESCAPE '!' OR folder LIKE ? ESCAPE '!' "
                     "OR EXISTS(SELECT 1 FROM photo_tags pt "
                     "          WHERE pt.path = photos.path AND pt.tag LIKE ? ESCAPE '!')"
+                    f"){rate_sql}"
                 )
-                params = (like, like, like) + ext_params
+                params = (like, like, like) + tuple(rate_params) + ext_params
                 if limit is not None:
                     sql += " LIMIT ? OFFSET ?"
                     params = params + (limit, offset)
                 rows = conn.execute(sql, params).fetchall()
             else:
                 phrase = '"' + q.replace('"', '') + '"'
+                rate_sql_p, rate_params_p = self._rating_clause(min_rating, "p")
                 sql = (
                     f"SELECT p.* FROM photos p "
                     f"JOIN photos_fts f ON f.rowid = p.rowid "
                     # FTS5 требует в левой части MATCH имя таблицы, а не алиас:
                     # `f MATCH ?` даёт "no such column: f" и поиск молча
                     # уходит в медленный LIKE-фолбэк, не используя индекс.
-                    f"WHERE photos_fts MATCH ? AND {ext_fts} "
+                    f"WHERE photos_fts MATCH ? AND {ext_fts}{rate_sql_p} "
                     f"ORDER BY {order}"
                 )
-                params = (phrase,) + ext_fts_params
+                params = (phrase,) + ext_fts_params + tuple(rate_params_p)
                 if limit is not None:
                     sql += " LIMIT ? OFFSET ?"
                     params = params + (limit, offset)
@@ -738,12 +764,14 @@ class PhotoRepositoryMixin(CatalogBase):
                     logger.warning("FTS-поиск недоступен, fallback на LIKE: %s", exc, exc_info=True)
                     esc = q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
                     like = f"%{esc}%"
+                    rate_sql, rate_params = self._rating_clause(min_rating)
                     sql = like_sql(
-                        "name LIKE ? ESCAPE '!' OR folder LIKE ? ESCAPE '!' "
+                        "(name LIKE ? ESCAPE '!' OR folder LIKE ? ESCAPE '!' "
                         "OR EXISTS(SELECT 1 FROM photo_tags pt "
                         "          WHERE pt.path = photos.path AND pt.tag LIKE ? ESCAPE '!')"
+                        f"){rate_sql}"
                     )
-                    params = (like, like, like) + ext_params
+                    params = (like, like, like) + tuple(rate_params) + ext_params
                     if limit is not None:
                         sql += " LIMIT ? OFFSET ?"
                         params = params + (limit, offset)
@@ -778,9 +806,9 @@ class PhotoRepositoryMixin(CatalogBase):
         conn.close()
         return n
 
-    def get_all_photos(self, sort: str = "name", reverse: bool = False, limit: int | None = None, offset: int = 0) -> list[dict]:
-        """Все фото базы — обзор «Назад ко всем папкам»."""
-        return self.search_photos("", sort, reverse, limit=limit, offset=offset)
+    def get_all_photos(self, sort: str = "name", reverse: bool = False, limit: int | None = None, offset: int = 0, min_rating: int = 0) -> list[dict]:
+        """Все фото базы — обзор «Назад ко всем папкам». min_rating — фильтр по оценке."""
+        return self.search_photos("", sort, reverse, limit=limit, offset=offset, min_rating=min_rating)
 
     def iter_photo_paths(self):
         """Ленивый обход всех путей фото (без загрузки 900k dict'ов в память)."""

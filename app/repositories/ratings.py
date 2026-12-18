@@ -56,17 +56,21 @@ class RatingRepositoryMixin:
             conn.close()
         return out
 
-    def photos_with_ratings(self, folder: str | None = None) -> list[dict]:
-        """Оценённые фото, сначала с высокой оценкой."""
+    def photos_with_ratings(self, folder: str | None = None, min_rating: int = 0) -> list[dict]:
+        """Оценённые фото, сначала с высокой оценкой. min_rating — порог «не ниже»."""
         conn = self._conn()
         try:
             where = "WHERE photos.folder=?" if folder is not None else ""
-            params = (_norm(folder),) if folder is not None else ()
+            params: list = [_norm(folder)] if folder is not None else []
+            rating = int(min_rating or 0)
+            if rating > 0:
+                where += (" AND " if where else "WHERE ") + "photo_ratings.stars >= ?"
+                params.append(rating)
             rows = conn.execute(
                 "SELECT photos.*, photo_ratings.stars AS rating FROM photos "
                 "JOIN photo_ratings ON photo_ratings.path=photos.path "
                 f"{where} ORDER BY photo_ratings.stars DESC, photos.name COLLATE NOCASE ASC",
-                params,
+                tuple(params),
             ).fetchall()
             return [dict(r) for r in rows]
         finally:

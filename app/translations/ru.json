@@ -351,5 +351,10 @@
   "rating": "Оценка",
   "rescan_folder": "Обновить базу папки",
   "remove_from_tracking": "Удалить из отслеживаемых",
-  "show_in_library": "Показать в библиотеке"
+  "show_in_library": "Показать в библиотеке",
+  "filter_rating_any": "Рейтинг: любой",
+  "filter_rating_min": "Рейтинг: ≥ {n} ★",
+  "filter_rating_tip": "Показывать фото с оценкой не ниже выбранной",
+  "copy_path": "Копировать путь",
+  "copy_path_done": "Скопировано ✓"
 }

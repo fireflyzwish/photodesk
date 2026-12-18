@@ -13,6 +13,7 @@ import threading
 
 from PySide6.QtCore import QByteArray, Qt, QTimer
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -60,6 +61,33 @@ logger = logging.getLogger(__name__)
 
 
 class MainWindowUIMixin(MixinBase):
+    # фильтр по оценке: 0 — без фильтра; остальное — «показывать ≥ N ★»
+    _min_rating: int = 0
+    _RATING_FILTERS = (0, 2, 4, 6, 8)
+
+    def _populate_rating_filter(self):
+        """Перезалить комбобокс фильтра оценки (смена языка/стартовая сборка).
+
+        Выбор сохраняется через userData; сигналы блокируются, чтобы
+        перезаполнение не запускало перезагрузку библиотеки.
+        """
+        combo = getattr(self, "rating_filter", None)
+        if combo is None:
+            return
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem(t("filter_rating_any", "Рейтинг: любой"), 0)
+        for n in self._RATING_FILTERS:
+            if n:
+                combo.addItem(t("filter_rating_min", "Рейтинг: ≥ {n} ★").format(n=n), n)
+        idx = combo.findData(self._min_rating)
+        combo.setCurrentIndex(idx if idx >= 0 else 0)
+        combo.blockSignals(False)
+
+    def _on_rating_filter_changed(self, index: int):
+        data = self.rating_filter.itemData(index)
+        self._set_min_rating(int(data or 0))
+
     def _show_integrity_warning(self, result: str):
         QMessageBox.warning(
             self, t('ui_69a6684a1e47', "Проверка базы данных"),
@@ -214,6 +242,13 @@ class MainWindowUIMixin(MixinBase):
         self.size_slider.setFixedWidth(110)
         self.size_slider.setToolTip(t('ui_0526c3eea05d', "Размер эскизов"))
         toolbar_l.addWidget(self.size_slider)
+        # фильтр по оценке: показывать только фото с рейтингом не ниже порога
+        self.rating_filter = QComboBox()
+        self.rating_filter.setObjectName("rating_filter")
+        self.rating_filter.setToolTip(t("filter_rating_tip", "Показывать фото с оценкой не ниже выбранной"))
+        self._populate_rating_filter()
+        self.rating_filter.currentIndexChanged.connect(self._on_rating_filter_changed)
+        toolbar_l.addWidget(self.rating_filter)
         self.search = LineEdit()
         self.search.setAccessibleName("Поиск фото")
         self.search.setPlaceholderText(t('ui_9fbeb9103feb', "Поиск по имени файла или папке…"))
@@ -415,6 +450,14 @@ class MainWindowUIMixin(MixinBase):
         self._sort_desc = str(self.settings.value("sort_dir", "asc")) == "desc"
         self._sort_asc_act.setChecked(not self._sort_desc)
         self._sort_desc_act.setChecked(self._sort_desc)
+        # порог фильтра оценки: значение из настроек; комбо синхронизируем
+        # без сигнала — перезагрузку сделает стартовый _load_overview()
+        self._min_rating = max(0, min(10, as_int(self.settings.value("min_rating", 0), 0)))
+        if getattr(self, "rating_filter", None) is not None:
+            self.rating_filter.blockSignals(True)
+            idx = self.rating_filter.findData(self._min_rating)
+            self.rating_filter.setCurrentIndex(idx if idx >= 0 else 0)
+            self.rating_filter.blockSignals(False)
         # Папка, открытая в прошлый раз: closeEvent её сохраняет, но раньше
         # никто не читал — при каждом запуске показывался «Все фото».
         saved_folder = self.settings.value("current_folder", "")

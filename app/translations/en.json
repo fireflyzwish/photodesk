@@ -351,5 +351,10 @@
   "rating": "Rating",
   "rescan_folder": "Rescan folder",
   "remove_from_tracking": "Remove from tracked folders",
-  "show_in_library": "Show in library"
+  "show_in_library": "Show in library",
+  "filter_rating_any": "Rating: any",
+  "filter_rating_min": "Rating: ≥ {n} ★",
+  "filter_rating_tip": "Show photos rated at least the selected stars",
+  "copy_path": "Copy path",
+  "copy_path_done": "Copied ✓"
 }

@@ -58,7 +58,7 @@ class LibraryStateMixin(MixinBase):
         self.stack.setCurrentWidget(self.grid)
         self.stats_bar.show()
         self._update_scan_indicator()
-        self._lib_ctrl.load_overview(self._sort, self._sort_desc)
+        self._lib_ctrl.load_overview(self._sort, self._sort_desc, self._min_rating)
     def _back_to_all_folders(self):
         """Вернуться из папки/тега/поиска к обзору «Все папки»."""
         self._user_navigated = True
@@ -121,12 +121,12 @@ class LibraryStateMixin(MixinBase):
         self.stats_bar.show()
         tree_mode = getattr(self.tree, "mode", "tree")
         if tree_mode == "rating":
-            self._lib_ctrl.load_rated(path, self._sort, self._sort_desc)
+            self._lib_ctrl.load_rated(path, self._sort, self._sort_desc, self._min_rating)
             return
         if tree_mode == "tag":
-            self._lib_ctrl.load_tagged(path, self._sort, self._sort_desc)
+            self._lib_ctrl.load_tagged(path, self._sort, self._sort_desc, self._min_rating)
             return
-        self._lib_ctrl.on_folder_selected(path, self._sort, self._sort_desc)
+        self._lib_ctrl.on_folder_selected(path, self._sort, self._sort_desc, self._min_rating)
     def _load_folder(self, path: str, scan: bool = True):
         """Показать папку из базы и (по умолчанию) обновить её быстрым сканом."""
         self._on_folder_selected(path)
@@ -161,7 +161,7 @@ class LibraryStateMixin(MixinBase):
         self._panel_title.setText(title)
         self.stack.setCurrentWidget(self.grid)
         self.stats_bar.show()
-        self._lib_ctrl.on_tag_selected(tag, self._sort, self._sort_desc, self._all_tags_view)
+        self._lib_ctrl.on_tag_selected(tag, self._sort, self._sort_desc, self._all_tags_view, self._min_rating)
     def _on_tags_changed(self):
         # перерисовать дерево тегов
         self.tag_panel.refresh()
@@ -177,7 +177,7 @@ class LibraryStateMixin(MixinBase):
         """Перечитать фото открытой папки, сохранив состояние поиска/тегов."""
         if self._closing or not self._current_folder:
             return
-        self._lib_ctrl.reload_current_folder(self._sort, self._sort_desc)
+        self._lib_ctrl.reload_current_folder(self._sort, self._sort_desc, self._min_rating)
     def _on_search_text_changed(self, text: str):
         self._search_text = text
         # Пустое поле — мгновенно выходим из поиска, не дожидаясь дебаунса
@@ -202,7 +202,7 @@ class LibraryStateMixin(MixinBase):
         self._panel_title.setText(f"Поиск: {text}")
         self.stack.setCurrentWidget(self.grid)
         self.stats_bar.show()
-        self._search_ctrl.schedule(text, self._sort, self._sort_desc)
+        self._search_ctrl.schedule(text, self._sort, self._sort_desc, self._min_rating)
     def _on_search(self, text: str):
         """Совместимость: делегирует в контроллер."""
         self._search_text = (text or "").strip()
@@ -229,7 +229,7 @@ class LibraryStateMixin(MixinBase):
         if getattr(self.tree, "mode", "tree") != "rating":
             return
         self._rebuild_tree()
-        self._lib_ctrl.load_rated(self._current_folder, self._sort, self._sort_desc)
+        self._lib_ctrl.load_rated(self._current_folder, self._sort, self._sort_desc, self._min_rating)
 
     def _apply_rated_view(self, title, photos):
         """Показать оценённые фото (все или в выбранной папке)."""
@@ -287,25 +287,38 @@ class LibraryStateMixin(MixinBase):
         self.settings.setValue("sort_dir", "desc" if desc else "asc")
         self.settings.sync()
         self._refresh_current_view()
+    def _set_min_rating(self, value: int):
+        """Фильтр по минимальной оценке (0 — без фильтра)."""
+        try:
+            value = int(value or 0)
+        except (TypeError, ValueError):
+            value = 0
+        value = max(0, min(10, value))
+        if value == self._min_rating:
+            return
+        self._min_rating = value
+        self.settings.setValue("min_rating", value)
+        self.settings.sync()
+        self._refresh_current_view()
     def _refresh_current_view(self):
         """Перечитать текущий вид с новой сортировкой (всё — в фоне)."""
         if self.stack.currentWidget() is not self.grid:
             return
         tree_mode = getattr(self.tree, "mode", "tree")
         if tree_mode == "rating":
-            self._lib_ctrl.load_rated(self._current_folder, self._sort, self._sort_desc)
+            self._lib_ctrl.load_rated(self._current_folder, self._sort, self._sort_desc, self._min_rating)
             return
         if tree_mode == "tag":
-            self._lib_ctrl.load_tagged(self._current_folder, self._sort, self._sort_desc)
+            self._lib_ctrl.load_tagged(self._current_folder, self._sort, self._sort_desc, self._min_rating)
             return
         text = self._search_text.strip()
         if text:
-            self._search_ctrl.run_now(text, self._sort, self._sort_desc)
+            self._search_ctrl.run_now(text, self._sort, self._sort_desc, self._min_rating)
         elif self._current_folder:
-            self._lib_ctrl.reload_current_folder(self._sort, self._sort_desc)
+            self._lib_ctrl.reload_current_folder(self._sort, self._sort_desc, self._min_rating)
         elif self._current_tag or self._all_tags_view:
             self._lib_ctrl.on_tag_selected(
-                self._current_tag, self._sort, self._sort_desc, self._all_tags_view
+                self._current_tag, self._sort, self._sort_desc, self._all_tags_view, self._min_rating
             )
         else:
-            self._lib_ctrl.load_overview(self._sort, self._sort_desc)
+            self._lib_ctrl.load_overview(self._sort, self._sort_desc, self._min_rating)

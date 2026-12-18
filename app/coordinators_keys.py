@@ -22,6 +22,13 @@ from PySide6.QtWidgets import (
 from app.mixins_base import MixinBase
 from app.models import ROW_PHOTO, PhotoListModel
 
+# Цифры 1–9/0 — оценка выделенного фото. Нумпад порождает те же коды
+# Key_0..Key_9 (Qt не различает их на уровне нативных keycode), поэтому
+# отдельных Qt::Key_KP_* здесь нет — нумпад работает автоматически.
+_DIGIT_KEYS: tuple[tuple[Qt.Key, int], ...] = tuple(
+    (getattr(Qt.Key, f"Key_{d}"), d) for d in range(10)
+)
+
 
 class KeyShortcutsMixin(MixinBase):
     def _install_key_shortcuts(self):
@@ -38,6 +45,10 @@ class KeyShortcutsMixin(MixinBase):
             (Qt.Key_Right, self._key_right),
             (Qt.Key_Space, self._key_space),
             (Qt.Key_F2, self._key_rename),
+        ) + tuple(
+            # lambda с d=d: иначе все 20 шорткатов разделят последнюю цифру
+            (key, (lambda d=d: self._key_rate(d)))
+            for key, d in _DIGIT_KEYS
         )
         self._key_shortcuts: list[QShortcut] = []
         for key, slot in bindings:
@@ -164,6 +175,24 @@ class KeyShortcutsMixin(MixinBase):
             path = self.model.data(index, PhotoListModel.PathRole)
             if path:
                 self._rename_photo(path)
+
+    def _key_rate(self, stars: int):
+        """Цифры 0–9: оценка активного фото (0 снимает оценку).
+
+        В просмотрщике — звёзды под текущим фото, в библиотеке — оценка
+        выделенных карточек (как меню «Оценка»). В поиске дубликатов клавиши
+        не перехватываются, чтобы не ломать чекбоксы.
+        """
+        if self._key_in_editor():
+            return
+        if not isinstance(stars, int) or not (0 <= stars <= 10):
+            return
+        if self._dup_is_active():
+            return
+        if self.pages.currentWidget() is self.photo_page:
+            self.photo_page._on_star_clicked(stars)
+        else:
+            self._rate_selected(stars)
 
     def _key_space(self):
         if self._key_in_editor() or self.pages.currentWidget() is not self.photo_page:

@@ -34,9 +34,10 @@ class SearchController(QObject):
         self._pending_text: str = ""
         self._sort: str = "name"
         self._desc: bool = False
+        self._min_rating: int = 0
         self._token: int = 0
 
-    def schedule(self, text: str, sort: str = "name", desc: bool = False):
+    def schedule(self, text: str, sort: str = "name", desc: bool = False, min_rating: int = 0):
         pending = text.strip()
         # Повторный вызов с тем же запросом не должен отодвигать таймер:
         # иначе ручной вызов и сработавший UI-таймер запускают поиск только
@@ -46,22 +47,23 @@ class SearchController(QObject):
             and pending == self._pending_text.strip()
             and sort == self._sort
             and desc == self._desc
+            and min_rating == self._min_rating
         ):
             return
         # любое изменение запроса/сортировки делает прежние ответы устаревшими
         self._token += 1
         self._pending_text = text
-        self._sort, self._desc = sort, desc
+        self._sort, self._desc, self._min_rating = sort, desc, min_rating
         if not pending:
             self.cancel()
         else:
             self._timer.start()
 
-    def run_now(self, text: str, sort: str = "name", desc: bool = False):
-        """Немедленный поиск без дебаунса (смена сортировки в поиске)."""
+    def run_now(self, text: str, sort: str = "name", desc: bool = False, min_rating: int = 0):
+        """Немедленный поиск без дебаунса (смена сортировки/фильтра в поиске)."""
         self._token += 1
         self._pending_text = text
-        self._sort, self._desc = sort, desc
+        self._sort, self._desc, self._min_rating = sort, desc, min_rating
         self._timer.stop()
         self._flush()
 
@@ -76,12 +78,12 @@ class SearchController(QObject):
         if not text:
             return
         token = self._token
-        key = (text, self._sort, self._desc)
+        key = (text, self._sort, self._desc, self._min_rating)
         if key in self.cache:
             self._emit_results(text, self.cache[key])
             return
         self.titleChanged.emit(f"Поиск: {text}")
-        thread = self.loader.search(text, self._sort, self._desc, None)
+        thread = self.loader.search(text, self._sort, self._desc, None, self._min_rating)
         if thread is None:  # загрузчик закрыт (выход из приложения)
             return
         thread.result.connect(

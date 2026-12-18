@@ -386,6 +386,8 @@ class MainWindow(
         self.setWindowTitle(APP_TITLE)
         if hasattr(self, "search"):
             self.search.setPlaceholderText(t('ui_9fbeb9103feb', "Поиск по имени файла или папке…"))
+        if hasattr(self, "rating_filter"):
+            self._populate_rating_filter()
         hint = self.findChild(QLabel, "emptyHint")
         if hint is not None:
             hint.setText(t('ui_ecb7c6a5595c', "Откройте папку (Файл → Открыть папку…)\nили перетащите её в окно"))
@@ -640,7 +642,7 @@ class MainWindow(
             logger.debug("catalog stat update failed for %s", path, exc_info=True)
         self._update_stats_label()
         if self._current_folder and not self._search_text.strip():
-            self._lib_ctrl.reload_current_folder(self._sort, self._sort_desc)
+            self._lib_ctrl.reload_current_folder(self._sort, self._sort_desc, self._min_rating)
 
     def _open_folder_in_explorer(self, path: str):
         path = os.path.normpath(path)
@@ -1193,7 +1195,7 @@ class MainWindow(
         self.tag_panel.refresh()
         if getattr(self.tree, "mode", "tree") == "tag":
             self._rebuild_tree()
-            self._lib_ctrl.load_tagged(None, self._sort, self._sort_desc)
+            self._lib_ctrl.load_tagged(None, self._sort, self._sort_desc, self._min_rating)
 
     def _open_folder_manager(self):
         from app.views.folder_manager import FolderManagerDialog

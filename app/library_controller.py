@@ -32,7 +32,7 @@ class LibraryController(QObject):
         self._token: int = 0
 
     # ------------------------------------------------------------ обзор
-    def load_overview(self, sort, desc):
+    def load_overview(self, sort, desc, min_rating: int = 0):
         self._token += 1
         token = self._token
         self.current_folder = None
@@ -40,7 +40,7 @@ class LibraryController(QObject):
         self.all_tags_view = False
         self.search_text = ""
         self.titleChanged.emit("Все фото")
-        thread = self.loader.load_overview(sort, desc)
+        thread = self.loader.load_overview(sort, desc, min_rating)
         if thread is None:  # загрузчик закрыт (выход из приложения)
             return None
         thread.result.connect(lambda k, p, e, token=token: self._on_overview_loaded(k, p, e, token))
@@ -54,12 +54,12 @@ class LibraryController(QObject):
         self.overviewReady.emit(photos, sections)
 
     # ------------------------------------------------------------ оценки
-    def load_rated(self, folder, sort, desc):
+    def load_rated(self, folder, sort, desc, min_rating: int = 0):
         self._token += 1
         token = self._token
         title = "Оценённые фото"
         self.titleChanged.emit(title)
-        thread = self.loader.load_rated(folder, sort, desc)
+        thread = self.loader.load_rated(folder, sort, desc, min_rating)
         if thread is None:
             return None
         thread.result.connect(
@@ -74,12 +74,12 @@ class LibraryController(QObject):
         self.ratedReady.emit(title, payload)
 
     # ------------------------------------------------------------ помеченные фото
-    def load_tagged(self, folder, sort, desc):
+    def load_tagged(self, folder, sort, desc, min_rating: int = 0):
         self._token += 1
         token = self._token
         title = "Папки с тегами"
         self.titleChanged.emit(title)
-        thread = self.loader.load_tagged(folder, sort, desc)
+        thread = self.loader.load_tagged(folder, sort, desc, min_rating)
         if thread is None:
             return None
         thread.result.connect(
@@ -94,7 +94,7 @@ class LibraryController(QObject):
         self.taggedReady.emit(title, payload)
 
     # ------------------------------------------------------------ папка
-    def on_folder_selected(self, path, sort, desc):
+    def on_folder_selected(self, path, sort, desc, min_rating: int = 0):
         self._token += 1
         token = self._token
         self.current_folder = path
@@ -103,31 +103,33 @@ class LibraryController(QObject):
         self.search_text = ""
         self._sort, self._sort_desc = sort, desc
         self.titleChanged.emit(os.path.basename(os.path.normpath(path)) or path)
-        thread = self.loader.load_folder(path, sort, desc, self.page_size)
+        thread = self.loader.load_folder(path, sort, desc, self.page_size, min_rating)
         if thread is None:  # загрузчик закрыт (выход из приложения)
             return None
         thread.result.connect(
-            lambda k, p, e, path=path, token=token, sort=sort, desc=desc:
-            self._on_folder_loaded(k, p, e, path, token, sort, desc)
+            lambda k, p, e, path=path, token=token, sort=sort, desc=desc, min_rating=min_rating:
+            self._on_folder_loaded(k, p, e, path, token, sort, desc, min_rating)
         )
         thread.start()
         return thread
 
-    def _on_folder_loaded(self, kind, payload, extra, path, token, sort, desc):
+    def _on_folder_loaded(self, kind, payload, extra, path, token, sort, desc, min_rating: int = 0):
         if token != self._token or kind != "folder" or payload is None:
             return
         first, total, sections = payload
-        pager = self.loader.make_folder_pager(path, sort, desc, first, self.page_size)
+        pager = self.loader.make_folder_pager(
+            path, sort, desc, first, self.page_size, min_rating
+        )
         self.folderReady.emit(path, first, int(total or 0), sections or {}, pager)
 
-    def reload_current_folder(self, sort, desc):
+    def reload_current_folder(self, sort, desc, min_rating: int = 0):
         path = self.current_folder
         if not path:
             return None
-        return self.on_folder_selected(path, sort, desc)
+        return self.on_folder_selected(path, sort, desc, min_rating)
 
     # ------------------------------------------------------------ теги
-    def on_tag_selected(self, tag, sort, desc, all_tags):
+    def on_tag_selected(self, tag, sort, desc, all_tags, min_rating: int = 0):
         self._token += 1
         token = self._token
         self.current_tag = tag
@@ -137,7 +139,7 @@ class LibraryController(QObject):
         self._sort, self._sort_desc = sort, desc
         title = f"Тег: {tag}" if tag else "Все теги"
         self.titleChanged.emit(title)
-        thread = self.loader.load_tag(tag, sort, desc, all_tags)
+        thread = self.loader.load_tag(tag, sort, desc, all_tags, min_rating)
         if thread is None:  # загрузчик закрыт (выход из приложения)
             return None
         thread.result.connect(

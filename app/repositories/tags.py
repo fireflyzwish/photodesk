@@ -190,7 +190,7 @@ class TagRepositoryMixin(CatalogBase):
         # SQLite NOCASE не сворачивает кириллицу — сортируем в Python
         return sorted((r["name"] for r in rows), key=str.lower)
 
-    def photos_with_tag(self, tag: str, sort: str = "name", reverse: bool = False, exts=None) -> list[dict]:
+    def photos_with_tag(self, tag: str, sort: str = "name", reverse: bool = False, exts=None, min_rating: int = 0) -> list[dict]:
         if sort == "name":
             order = f"p.name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
         elif sort == "date":
@@ -205,6 +205,11 @@ class TagRepositoryMixin(CatalogBase):
             clause, ext_params = self._ext_clause(exts, "p.name")
             where += f" AND {clause}"
             params.extend(ext_params)
+        rating = int(min_rating or 0)
+        if rating > 0:
+            where += (" AND EXISTS(SELECT 1 FROM photo_ratings pr "
+                      "WHERE pr.path = p.path AND pr.stars >= ?)")
+            params.append(rating)
         conn = self._conn()
         rows = conn.execute(
             f"SELECT p.path, p.folder, p.name, p.size, p.mtime, p.thumb, p.duration, "
@@ -216,7 +221,7 @@ class TagRepositoryMixin(CatalogBase):
         conn.close()
         return [dict(r) for r in rows]
 
-    def photos_with_any_tag(self, sort: str = "name", reverse: bool = False, exts=None) -> list[dict]:
+    def photos_with_any_tag(self, sort: str = "name", reverse: bool = False, exts=None, min_rating: int = 0) -> list[dict]:
         """Все фото, у которых есть хотя бы один тег (пункт «Все теги»)."""
         if sort == "name":
             order = f"p.name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
@@ -232,6 +237,11 @@ class TagRepositoryMixin(CatalogBase):
             clause, ext_params = self._ext_clause(exts, "p.name")
             where += f" AND {clause}"
             params.extend(ext_params)
+        rating = int(min_rating or 0)
+        if rating > 0:
+            where += (" AND EXISTS(SELECT 1 FROM photo_ratings pr "
+                      "WHERE pr.path = p.path AND pr.stars >= ?)")
+            params.append(rating)
         conn = self._conn()
         rows = conn.execute(
             f"SELECT p.path, p.folder, p.name, p.size, p.mtime, p.thumb, p.duration, "

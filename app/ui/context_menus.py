@@ -16,8 +16,31 @@ from PySide6.QtCore import QPoint
 from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import QMenu, QWidget
 
+# qfluentwidgets — необязательная зависимость для этого модуля (тесты, headless):
+# без него просто рисуем меню без иконок.
+try:
+    from qfluentwidgets import FluentIcon
+    from qfluentwidgets import Theme as _FluentTheme
+except Exception:  # pragma: no cover — окружение без qfluentwidgets
+    FluentIcon = None
+    _FluentTheme = None
+
 # сохраняем оригинальный exec: тесты/интеграции могут подменять QMenu.exec
 _ORIGINAL_QMENU_EXEC = QMenu.exec
+
+
+def _fluent_icon(name: str) -> QIcon:
+    """Иконка Fluent по имени (тёмная тема → белый глиф).
+
+    При любой неудаче (нет qfluentwidgets, неизвестное имя) возвращает
+    пустой QIcon — меню просто останется без иконки.
+    """
+    if FluentIcon is None or _FluentTheme is None:
+        return QIcon()
+    try:
+        return getattr(FluentIcon, name).icon(_FluentTheme.DARK)
+    except Exception:
+        return QIcon()
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -145,38 +168,50 @@ class ContextMenuFactory:
             menu,
             t("show_in_explorer", "Показать в проводнике"),
             lambda: _open_in_explorer(path),
+            icon=_fluent_icon("LINK"),
         )
 
     @staticmethod
     def add_open(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Открыть файл для просмотра/редактирования."""
-        return ContextMenuFactory._add_action(menu, t("open", "Открыть"), callback)
+        return ContextMenuFactory._add_action(
+            menu, t("open", "Открыть"), callback, icon=_fluent_icon("VIEW")
+        )
 
     @staticmethod
     def add_open_folder(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Открыть папку с выбранным файлом."""
-        return ContextMenuFactory._add_action(menu, t("open_folder", "Открыть папку"), callback)
+        return ContextMenuFactory._add_action(
+            menu, t("open_folder", "Открыть папку"), callback, icon=_fluent_icon("FOLDER")
+        )
 
     @staticmethod
     def add_delete(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Удалить в корзину."""
-        return ContextMenuFactory._add_action(menu, t("move_to_trash", "В Корзину"), callback)
+        return ContextMenuFactory._add_action(
+            menu, t("move_to_trash", "В Корзину"), callback, icon=_fluent_icon("DELETE")
+        )
 
     @staticmethod
     def add_move_to(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Переместить в другую папку."""
-        return ContextMenuFactory._add_action(menu, t("move_to", "Переместить в…"), callback)
+        return ContextMenuFactory._add_action(
+            menu, t("move_to", "Переместить в…"), callback, icon=_fluent_icon("MOVE")
+        )
 
     @staticmethod
     def add_tags(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Управление тегами."""
-        return ContextMenuFactory._add_action(menu, t("tags", "Теги…"), callback)
+        return ContextMenuFactory._add_action(
+            menu, t("tags", "Теги…"), callback, icon=_fluent_icon("TAG")
+        )
 
     @staticmethod
     def add_rating(menu: QMenu, callback: Callable[[int], None]) -> QMenu:
         """Оценка от 1 до 10 звёзд (0 снимает оценку)."""
         sub = menu.addMenu(t("rating", "Оценка"))
         _apply_menu_style(sub)
+        sub.menuAction().setIcon(_fluent_icon("HEART"))
         sub.addAction(t('ui_9282942649f8', "Без оценки"), lambda: callback(0))
         for stars in range(1, 11):
             sub.addAction(f"{stars} ★", lambda s=stars: callback(s))
@@ -186,40 +221,53 @@ class ContextMenuFactory:
     def add_compare(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Сравнить с эталоном."""
         return ContextMenuFactory._add_action(
-            menu, t('ui_50f98a1dbacf', "Сравнить с эталоном…"), callback
+            menu, t('ui_50f98a1dbacf', "Сравнить с эталоном…"), callback,
+            icon=_fluent_icon("SEARCH_MIRROR"),
         )
 
     @staticmethod
     def add_scan(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Сканирование папки (полное, единая кнопка)."""
-        return ContextMenuFactory._add_action(menu, t("rescan_folder", "Обновить базу папки"), callback)
+        return ContextMenuFactory._add_action(
+            menu, t("rescan_folder", "Обновить базу папки"), callback, icon=_fluent_icon("SYNC")
+        )
 
     @staticmethod
     def add_properties(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Открыть свойства выбранного файла."""
-        return ContextMenuFactory._add_action(menu, t("properties", "Свойства"), callback)
+        return ContextMenuFactory._add_action(
+            menu, t("properties", "Свойства"), callback, icon=_fluent_icon("INFO")
+        )
 
     @staticmethod
     def add_rename(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Переименовать файл или папку."""
-        return ContextMenuFactory._add_action(menu, t('ui_715e8f0c321e', "Переименовать"), callback)
+        return ContextMenuFactory._add_action(
+            menu, t('ui_715e8f0c321e', "Переименовать"), callback, icon=_fluent_icon("EDIT")
+        )
 
     @staticmethod
     def add_delete_folder(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Удалить папку в корзину."""
-        return ContextMenuFactory._add_action(menu, t('ui_86ea33aef5e9', "Удалить"), callback)
+        return ContextMenuFactory._add_action(
+            menu, t('ui_86ea33aef5e9', "Удалить"), callback, icon=_fluent_icon("REMOVE")
+        )
 
     @staticmethod
     def add_remove_root(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Удалить папку из отслеживаемых."""
         return ContextMenuFactory._add_action(
-            menu, t("remove_from_tracking", "Удалить из отслеживаемых"), callback
+            menu, t("remove_from_tracking", "Удалить из отслеживаемых"), callback,
+            icon=_fluent_icon("REMOVE_FROM"),
         )
 
     @staticmethod
     def add_show_in_library(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Показать в библиотеке."""
-        return ContextMenuFactory._add_action(menu, t("show_in_library", "Показать в библиотеке"), callback)
+        return ContextMenuFactory._add_action(
+            menu, t("show_in_library", "Показать в библиотеке"), callback,
+            icon=_fluent_icon("LIBRARY"),
+        )
 
     # ──────────────────────────────────────────
     # Готовые меню для разных контекстов

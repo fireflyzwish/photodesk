@@ -5,11 +5,12 @@ from __future__ import annotations
 import os
 
 from PySide6.QtGui import QImageReader
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 from app import theme
 from app.i18n import t
 from app.imaging import format_exif_dt, human_size, mtime_str
+from app.ui.context_menus import _open_in_explorer
 
 
 def _row(title: str, value: str) -> QLabel:
@@ -20,7 +21,7 @@ def _row(title: str, value: str) -> QLabel:
     return label
 
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import Qt, QTimer  # noqa: E402
 
 
 class PropertiesDialog(QDialog):
@@ -64,6 +65,20 @@ class PropertiesDialog(QDialog):
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
+        if path:
+            copy_btn = QPushButton(t("copy_path", "Копировать путь"))
+
+            def _copy_path(btn=copy_btn, p=path):
+                QApplication.clipboard().setText(p)
+                btn.setText(t("copy_path_done", "Скопировано ✓"))
+                # контекст = диалог: после закрытия ok=False, колбэк не сработает
+                QTimer.singleShot(1800, self, lambda: btn.setText(t("copy_path", "Копировать путь")))
+
+            copy_btn.clicked.connect(_copy_path)
+            buttons.addWidget(copy_btn)
+            open_folder_btn = QPushButton(t("open_folder", "Открыть папку"))
+            open_folder_btn.clicked.connect(lambda p=path: _open_in_explorer(os.path.dirname(p)))
+            buttons.addWidget(open_folder_btn)
         close = QPushButton(t("close", "Закрыть"))
         close.clicked.connect(self.accept)
         buttons.addWidget(close)
