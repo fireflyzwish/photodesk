@@ -341,5 +341,15 @@
   "prop_rating": "Rating:",
   "prop_tags": "Tags:",
   "prop_no_rating": "no rating",
-  "prop_selected": "Files selected: {}"
+  "prop_selected": "Files selected: {}",
+  "show_in_explorer": "Show in Explorer",
+  "open": "Open",
+  "open_folder": "Open folder",
+  "move_to_trash": "Move to Trash",
+  "move_to": "Move to…",
+  "tags": "Tags…",
+  "rating": "Rating",
+  "rescan_folder": "Rescan folder",
+  "remove_from_tracking": "Remove from tracked folders",
+  "show_in_library": "Show in library"
 }

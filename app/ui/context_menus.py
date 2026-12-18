@@ -143,34 +143,39 @@ class ContextMenuFactory:
         """Открыть файл/папку в системном проводнике."""
         return ContextMenuFactory._add_action(
             menu,
-            "Показать в проводнике",
+            t("show_in_explorer", "Показать в проводнике"),
             lambda: _open_in_explorer(path),
         )
 
     @staticmethod
     def add_open(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Открыть файл для просмотра/редактирования."""
-        return ContextMenuFactory._add_action(menu, "Открыть", callback)
+        return ContextMenuFactory._add_action(menu, t("open", "Открыть"), callback)
+
+    @staticmethod
+    def add_open_folder(menu: QMenu, callback: Callable[[], None]) -> QAction:
+        """Открыть папку с выбранным файлом."""
+        return ContextMenuFactory._add_action(menu, t("open_folder", "Открыть папку"), callback)
 
     @staticmethod
     def add_delete(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Удалить в корзину."""
-        return ContextMenuFactory._add_action(menu, "В Корзину", callback)
+        return ContextMenuFactory._add_action(menu, t("move_to_trash", "В Корзину"), callback)
 
     @staticmethod
     def add_move_to(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Переместить в другую папку."""
-        return ContextMenuFactory._add_action(menu, "Переместить в…", callback)
+        return ContextMenuFactory._add_action(menu, t("move_to", "Переместить в…"), callback)
 
     @staticmethod
     def add_tags(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Управление тегами."""
-        return ContextMenuFactory._add_action(menu, "Теги…", callback)
+        return ContextMenuFactory._add_action(menu, t("tags", "Теги…"), callback)
 
     @staticmethod
     def add_rating(menu: QMenu, callback: Callable[[int], None]) -> QMenu:
         """Оценка от 1 до 10 звёзд (0 снимает оценку)."""
-        sub = menu.addMenu("Оценка")
+        sub = menu.addMenu(t("rating", "Оценка"))
         _apply_menu_style(sub)
         sub.addAction(t('ui_9282942649f8', "Без оценки"), lambda: callback(0))
         for stars in range(1, 11):
@@ -180,12 +185,14 @@ class ContextMenuFactory:
     @staticmethod
     def add_compare(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Сравнить с эталоном."""
-        return ContextMenuFactory._add_action(menu, "Сравнить с эталоном…", callback)
+        return ContextMenuFactory._add_action(
+            menu, t('ui_50f98a1dbacf', "Сравнить с эталоном…"), callback
+        )
 
     @staticmethod
     def add_scan(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Сканирование папки (полное, единая кнопка)."""
-        return ContextMenuFactory._add_action(menu, "Обновить базу папки", callback)
+        return ContextMenuFactory._add_action(menu, t("rescan_folder", "Обновить базу папки"), callback)
 
     @staticmethod
     def add_properties(menu: QMenu, callback: Callable[[], None]) -> QAction:
@@ -195,22 +202,24 @@ class ContextMenuFactory:
     @staticmethod
     def add_rename(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Переименовать файл или папку."""
-        return ContextMenuFactory._add_action(menu, "Переименовать", callback)
+        return ContextMenuFactory._add_action(menu, t('ui_715e8f0c321e', "Переименовать"), callback)
 
     @staticmethod
     def add_delete_folder(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Удалить папку в корзину."""
-        return ContextMenuFactory._add_action(menu, "Удалить", callback)
+        return ContextMenuFactory._add_action(menu, t('ui_86ea33aef5e9', "Удалить"), callback)
 
     @staticmethod
     def add_remove_root(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Удалить папку из отслеживаемых."""
-        return ContextMenuFactory._add_action(menu, "Удалить из отслеживаемых", callback)
+        return ContextMenuFactory._add_action(
+            menu, t("remove_from_tracking", "Удалить из отслеживаемых"), callback
+        )
 
     @staticmethod
     def add_show_in_library(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Показать в библиотеке."""
-        return ContextMenuFactory._add_action(menu, "Показать в библиотеке", callback)
+        return ContextMenuFactory._add_action(menu, t("show_in_library", "Показать в библиотеке"), callback)
 
     # ──────────────────────────────────────────
     # Готовые меню для разных контекстов
@@ -259,7 +268,7 @@ class ContextMenuFactory:
     ) -> BaseContextMenu:
         """Меню для сетки фото (главная библиотека), единый набор действий."""
         menu = BaseContextMenu(parent)
-        cls._add_action(menu, "Открыть папку", on_open_folder)
+        cls.add_open_folder(menu, on_open_folder)
         if file_path:
             cls.add_open_in_explorer(menu, file_path)
         cls.add_tags(menu, on_tags)

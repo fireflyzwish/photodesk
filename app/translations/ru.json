@@ -341,5 +341,15 @@
   "prop_rating": "Оценка:",
   "prop_tags": "Теги:",
   "prop_no_rating": "без оценки",
-  "prop_selected": "Выбрано файлов: {}"
+  "prop_selected": "Выбрано файлов: {}",
+  "show_in_explorer": "Показать в проводнике",
+  "open": "Открыть",
+  "open_folder": "Открыть папку",
+  "move_to_trash": "В Корзину",
+  "move_to": "Переместить в…",
+  "tags": "Теги…",
+  "rating": "Оценка",
+  "rescan_folder": "Обновить базу папки",
+  "remove_from_tracking": "Удалить из отслеживаемых",
+  "show_in_library": "Показать в библиотеке"
 }
