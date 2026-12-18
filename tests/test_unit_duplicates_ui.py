@@ -538,3 +538,77 @@ def test_interrupted_search_without_scores_is_not_shown(tmp_path):
 
 
 
+
+def test_stage_c_verify_acceptance_contract(tmp_path, monkeypatch):
+    """Характеризация этапа В: ORB-инлайеры принимают пару, иначе отсев."""
+    import app.duplicates_verify as verify_mod
+
+    cat = Catalog(tmp_path / "c.db")
+    ctrl = DuplicateSearchController(cat, str(tmp_path / "thumbs"))
+    cfg = SearchConfig(
+        use_faces=False, use_objects=False,
+        semantic_threshold=0.5, orb_min_inliers=4,
+    )
+
+    class FakeStore:
+        inliers = 0
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def prepare(self, path, *_rest):
+            return True
+
+        def match_pair(self, a, b):
+            return FakeStore.inliers
+
+    monkeypatch.setattr(verify_mod, "FeatureStore", FakeStore)
+    pairs = [("/p/a.jpg", "/p/b.jpg", 0.9)]
+
+    # Отсев: инлайеров меньше порога, сходство ниже semantic_threshold
+    FakeStore.inliers = 0
+    assert ctrl._stage_c_verify(pairs, cfg) == []
+    assert ctrl.pair_pct == {}
+
+    # Приём: инлайеров достаточно — пара и pair_pct в обе стороны
+    FakeStore.inliers = 4
+    out = ctrl._stage_c_verify(pairs, cfg)
+    assert len(out) == 1 and out[0][:3] == ("/p/a.jpg", "/p/b.jpg", 0.9)
+    assert out[0][3]["orb_inliers"] == 4
+    assert ctrl.pair_pct[("/p/a.jpg", "/p/b.jpg")] == 0.9
+    assert ctrl.pair_pct[("/p/b.jpg", "/p/a.jpg")] == 0.9
+
+
+def test_stage_c_verify_falls_back_to_semantic_on_orb_error(tmp_path, monkeypatch):
+    """Характеризация: сбой ORB не отбрасывает пару с высоким сходством."""
+    import app.duplicates_verify as verify_mod
+
+    cat = Catalog(tmp_path / "c.db")
+    ctrl = DuplicateSearchController(cat, str(tmp_path / "thumbs"))
+    cfg = SearchConfig(use_faces=False, use_objects=False, semantic_threshold=0.5)
+
+    class BrokenStore:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def prepare(self, path, *_rest):
+            raise RuntimeError("no orb")
+
+        def match_pair(self, a, b):
+            raise RuntimeError("no orb")
+
+    monkeypatch.setattr(verify_mod, "FeatureStore", BrokenStore)
+    out = ctrl._stage_c_verify([("/p/a.jpg", "/p/b.jpg", 0.9)], cfg)
+    assert len(out) == 1 and out[0][:3] == ("/p/a.jpg", "/p/b.jpg", 0.9)
+    # а пара со сходством ниже порога при сбое ORB отбрасывается
+    out2 = ctrl._stage_c_verify([("/p/c.jpg", "/p/d.jpg", 0.4)], cfg)
+    assert out2 == []
+
+
+def test_stage_c_verify_cancel_stops(tmp_path):
+    """Характеризация: отмена до начала не верифицирует ничего."""
+    cat = Catalog(tmp_path / "c.db")
+    ctrl = DuplicateSearchController(cat, str(tmp_path / "thumbs"))
+    ctrl._cancel.set()
+    cfg = SearchConfig(use_faces=False, use_objects=False)
+    assert ctrl._stage_c_verify([("/p/a.jpg", "/p/b.jpg", 0.9)], cfg) == []

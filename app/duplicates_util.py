@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections import defaultdict
 
 logger = logging.getLogger(__name__)
 
@@ -106,4 +107,64 @@ def _format_eta(seconds: float) -> str:
 
 def _exif_dt(path: str) -> float:
     from app.perceptual import _exif_dt as ed
-    return ed(path)
+    return ed(path)# Максимальный размер группы дубликатов: связный компонент из top-K рёбер
+# может вырасти до десятков тысяч фото; реальные дубликаты — компактные
+# кластеры, поэтому компонент режется на куски не больше этого размера.
+MAX_GROUP_SIZE = 12
+
+
+def cluster_verified_pairs(verified_pairs: list[tuple[str, str, float, dict]]) -> list[list[str]]:
+    """Кластеризация подтверждённых пар в компактные группы.
+
+    Связный компонент разрезается на куски не больше MAX_GROUP_SIZE:
+    top-K рёбра легко связывают десятки тысяч фото в один «дубликат».
+    Внутри куска сначала идёт эталон, затем соседи по убыванию оценки.
+    """
+    adj: dict[str, dict[str, float]] = defaultdict(dict)
+    for a, b, score, _meta in verified_pairs:
+        adj[a][b] = score
+        adj[b][a] = score
+
+    groups: list[list[str]] = []
+    seen: set[str] = set()
+
+    # Сортируем вершины по степени (количеству связей)
+    vertices = sorted(adj.keys(), key=lambda v: len(adj[v]), reverse=True)
+
+    for start in vertices:
+        if start in seen:
+            continue
+        # BFS компонента
+        comp: list[str] = []
+        stack = [start]
+        seen.add(start)
+        while stack:
+            v = stack.pop()
+            comp.append(v)
+            for w in adj[v]:
+                if w not in seen:
+                    seen.add(w)
+                    stack.append(w)
+
+        # Разрезаем компонент на компактные кластеры вокруг эталонов:
+        # полный BFS давал бы один «дубликат» на 97 тыс. файлов.
+        unassigned = set(comp)
+        while unassigned:
+            center = max(
+                unassigned,
+                key=lambda v: sum(1 for w in adj[v] if w in unassigned),
+            )
+            ranked = sorted(
+                (w for w in unassigned if w != center),
+                key=lambda w: adj[center].get(w, 0.0),
+                reverse=True,
+            )
+            members = [center] + ranked[:MAX_GROUP_SIZE - 1]
+            groups.append(members)
+            unassigned.difference_update(members)
+
+    # Фильтруем группы с 1 участником (не дубликаты)
+    groups = [g for g in groups if len(g) >= 2]
+    # Сортируем по размеру группы (по убыванию)
+    groups.sort(key=len, reverse=True)
+    return groups
