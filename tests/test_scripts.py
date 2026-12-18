@@ -32,6 +32,7 @@ SCRIPT_NAMES = [
     "test_mainwindow_edit.py",
     "test_migration.py",
     "test_move_photos.py",
+    "test_op_error_dialog.py",
     "test_page_edits.py",
     "test_progress_cancel.py",
     "test_pytest_extended.py",
