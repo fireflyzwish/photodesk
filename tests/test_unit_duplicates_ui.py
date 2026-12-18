@@ -439,6 +439,45 @@ def test_semantic_fallback_compares_all_pairs(tmp_path):
     assert [(a, b) for a, b, _ in pairs] == [("/p/1.jpg", "/p/2.jpg")]
 
 
+def test_partial_save_final_writes_groups_and_clears_pairs(tmp_path):
+    """Характеризация: финальный _partial_save заменяет чекпойнт-пары группами."""
+    cat = Catalog(tmp_path / "c.db")
+    ctrl = DuplicateSearchController(cat, str(tmp_path / "thumbs"))
+    ctrl._last_scope = None
+    ctrl._last_threshold = 16
+    ctrl._checkpoint_interval = 0.0
+    a, b, c, d = (f"/lib/{n}.jpg" for n in "abcd")
+    ctrl._checkpoint([(a, b, 0.9)])
+    assert cat.load_partial_duplicate_cache(None) is not None
+
+    # final=False ничего не трогает: промежуточные пары — работа чекпойнтов
+    ctrl._partial_save([], [], final=False)
+    partial = cat.load_partial_duplicate_cache(None)
+    assert partial is not None and partial[1] == [[a, b]]
+
+    # final=True: старые пары удаляются, на их место встают готовые группы
+    ctrl._partial_save([[a, b, c]], [[d]], final=True)
+    exact, similar = cat.load_partial_duplicate_cache(None)
+    assert exact == [[a, b, c]]
+    assert similar == [[d]]
+
+
+def test_partial_save_survives_catalog_failure(tmp_path, monkeypatch):
+    """Характеризация: сбой записи БД при финальном сохранении не роняет поиск."""
+    cat = Catalog(tmp_path / "c.db")
+    ctrl = DuplicateSearchController(cat, str(tmp_path / "thumbs"))
+    ctrl._last_scope = None
+    ctrl._last_threshold = 16
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(cat, "save_partial_duplicate_cache", boom)
+    monkeypatch.setattr(cat, "drop_partial_duplicate_cache", boom)
+    # не должно бросить исключение — ошибки кэша глушатся в лог
+    ctrl._partial_save([["/p/a.jpg", "/p/b.jpg"]], [], final=True)
+
+
 def test_pending_checkpoint_is_hidden_from_normal_recovery(tmp_path):
     """Пары до этапа В видны только при восстановлении после сбоя."""
     cat = Catalog(tmp_path / "c.db")

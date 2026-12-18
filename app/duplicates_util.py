@@ -7,6 +7,13 @@ import os
 
 logger = logging.getLogger(__name__)
 
+# Общий лимит пар, уходящих в верификацию/частичный кэш; настраивается
+# ключом duplicates/max_verify_pairs. Исторически жил в duplicate_search.py
+# и реэкспортируется оттуда.
+DEFAULT_MAX_VERIFY_PAIRS = 550_000
+# Число ближайших соседей (ANN) на этапе А; ключ duplicates/knn_k.
+DEFAULT_KNN_K = 30
+
 
 def pair_key(a: str, b: str) -> tuple[str, str]:
     return (a, b) if a <= b else (b, a)
