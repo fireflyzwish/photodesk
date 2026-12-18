@@ -15,6 +15,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QColorDialog,
     QDialog,
     QGridLayout,
     QHBoxLayout,
@@ -42,8 +43,23 @@ from app.views.folder_tree import tag_icon
 logger = logging.getLogger(__name__)
 
 
+_TAG_COLORS: dict[str, str] = {}
+
+
+def set_custom_tag_colors(colors: dict[str, str]) -> None:
+    """Загрузить заданные пользователем цвета перед отрисовкой ярлыков."""
+    _TAG_COLORS.clear()
+    _TAG_COLORS.update({name: color for name, color in colors.items() if color})
+    _TAG_ICON_CACHE.clear()
+
+
 def tag_color(name: str) -> QColor:
-    """Стабильный цвет тега: выводится из имени (один тег — один цвет)."""
+    """Стабильный цвет тега: заданный пользователем или из имени."""
+    custom = _TAG_COLORS.get(name) or _TAG_COLORS.get(name.casefold())
+    if custom:
+        color = QColor(custom)
+        if color.isValid():
+            return color
     hue = zlib.crc32(name.encode("utf-8")) % 360
     return QColor.fromHsv(hue, 170, 235)
 
@@ -52,11 +68,7 @@ _TAG_ICON_CACHE: dict[str, QIcon] = {}
 
 
 def tag_label_icon(name: str) -> QIcon:
-    """Цветной ярлык-тег: заливка цветом тега, отверстие прозрачное.
-
-    Прозрачное отверстие (а не цвет фона) — иконка одинаково читается
-    на светлой и тёмной теме, кэш не зависит от темы.
-    """
+    """Цветной ярлык-тег: заливка цветом тега, отверстие прозрачное."""
     icon = _TAG_ICON_CACHE.get(name)
     if icon is not None:
         return icon
@@ -243,6 +255,7 @@ class TagPanel(QWidget):
 
     def setTags(self, tags: list[tuple[str, int]]):
         """Перерисовать список: [(name, count), ...] + пункт «Все теги»."""
+        set_custom_tag_colors(self._catalog.colors_for_tags([name for name, _n in tags]))
         current = self.currentTag()
         self.tree.blockSignals(True)
         self.tree.clear()
@@ -389,6 +402,7 @@ class TagsDialog(QDialog):
         self._counts = counts
         self._checks: list[_TagCheckBox] = []
         tags = [name for name, _n in catalog.list_tags()]
+        set_custom_tag_colors(catalog.colors_for_tags(tags))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -525,6 +539,9 @@ class TagManagerDialog(QDialog):
         self._rename_btn = QPushButton(t('ui_abd2de88a5bd', "Переименовать…"))
         self._rename_btn.clicked.connect(self._on_rename)
         btns_row.addWidget(self._rename_btn)
+        self._color_btn = QPushButton(t("tag_color_action", "Цвет…"))
+        self._color_btn.clicked.connect(self._on_set_color)
+        btns_row.addWidget(self._color_btn)
         self._delete_btn = QPushButton(t('ui_86ea33aef5e9', "Удалить"))
         self._delete_btn.clicked.connect(self._on_delete)
         btns_row.addWidget(self._delete_btn)
@@ -546,7 +563,9 @@ class TagManagerDialog(QDialog):
     def _reload(self, select_name=None):
         self.tree.blockSignals(True)
         self.tree.clear()
-        for name, count in self._catalog.list_tags():
+        all_tags = self._catalog.list_tags()
+        set_custom_tag_colors(self._catalog.colors_for_tags([n for n, _ in all_tags]))
+        for name, count in all_tags:
             item = QTreeWidgetItem([name, str(count)])
             item.setData(0, Qt.ItemDataRole.UserRole, name)
             item.setIcon(0, tag_label_icon(name))
@@ -573,6 +592,7 @@ class TagManagerDialog(QDialog):
     def _update_buttons(self):
         sel = self._selected_tags()
         self._rename_btn.setEnabled(len(sel) == 1)
+        self._color_btn.setEnabled(len(sel) == 1)
         self._delete_btn.setEnabled(len(sel) >= 1)
 
     def _on_add(self):
@@ -595,6 +615,18 @@ class TagManagerDialog(QDialog):
             real = self._catalog.rename_tag(old, dlg.name())
             self.tagsChanged.emit()
             self._reload(select_name=real or dlg.name())
+
+    def _on_set_color(self):
+        tags = self._selected_tags()
+        if len(tags) != 1:
+            return
+        tag = tags[0]
+        color = QColorDialog.getColor(tag_color(tag), self, t("tag_color_action", "Цвет…"))
+        if not color.isValid():
+            return
+        self._catalog.set_tag_color(tag, color.name())
+        self._reload(select_name=tag)
+        self.tagsChanged.emit()
 
     def _on_delete(self):
         tags = self._selected_tags()

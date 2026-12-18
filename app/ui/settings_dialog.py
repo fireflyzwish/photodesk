@@ -191,6 +191,16 @@ def open_settings(host) -> None:
     file_order_combo.setCurrentIndex(1 if host._sort_desc else 0)
     form_v.addRow(t("file_order", "Порядок для файлов:"), file_order_combo)
 
+    overlay_row = QHBoxLayout()
+    show_rating_cb = QCheckBox(t("show_rating_badges", "Показывать оценку на карточках"))
+    show_tag_cb = QCheckBox(t("show_tag_chips", "Показывать теги на карточках"))
+    show_rating_cb.setChecked(as_bool(host.settings.value("view/show_rating_badges", True), True))
+    show_tag_cb.setChecked(as_bool(host.settings.value("view/show_tag_chips", True), True))
+    overlay_row.addWidget(show_rating_cb)
+    overlay_row.addWidget(show_tag_cb)
+    overlay_row.addStretch(1)
+    form_v.addRow(t("card_overlays", "Метки на карточках:"), overlay_row)
+
     tabs.addTab(tab_view, t("view", "Вид"))
 
     # --- Типы файлов ---
@@ -761,6 +771,11 @@ def open_settings(host) -> None:
         host.settings.setValue("thumbs/cache_mode", mode)
         host.settings.setValue("thumbs/cache_count", count_spin.value())
         host.settings.setValue("view/prefetch_count", prefetch_spin.value())
+        host.settings.setValue("view/show_rating_badges", show_rating_cb.isChecked())
+        host.settings.setValue("view/show_tag_chips", show_tag_cb.isChecked())
+        host.model.show_rating_badges = show_rating_cb.isChecked()
+        host.model.show_tag_chips = show_tag_cb.isChecked()
+        host._refresh_current_view()
         host.settings.setValue("thumbs/ram_budget_mb", ram_spin.value())
         host.model.thumb_cache.set_budget(ram_spin.value())
         host._update_cache_info_label()

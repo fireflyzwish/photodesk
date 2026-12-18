@@ -10,7 +10,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QBrush, QDrag, QFont, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QBrush, QColor, QDrag, QFont, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -254,8 +254,9 @@ class CardDelegate(QStyledItemDelegate):
                     break
                 pill = QPainterPath()
                 pill.addRoundedRect(QRectF(x, y, tw, 18), 9, 9)
-                painter.fillPath(pill, QBrush(theme.color("accent")))
-                painter.setPen(theme.color("text_bright"))
+                from app.views.tags import tag_color
+                painter.fillPath(pill, QBrush(tag_color(str(tag))))
+                painter.setPen(QColor(12, 16, 20))
                 painter.drawText(int(x), int(y), int(tw), 18, int(Qt.AlignmentFlag.AlignCenter), label)
                 x += tw + 4
 
@@ -264,8 +265,8 @@ class CardDelegate(QStyledItemDelegate):
             # Оценка: заметный бейдж слева вверху миниатюры.
             rb = QPainterPath()
             rb.addRoundedRect(QRectF(img_box.x() + 4, img_box.y() + 4, 38, 20), 10, 10)
-            painter.fillPath(rb, QBrush(theme.color("accent")))
-            painter.setPen(theme.color("text_bright"))
+            painter.fillPath(rb, QBrush(QColor("#ffc857")))
+            painter.setPen(QColor(12, 16, 20))
             badge_font = QFont(option.font)
             badge_font.setPixelSize(11)
             badge_font.setBold(True)

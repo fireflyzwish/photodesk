@@ -188,6 +188,11 @@ class ContextMenuFactory:
         return ContextMenuFactory._add_action(menu, "Обновить базу папки", callback)
 
     @staticmethod
+    def add_properties(menu: QMenu, callback: Callable[[], None]) -> QAction:
+        """Открыть свойства выбранного файла."""
+        return ContextMenuFactory._add_action(menu, t("properties", "Свойства"), callback)
+
+    @staticmethod
     def add_rename(menu: QMenu, callback: Callable[[], None]) -> QAction:
         """Переименовать файл или папку."""
         return ContextMenuFactory._add_action(menu, "Переименовать", callback)
@@ -250,6 +255,7 @@ class ContextMenuFactory:
         file_path: str | None = None,
         on_move: Callable | None = None,
         on_rating: Callable[[int], None] | None = None,
+        on_properties: Callable | None = None,
     ) -> BaseContextMenu:
         """Меню для сетки фото (главная библиотека), единый набор действий."""
         menu = BaseContextMenu(parent)
@@ -262,6 +268,8 @@ class ContextMenuFactory:
         cls.add_rename(menu, on_rename)
         if on_move is not None:
             cls.add_move_to(menu, on_move)
+        if on_properties is not None:
+            cls.add_properties(menu, on_properties)
         cls._add_separator(menu)
         cls.add_delete(menu, on_delete)
         return menu

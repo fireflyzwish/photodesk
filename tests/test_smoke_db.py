@@ -29,7 +29,7 @@ def test_migrations_current_version(tmp_path: Path):
         ver = conn.execute("PRAGMA user_version").fetchone()[0]
     finally:
         conn.close()
-    assert ver == 12, f"expected user_version 12, got {ver}"
+    assert ver == 13, f"expected user_version 13, got {ver}"
 
 
 def test_similarity_db_opens(tmp_path: Path):

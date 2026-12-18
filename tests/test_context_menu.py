@@ -1,9 +1,10 @@
-"""Контекстное меню сетки (ПКМ по фото): открыть папку, теги, удалить.
+"""Контекстное меню сетки (ПКМ по фото): открыть папку, теги, свойства, удалить.
 
 - правый клик по фото вне выделения — выделить его;
-- пункты ровно «Открыть папку», «Теги», «Удалить»;
+- пункты: «Открыть папку», «Теги…», «Оценка», «Свойства», «В Корзину» и т.д.;
 - «Открыть папку» открывает папку фото под курсором;
 - «Теги» открывает диалог с выделенными путями;
+- «Свойства» открывает PropertiesDialog с выделенными путями;
 - «Удалить» уходит в штатное удаление выделенных;
 - по заголовку папки и пустому месту меню не показывается.
 """
@@ -20,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import app.main_window as mw  # noqa: E402
 from app.main_window import MainWindow  # noqa: E402
 from app.models import ROW_PHOTO  # noqa: E402
+from app.views.properties import PropertiesDialog  # noqa: E402
 from app.views.tags import TagsDialog  # noqa: E402
 from PIL import Image  # noqa: E402
 from PySide6.QtCore import QPoint, Qt  # noqa: E402
@@ -108,7 +110,7 @@ check(
 check(
     menus and menus[-1] == [
         "Открыть папку", "Показать в проводнике", "Теги…", "Оценка",
-        "Переименовать", "Переместить в…", "В Корзину",
+        "Переименовать", "Переместить в…", "Свойства", "В Корзину",
     ],
     f"пункты меню (got {menus[-1] if menus else None})",
 )
@@ -142,6 +144,27 @@ finally:
 check(
     opened_dlg == [[yp]],
     f"«Теги»: диалог получил выделение (got {opened_dlg})",
+)
+
+# --- «Свойства» → PropertiesDialog с выделенными путями -------------------
+prop_calls: list[list[str]] = []
+orig_pe = PropertiesDialog.exec
+
+
+def fake_pe(self):
+    prop_calls.append(list(self._paths))
+    return QDialog.DialogCode.Rejected  # ничего не применяем
+
+
+PropertiesDialog.exec = fake_pe
+try:
+    chosen_text[0] = "Свойства"
+    win._on_grid_context_menu(pos_of(yp))
+finally:
+    PropertiesDialog.exec = orig_pe
+check(
+    prop_calls == [[yp]],
+    f"«Свойства»: диалог получил выделение (got {prop_calls})",
 )
 
 # --- «Удалить» → штатное удаление выделенных ------------------------------

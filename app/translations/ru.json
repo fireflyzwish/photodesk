@@ -327,5 +327,19 @@
   "pixels_mpix": "МПикс",
   "loaded_part": "загружено {} из {}",
   "reading_folder": "Чтение папки…",
-  "scanning_roots": "Сканирование: {}"
+  "scanning_roots": "Сканирование: {}",
+  "tag_color_action": "Цвет…",
+  "show_rating_badges": "Показывать оценку на карточках",
+  "show_tag_chips": "Показывать теги на карточках",
+  "card_overlays": "Метки на карточках:",
+  "properties": "Свойства",
+  "prop_path": "Путь:",
+  "prop_folder": "Папка:",
+  "prop_size": "Размер:",
+  "prop_resolution": "Разрешение:",
+  "prop_modified": "Изменён:",
+  "prop_rating": "Оценка:",
+  "prop_tags": "Теги:",
+  "prop_no_rating": "без оценки",
+  "prop_selected": "Выбрано файлов: {}"
 }

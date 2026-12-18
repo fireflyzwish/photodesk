@@ -327,5 +327,19 @@
   "pixels_mpix": "Mpix",
   "loaded_part": "loaded {} of {}",
   "reading_folder": "Reading folder…",
-  "scanning_roots": "Scanning: {}"
+  "scanning_roots": "Scanning: {}",
+  "tag_color_action": "Color…",
+  "show_rating_badges": "Show rating badges on cards",
+  "show_tag_chips": "Show tag chips on cards",
+  "card_overlays": "Card badges:",
+  "properties": "Properties",
+  "prop_path": "Path:",
+  "prop_folder": "Folder:",
+  "prop_size": "Size:",
+  "prop_resolution": "Resolution:",
+  "prop_modified": "Modified:",
+  "prop_rating": "Rating:",
+  "prop_tags": "Tags:",
+  "prop_no_rating": "no rating",
+  "prop_selected": "Files selected: {}"
 }

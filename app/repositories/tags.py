@@ -24,6 +24,44 @@ class TagRepositoryMixin(CatalogBase):
         # SQLite NOCASE не сворачивает кириллицу — сортируем в Python
         return sorted(tags, key=lambda t: t[0].lower())
 
+    def colors_for_tags(self, tags: list[str]) -> dict[str, str]:
+        """Найденные в БД custom-цвета тегов: name -> #RRGGBB."""
+        if not tags:
+            return {}
+        conn = self._conn()
+        out: dict[str, str] = {}
+        wanted = {t.casefold() for t in tags}
+        for (name, color) in conn.execute("SELECT name, color FROM tags"):
+            if name.casefold() in wanted and color:
+                out[name] = str(color)
+        conn.close()
+        return out
+
+    def set_tag_color(self, name: str, color: str | None) -> None:
+        """Задать/сбросить цвет ярлыка тега (None — вернуть авто-цвет)."""
+        conn = self._conn()
+        real = self._canon_tag(conn, name) or name
+        conn.execute("UPDATE tags SET color=? WHERE name=? COLLATE NOCASE", (color, real))
+        conn.commit()
+        conn.close()
+
+    def tags_for_paths(self, paths: list[str], chunk: int = 500) -> dict[str, list[str]]:
+        """Теги для набора фото одной рекомендацией (для карточек leaching)."""
+        if not paths:
+            return {}
+        out: dict[str, list[str]] = {}
+        conn = self._conn()
+        for start in range(0, len(paths), chunk):
+            part = [str(p) for p in paths[start:start + chunk]]
+            marks = ",".join("?" * len(part))
+            for row in conn.execute(
+                f"SELECT pt.path AS path, pt.tag AS tag FROM photo_tags pt "
+                f"WHERE pt.path IN ({marks})", part,
+            ):
+                out.setdefault(row["path"], []).append(row["tag"])
+        conn.close()
+        return out
+
     @staticmethod
     def _canon_tag(conn, name: str) -> str | None:
         """Существующее имя тега, совпадающее с name без учёта регистра.

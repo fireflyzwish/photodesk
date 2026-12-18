@@ -54,7 +54,7 @@ from app.ui.task_queue import _TaskQueuePanel
 from app.views.folder_tree import FolderTree, list_icon, rating_icon, tag_icon, tree_icon
 from app.views.photo_grid import PhotoGridView
 from app.views.photo_page import PhotoPage
-from app.views.tags import TagPanel
+from app.views.tags import TagPanel, set_custom_tag_colors
 
 logger = logging.getLogger(__name__)
 
@@ -274,6 +274,9 @@ class MainWindowUIMixin(MixinBase):
 
         self.model = PhotoListModel(self.thumbs_dir, budget_mb=self._thumb_ram_budget())
         self.model.catalog = self.catalog
+        set_custom_tag_colors(
+            self.catalog.colors_for_tags([name for name, _count in self.catalog.list_tags()])
+        )
         self.model.thumb_cache_limit = self._thumb_cache_limit()
         self.model._page_size = as_int(self.settings.value("view/prefetch_count", 2000), 2000)
         self.model.thumbRequested.connect(self._on_thumb_requested)

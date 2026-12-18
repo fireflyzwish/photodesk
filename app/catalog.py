@@ -661,6 +661,7 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
                 "path TEXT PRIMARY KEY, reason TEXT NOT NULL, "
                 "updated_at INTEGER NOT NULL)"
             )),
+            Migration(13, "tag_color", add_column("tags", "color", "TEXT")),
         ]
 
     @staticmethod

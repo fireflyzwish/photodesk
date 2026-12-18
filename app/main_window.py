@@ -59,6 +59,7 @@ from app.ui.task_queue import (
     _TaskQueuePanel as _TaskQueuePanel,
 )
 from app.version import APP_TITLE
+from app.views.properties import PropertiesDialog
 from app.views.tags import TagManagerDialog, TagsDialog
 from app.workers import Worker
 
@@ -732,8 +733,16 @@ class MainWindow(
             file_path=path,
             on_move=self._move_selected_to_folder,
             on_rating=self._rate_selected,
+            on_properties=lambda: self._show_properties(selected),
         )
         _safe_exec(menu, self.grid.mapToGlobal(pos))
+
+    def _show_properties(self, paths: list[str] | None = None):
+        selected = list(paths or self._selected_photo_paths())
+        if not selected:
+            return
+        dlg = PropertiesDialog(self.catalog, selected, self)
+        dlg.exec()
 
     def _selected_photo_paths(self) -> list[str]:
         """Пути выделенных фото (без заголовков/разделителей), в порядке сетки."""

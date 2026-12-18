@@ -14,6 +14,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QPixmap
 
+from app.config import as_bool, settings
 from app.imaging import format_exif_dt, human_size, mtime_str
 from app.thumbnail_cache import DEFAULT_BUDGET_MB, ThumbnailManager
 
@@ -131,6 +132,9 @@ class PhotoListModel(QAbstractListModel):
         self._sections: dict[int, dict] = {}
         # каталог для ленивого fetch метаданных (опционально)
         self.catalog = None
+        cfg = settings()
+        self.show_rating_badges = as_bool(cfg.value("view/show_rating_badges", True), True)
+        self.show_tag_chips = as_bool(cfg.value("view/show_tag_chips", True), True)
 
         # Источник данных для постраничной подгрузки (DB-backed / keyset).
         # В режиме совместимости хранится готовый список (in-memory), но
@@ -208,8 +212,10 @@ class PhotoListModel(QAbstractListModel):
         if role == self.CrossFolderRole:
             return bool(photo.get("cross_folder"))
         if role == self.RatingRole:
-            return int(photo.get("rating") or 0)
+            return int(photo.get("rating") or 0) if self.show_rating_badges else 0
         if role == self.TagsRole:
+            if not self.show_tag_chips:
+                return []
             raw = photo.get("tags") or ""
             if isinstance(raw, (list, tuple)):
                 return [str(x) for x in raw]
@@ -410,6 +416,27 @@ class PhotoListModel(QAbstractListModel):
         self._source_count = len(self._source_list)
         self._reset_from_source(force=force, keep_pixmaps=keep_pixmaps, photos=photos)
 
+    def _enrich_photo_metadata(self, photos: list[dict]) -> None:
+        """Догрузить оценки и теги текущей страницы для значков на карточках."""
+        catalog = getattr(self, "catalog", None)
+        if catalog is None or not photos:
+            return
+        paths = [p.get("path") for p in photos if isinstance(p, dict) and p.get("path")]
+        if not paths:
+            return
+        try:
+            ratings = catalog.ratings_for_paths(paths)
+            tags = catalog.tags_for_paths(paths)
+        except Exception:
+            logger.debug("failed to enrich card metadata", exc_info=True)
+            return
+        for photo in photos:
+            path = photo.get("path")
+            if "rating" not in photo:
+                photo["rating"] = ratings.get(path, 0)
+            if "tags" not in photo:
+                photo["tags"] = "|".join(tags.get(path, []))
+
     def _reset_from_source(self, force: bool = False, keep_pixmaps: bool = False, photos=None):
         # инвалидируем все запросы страниц, начатые до сброса источника
         self._generation += 1
@@ -428,6 +455,7 @@ class PhotoListModel(QAbstractListModel):
         else:
             page_items = []
         page_dicts = [dict(p) if isinstance(p, dict) else self._ref_to_photo(self._to_ref(p), self.catalog) for p in page_items]
+        self._enrich_photo_metadata(page_dicts)
 
         if not force and self._same_identity(page_dicts):
             self._photos = page_dicts
@@ -442,6 +470,8 @@ class PhotoListModel(QAbstractListModel):
                         self.SpecRole,
                         self.DateRole,
                         self.PixmapRole,
+                        self.RatingRole,
+                        self.TagsRole,
                         int(Qt.ItemDataRole.DisplayRole),
                     ],
                 )
