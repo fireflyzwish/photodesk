@@ -92,3 +92,18 @@ def plural_files(n: int) -> str:
     if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
         return "файла"
     return "файлов"
+
+
+def _format_eta(seconds: float) -> str:
+    if seconds < 60:
+        return f"{max(1, int(seconds))} с"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} мин"
+    hours = int(seconds // 3600)
+    minutes = int((seconds % 3600) // 60)
+    return f"{hours} ч {minutes} мин" if minutes else f"{hours} ч"
+
+
+def _exif_dt(path: str) -> float:
+    from app.perceptual import _exif_dt as ed
+    return ed(path)

@@ -263,10 +263,10 @@ def test_stage_a_skips_video_embedding_and_per_file_hash_queries(tmp_path, monke
     monkeypatch.setattr(cat, "hash_cache_get", forbidden_hash_get)
     emb_calls: list[str] = []
     monkeypatch.setattr(
-        "app.duplicate_search.compute_embedding",
+        "app.duplicates_semantic.compute_embedding",
         lambda p, reduced=False: emb_calls.append(p) or None,
     )
-    monkeypatch.setattr("app.duplicate_search.compute_phash", lambda p: None)
+    monkeypatch.setattr("app.duplicates_semantic.compute_phash", lambda p: None)
 
     ctrl = DuplicateSearchController(cat, str(tmp_path / "thumbs"))
     rows = ctrl._load_or_compute_semantic(None)
