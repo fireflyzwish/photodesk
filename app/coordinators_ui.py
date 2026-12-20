@@ -229,7 +229,7 @@ class MainWindowUIMixin(MixinBase):
         toolbar = QWidget()
         toolbar.setObjectName("toolbar")
         toolbar_l = QHBoxLayout(toolbar)
-        toolbar_l.setContentsMargins(12, 8, 12, 8)
+        toolbar_l.setContentsMargins(12, 4, 12, 4)
         toolbar_l.setSpacing(10)
         # слайдер размера эскизов (как в Picasa: рядом с поиском, вверху)
         self.size_slider = QSlider(Qt.Orientation.Horizontal)
@@ -422,7 +422,7 @@ class MainWindowUIMixin(MixinBase):
         if splitter_state:
             self.splitter.restoreState(QByteArray(splitter_state))
         tree_mode = self.settings.value("tree_mode", "tree")
-        if tree_mode not in ("list", "tree", "tag"):
+        if tree_mode not in ("list", "tree", "tag", "rating"):
             tree_mode = "tree"
         # явным вызовом: setCurrentItem не дёргает callback переключателя
         self._set_tree_mode(tree_mode)
@@ -476,6 +476,9 @@ class MainWindowUIMixin(MixinBase):
         # setCurrentItem не вызывает callback — рекурсии нет
         self.tree_mode_switch.setCurrentItem(mode)
         self.tree.setMode(mode)
+        # Метки на карточках должны уважать выбранный режим,
+        # даже если пользователь задал «только в ...»
+        self.model.current_mode = mode
         self.panel_stack.setCurrentWidget(self.tree)
         if mode == "rating":
             self._panel_title.setText(t('ui_4fc3f5b6a6f7', "Оценённые фото"))

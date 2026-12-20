@@ -358,5 +358,14 @@
   "copy_path": "Copy path",
   "copy_path_done": "Copied ✓",
   "about_recent": "Recent changes:",
-  "about_full_log": "Full list: CHANGELOG.md"
+  "about_full_log": "Full list: CHANGELOG.md",
+  "card_overlay_scope": "Show badges:",
+  "card_overlay_size": "Badge size:",
+  "overlay_all": "Everywhere",
+  "overlay_list": "Folder list only",
+  "overlay_tree": "Folder tree only",
+  "overlay_tag": "Tags only",
+  "overlay_rating": "Rated photos only",
+  "overlay_size_large": "Large (as now)",
+  "overlay_size_medium": "Medium"
 }

@@ -191,15 +191,53 @@ def open_settings(host) -> None:
     file_order_combo.setCurrentIndex(1 if host._sort_desc else 0)
     form_v.addRow(t("file_order", "Порядок для файлов:"), file_order_combo)
 
+    # --- Метки на карточках: отдельный блок, чтобы не раздувать общий список
+    # настроек вида и сохранить все варианты в одном месте.
+    overlay_box = QFrame()
+    overlay_box.setObjectName("cardOverlayBox")
+    overlay_box.setFrameShape(QFrame.Shape.StyledPanel)
+    overlay_l = QFormLayout(overlay_box)
+    overlay_l.setContentsMargins(12, 10, 12, 10)
+    overlay_l.setSpacing(6)
+    overlay_l.setLabelAlignment(
+        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+    )
+    section_title(overlay_l, t("card_overlays", "Метки на карточках"))
+
     overlay_row = QHBoxLayout()
-    show_rating_cb = QCheckBox(t("show_rating_badges", "Показывать оценку на карточках"))
-    show_tag_cb = QCheckBox(t("show_tag_chips", "Показывать теги на карточках"))
+    show_rating_cb = QCheckBox(t("show_rating_badges", "Показывать оценку"))
+    show_tag_cb = QCheckBox(t("show_tag_chips", "Показывать теги"))
     show_rating_cb.setChecked(as_bool(host.settings.value("view/show_rating_badges", True), True))
     show_tag_cb.setChecked(as_bool(host.settings.value("view/show_tag_chips", True), True))
     overlay_row.addWidget(show_rating_cb)
     overlay_row.addWidget(show_tag_cb)
     overlay_row.addStretch(1)
-    form_v.addRow(t("card_overlays", "Метки на карточках:"), overlay_row)
+    overlay_l.addRow(t("card_overlays", "Метки на карточках:"), overlay_row)
+
+    scope_combo = QComboBox()
+    scope_combo.setObjectName("cardOverlayScopeCombo")
+    for key, label in (
+        ("all", t("overlay_all", "Везде")),
+        ("list", t("overlay_list", "Только для списка папок")),
+        ("tree", t("overlay_tree", "Только для дерева папок")),
+        ("tag", t("overlay_tag", "Только для тегов")),
+        ("rating", t("overlay_rating", "Только для оценённых")),
+    ):
+        scope_combo.addItem(label, key)
+    scope = str(host.settings.value("view/card_overlay_scope", "all"))
+    scope_idx = scope_combo.findData(scope)
+    scope_combo.setCurrentIndex(max(0, scope_idx))
+    overlay_l.addRow(t("card_overlay_scope", "Показывать метки:"), scope_combo)
+
+    overlay_size_combo = QComboBox()
+    overlay_size_combo.setObjectName("cardOverlaySizeCombo")
+    overlay_size_combo.addItem(t("overlay_size_large", "Большие (как сейчас)"), "large")
+    overlay_size_combo.addItem(t("overlay_size_medium", "Средние"), "medium")
+    osize = str(host.settings.value("view/card_overlay_size", "large"))
+    overlay_size_combo.setCurrentIndex(max(0, overlay_size_combo.findData(osize)))
+    overlay_l.addRow(t("card_overlay_size", "Размер меток:"), overlay_size_combo)
+
+    form_v.addRow(overlay_box)
 
     tabs.addTab(tab_view, t("view", "Вид"))
 
@@ -773,8 +811,12 @@ def open_settings(host) -> None:
         host.settings.setValue("view/prefetch_count", prefetch_spin.value())
         host.settings.setValue("view/show_rating_badges", show_rating_cb.isChecked())
         host.settings.setValue("view/show_tag_chips", show_tag_cb.isChecked())
+        host.settings.setValue("view/card_overlay_scope", scope_combo.currentData())
+        host.settings.setValue("view/card_overlay_size", overlay_size_combo.currentData())
         host.model.show_rating_badges = show_rating_cb.isChecked()
         host.model.show_tag_chips = show_tag_cb.isChecked()
+        host.model.overlay_scope = scope_combo.currentData()
+        host.model.overlay_size = overlay_size_combo.currentData()
         host._refresh_current_view()
         host.settings.setValue("thumbs/ram_budget_mb", ram_spin.value())
         host.model.thumb_cache.set_budget(ram_spin.value())

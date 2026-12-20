@@ -94,3 +94,71 @@ def test_tag_pill_ink_contrast(qapp):
     draw_tag_pill(painter, QRectF(4, 6, 100, 24), "отпуск", QColor("#00a0ff"), QFont())
     painter.end()
     assert not image.isNull()
+
+
+def test_card_overlay_scope_and_size(tmp_path: Path):
+    photo = {
+        "path": str(tmp_path / "a.jpg"), "folder": str(tmp_path),
+        "name": "a.jpg", "size": 1, "mtime": 1,
+        "rating": 6, "tags": "отпуск",
+    }
+    model = PhotoListModel(str(tmp_path / "thumbs"))
+    model.catalog = Catalog(tmp_path / "c.db")
+    model.show_rating_badges = True
+    model.show_tag_chips = True
+    model.overlay_scope = "rating"
+    model.overlay_size = "medium"
+    model.setPhotos([photo])
+    index = model.index(0, 0)
+
+    model.current_mode = "tree"
+    assert model.data(index, model.RatingRole) == 0
+    assert model.data(index, model.TagsRole) == []
+    model.current_mode = "rating"
+    assert model.data(index, model.RatingRole) == 6
+    assert model.data(index, model.TagsRole) == ["отпуск"]
+
+    from app.views.photo_grid import overlay_metrics
+
+    large = overlay_metrics("large")
+    medium = overlay_metrics("medium")
+    assert medium["tag_h"] < large["tag_h"]
+    assert medium["rate_h"] < large["rate_h"]
+
+
+def test_overlay_settings_dialog_options(monkeypatch, qapp, tmp_path: Path):
+    from app.i18n import get_language, set_language
+    from app.main_window import MainWindow
+    from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog
+
+    previous = get_language()
+    set_language("ru")
+    win = MainWindow(tmp_path / "data")
+    captured: dict = {}
+
+    def fake_exec(dialog):
+        captured["dialog"] = dialog
+        dialog.show()
+        qapp.processEvents()
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(QDialog, "exec", fake_exec)
+    try:
+        win._open_settings()
+        dlg = captured["dialog"]
+        scope = dlg.findChild(QComboBox, "cardOverlayScopeCombo")
+        size = dlg.findChild(QComboBox, "cardOverlaySizeCombo")
+        assert scope is not None and size is not None
+        assert [scope.itemData(i) for i in range(scope.count())] == [
+            "all", "list", "tree", "tag", "rating",
+        ]
+        assert [size.itemData(i) for i in range(size.count())] == ["large", "medium"]
+        from app.i18n import t
+
+        checks = {c.text(): c for c in dlg.findChildren(QCheckBox)}
+        assert t("show_rating_badges", "Показывать оценку") in checks
+        assert t("show_tag_chips", "Показывать теги") in checks
+        assert scope.currentData() == "all" and size.currentData() == "large"
+    finally:
+        win.close()
+        set_language(previous)

@@ -80,6 +80,15 @@ def draw_tag_pill(
     painter.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), label)
 
 
+def overlay_metrics(size_key: str) -> dict[str, int]:
+    """Размеры меток на карточке: large — как раньше, medium — компактнее."""
+    if size_key == "medium":
+        return {"tag_h": 15, "tag_font": 9, "tag_pad": 10,
+                "rate_w": 33, "rate_h": 17, "rate_font": 10}
+    return {"tag_h": 18, "tag_font": 10, "tag_pad": 12,
+            "rate_w": 38, "rate_h": 20, "rate_font": 11}
+
+
 def card_content_size(size_key: str) -> QSize:
     """Размер карточки фото (без внутренних отступов сетки)."""
     _, w = CARD_SIZES[size_key]
@@ -268,25 +277,30 @@ class CardDelegate(QStyledItemDelegate):
             ph.addRoundedRect(QRectF(img_box), 6, 6)
             painter.fillPath(ph, theme.color("card_placeholder"))
 
+        metrics = overlay_metrics(getattr(index.model(), "overlay_size", "large"))
         tags = index.data(PhotoListModel.TagsRole) or []
         if tags:
             # теги видны прямо на карточке в режиме «Теги»: до трёх цветных
             # ярлыков поверх нижней части миниатюры.
             tag_font = QFont(option.font)
-            tag_font.setPixelSize(10)
+            tag_font.setPixelSize(metrics["tag_font"])
             tag_font.setBold(True)
             painter.setFont(tag_font)
             fm = painter.fontMetrics()
             x = img_box.x() + 4
-            y = img_box.bottom() - 22
+            y = img_box.bottom() - metrics["tag_h"] - 4
             from app.views.tags import tag_color
             for tag in list(tags)[:3]:
                 label = tag if len(tag) <= 14 else tag[:13] + "…"
-                tw = min(img_box.width() - 8, fm.horizontalAdvance(label) + 12)
+                tw = min(img_box.width() - 8, fm.horizontalAdvance(label) + metrics["tag_pad"])
                 if x + tw > img_box.right() - 4:
                     break
                 draw_tag_pill(
-                    painter, QRectF(x, y, tw, 18), label, tag_color(str(tag)), tag_font
+                    painter,
+                    QRectF(x, y, tw, metrics["tag_h"]),
+                    label,
+                    tag_color(str(tag)),
+                    tag_font,
                 )
                 x += tw + 4
 
@@ -294,14 +308,18 @@ class CardDelegate(QStyledItemDelegate):
         if rating > 0:
             # Оценка: заметный бейдж слева вверху миниатюры.
             rb = QPainterPath()
-            rb.addRoundedRect(QRectF(img_box.x() + 4, img_box.y() + 4, 38, 20), 10, 10)
+            rb.addRoundedRect(
+                QRectF(img_box.x() + 4, img_box.y() + 4, metrics["rate_w"], metrics["rate_h"]),
+                metrics["rate_h"] / 2, metrics["rate_h"] / 2,
+            )
             painter.fillPath(rb, QBrush(QColor("#ffc857")))
             painter.setPen(QColor(12, 16, 20))
             badge_font = QFont(option.font)
-            badge_font.setPixelSize(11)
+            badge_font.setPixelSize(metrics["rate_font"])
             badge_font.setBold(True)
             painter.setFont(badge_font)
-            painter.drawText(int(img_box.x() + 4), int(img_box.y() + 4), 38, 20,
+            painter.drawText(int(img_box.x() + 4), int(img_box.y() + 4),
+                             metrics["rate_w"], metrics["rate_h"],
                              int(Qt.AlignmentFlag.AlignCenter), f"★{rating}")
 
         if index.data(PhotoListModel.CrossFolderRole):

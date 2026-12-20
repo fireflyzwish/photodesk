@@ -358,5 +358,14 @@
   "copy_path": "Копировать путь",
   "copy_path_done": "Скопировано ✓",
   "about_recent": "Последние изменения:",
-  "about_full_log": "Полный список: CHANGELOG.md"
+  "about_full_log": "Полный список: CHANGELOG.md",
+  "card_overlay_scope": "Показывать метки:",
+  "card_overlay_size": "Размер меток:",
+  "overlay_all": "Везде",
+  "overlay_list": "Только для списка папок",
+  "overlay_tree": "Только для дерева папок",
+  "overlay_tag": "Только для тегов",
+  "overlay_rating": "Только для оценённых",
+  "overlay_size_large": "Большие (как сейчас)",
+  "overlay_size_medium": "Средние"
 }

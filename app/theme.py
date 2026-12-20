@@ -123,11 +123,11 @@ QMenuBar {
     background: $window;
     color: $text;
     border-bottom: 1px solid $border;
-    padding: 2px 4px;
+    padding: 0px 4px;
 }
 QMenuBar::item {
     background: transparent;
-    padding: 4px 10px;
+    padding: 2px 10px;
     border-radius: 4px;
 }
 QMenuBar::item:selected {

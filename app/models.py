@@ -135,6 +135,16 @@ class PhotoListModel(QAbstractListModel):
         cfg = settings()
         self.show_rating_badges = as_bool(cfg.value("view/show_rating_badges", True), True)
         self.show_tag_chips = as_bool(cfg.value("view/show_tag_chips", True), True)
+        # where the badges are visible: all | list | tree | tag | rating
+        # and their relative size: large | medium
+        self.overlay_scope = str(cfg.value("view/card_overlay_scope", "all"))
+        if self.overlay_scope not in ("all", "list", "tree", "tag", "rating"):
+            self.overlay_scope = "all"
+        self.overlay_size = str(cfg.value("view/card_overlay_size", "large"))
+        if self.overlay_size not in ("large", "medium"):
+            self.overlay_size = "large"
+        # current left-panel mode, reported by MainWindow._set_tree_mode
+        self.current_mode = "tree"
 
         # Источник данных для постраничной подгрузки (DB-backed / keyset).
         # В режиме совместимости хранится готовый список (in-memory), но
@@ -211,10 +221,11 @@ class PhotoListModel(QAbstractListModel):
             return photo["name"]
         if role == self.CrossFolderRole:
             return bool(photo.get("cross_folder"))
+        visible = self.overlay_scope == "all" or self.overlay_scope == self.current_mode
         if role == self.RatingRole:
-            return int(photo.get("rating") or 0) if self.show_rating_badges else 0
+            return int(photo.get("rating") or 0) if self.show_rating_badges and visible else 0
         if role == self.TagsRole:
-            if not self.show_tag_chips:
+            if not self.show_tag_chips or not visible:
                 return []
             raw = photo.get("tags") or ""
             if isinstance(raw, (list, tuple)):
