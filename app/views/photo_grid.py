@@ -65,16 +65,40 @@ def draw_tag_pill(
     color: QColor,
     font: QFont,
 ) -> None:
-    """Пилюля тега: стеклянная подложка с лёгкой обводкой и контрастным текстом."""
-    glow = QColor(color)
-    glow.setAlpha(200)  # Semi-transparent colored glass over the thumbnail.
+    """Пилюля тега: заметное полупрозрачное «стекло» поверх миниатюры.
+
+    Раньше alpha=200 выглядело как сплошная заливка, особенно на светлых
+    фото. Теперь слой сильно прозрачный, плюс мягкий блик сверху и тёмная
+    обводка — край читается на любом фоне, а цвет тега остаётся узнаваемым.
+    """
+    radius = rect.height() / 2
     pill = QPainterPath()
-    pill.addRoundedRect(rect, rect.height() / 2, rect.height() / 2)
-    painter.fillPath(pill, QBrush(glow))
-    edge = QColor(color)
-    edge.setAlpha(140)
-    painter.setPen(QPen(edge, 1))
+    pill.addRoundedRect(rect, radius, radius)
+
+    # Тёнь под пилюлей: отделяет её от пёстрой миниатюры.
+    shadow = QPainterPath()
+    shadow.addRoundedRect(rect.translated(0, 1), radius, radius)
+    painter.fillPath(shadow, QBrush(QColor(0, 0, 0, 90)))
+
+    base = QColor(color)
+    base.setAlpha(120)
+    painter.fillPath(pill, QBrush(base))
+
+    # Верхняя половина — лёгкий белый блик (glass highlight).
+    highlight = QPainterPath()
+    highlight.addRoundedRect(
+        QRectF(rect.x() + 1, rect.y() + 1, rect.width() - 2, rect.height() / 2),
+        radius / 2, radius / 2,
+    )
+    glass = QColor(255, 255, 255, 55)
+    painter.fillPath(highlight, QBrush(glass))
+
+    rim = QColor(color)
+    rim = rim.darker(160)
+    rim.setAlpha(200)
+    painter.setPen(QPen(rim, 1.2))
     painter.drawPath(pill)
+
     painter.setPen(QPen(tag_pill_ink(color)))
     painter.setFont(font)
     painter.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), label)

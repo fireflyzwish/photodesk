@@ -89,11 +89,13 @@ def test_tag_pill_ink_contrast(qapp):
 
     # Smoke-проверка отрисовки: полупрозрачная пилюля без исключений.
     image = QImage(120, 40, QImage.Format.Format_ARGB32)
-    image.fill(QColor("#202020"))
+    image.fill(QColor("#ffffff"))
     painter = QPainter(image)
     draw_tag_pill(painter, QRectF(4, 6, 100, 24), "отпуск", QColor("#00a0ff"), QFont())
     painter.end()
-    assert not image.isNull()
+    # Фон просвечивает через пилюлю: цвет не сплошной, слой реально стекло.
+    pixel = QColor(image.pixel(12, 12))
+    assert pixel.red() > 80 and pixel.blue() > 150
 
 
 def test_card_overlay_scope_and_size(tmp_path: Path):
