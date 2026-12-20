@@ -362,10 +362,12 @@
   "card_overlay_scope": "Показывать метки:",
   "card_overlay_size": "Размер меток:",
   "overlay_all": "Везде",
-  "overlay_list": "Только для списка папок",
-  "overlay_tree": "Только для дерева папок",
-  "overlay_tag": "Только для тегов",
-  "overlay_rating": "Только для оценённых",
+  "overlay_list": "Список папок",
+  "overlay_tree": "Дерево папок",
+  "overlay_tag": "Теги",
+  "overlay_rating": "Оценённые",
   "overlay_size_large": "Большие (как сейчас)",
-  "overlay_size_medium": "Средние"
+  "overlay_size_medium": "Средние",
+  "card_overlay_modes": "Показывать метки в:",
+  "card_overlay_mode_tip": "Показывать метки карточек в этом режиме"
 }

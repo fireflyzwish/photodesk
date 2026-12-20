@@ -139,15 +139,20 @@ class LibraryLoader(QObject):
 
     def load_rated(self, folder, sort, desc, min_rating: int = 0):
         def fn(_stop=None):
-            return self.catalog.photos_with_ratings(folder, min_rating=min_rating)
+            # subtree: выбор корня в дереве показывает и оценённые фото из
+            # вложенных папок (счётчик в дереве считает всё поддерево)
+            return self.catalog.photos_with_ratings(
+                folder, min_rating=min_rating, subtree=True
+            )
         return self._start("rated", fn)
 
     def load_tagged(self, folder, sort, desc, min_rating: int = 0):
         def fn(_stop=None):
-            photos = self.catalog.photos_with_any_tag(sort, desc, min_rating=min_rating)
-            if folder:
-                photos = [p for p in photos if p.get("folder") == folder]
-            return photos
+            # subtree: корень без собственных фото иначе давал пустую сетку
+            # при ненулевом счётчике «папки с тегами»
+            return self.catalog.photos_with_any_tag(
+                sort, desc, min_rating=min_rating, folder=folder or None, subtree=True
+            )
         return self._start("tagged", fn)
 
     def load_tag(self, tag, sort, desc, all_tags=False, min_rating: int = 0):

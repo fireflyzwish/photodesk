@@ -105,6 +105,9 @@ class _PageFetchTask(QRunnable):
         self._signals.done.emit(self._generation, self._offset, items)
 
 
+MODES_ALL = ("list", "tree", "tag", "rating")
+
+
 class PhotoListModel(QAbstractListModel):
     PathRole = int(Qt.ItemDataRole.UserRole) + 1
     MetaRole = int(Qt.ItemDataRole.UserRole) + 2
@@ -135,11 +138,16 @@ class PhotoListModel(QAbstractListModel):
         cfg = settings()
         self.show_rating_badges = as_bool(cfg.value("view/show_rating_badges", True), True)
         self.show_tag_chips = as_bool(cfg.value("view/show_tag_chips", True), True)
-        # where the badges are visible: all | list | tree | tag | rating
-        # and their relative size: large | medium
-        self.overlay_scope = str(cfg.value("view/card_overlay_scope", "all"))
-        if self.overlay_scope not in ("all", "list", "tree", "tag", "rating"):
-            self.overlay_scope = "all"
+        # Где показывать метки: набор режимов левой панели. Пустой набор —
+        # нигде; старый одиночный ключ scope понимаем как один включённый
+        # режим (или все, если было «all»).
+        raw_modes = str(cfg.value("view/card_overlay_modes", ""))
+        if raw_modes.strip():
+            modes = {m.strip() for m in raw_modes.split(",") if m.strip()}
+        else:
+            legacy = str(cfg.value("view/card_overlay_scope", "all"))
+            modes = set(MODES_ALL) if legacy == "all" else {legacy}
+        self.overlay_modes = {m for m in modes if m in MODES_ALL}
         self.overlay_size = str(cfg.value("view/card_overlay_size", "large"))
         if self.overlay_size not in ("large", "medium"):
             self.overlay_size = "large"
@@ -221,7 +229,7 @@ class PhotoListModel(QAbstractListModel):
             return photo["name"]
         if role == self.CrossFolderRole:
             return bool(photo.get("cross_folder"))
-        visible = self.overlay_scope == "all" or self.overlay_scope == self.current_mode
+        visible = self.current_mode in self.overlay_modes
         if role == self.RatingRole:
             return int(photo.get("rating") or 0) if self.show_rating_badges and visible else 0
         if role == self.TagsRole:

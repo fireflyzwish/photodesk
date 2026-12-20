@@ -108,7 +108,7 @@ def test_card_overlay_scope_and_size(tmp_path: Path):
     model.catalog = Catalog(tmp_path / "c.db")
     model.show_rating_badges = True
     model.show_tag_chips = True
-    model.overlay_scope = "rating"
+    model.overlay_modes = {"rating"}
     model.overlay_size = "medium"
     model.setPhotos([photo])
     index = model.index(0, 0)
@@ -148,19 +148,59 @@ def test_overlay_settings_dialog_options(monkeypatch, qapp, tmp_path: Path):
     try:
         win._open_settings()
         dlg = captured["dialog"]
-        scope = dlg.findChild(QComboBox, "cardOverlayScopeCombo")
         size = dlg.findChild(QComboBox, "cardOverlaySizeCombo")
-        assert scope is not None and size is not None
-        assert [scope.itemData(i) for i in range(scope.count())] == [
-            "all", "list", "tree", "tag", "rating",
-        ]
+        assert size is not None
         assert [size.itemData(i) for i in range(size.count())] == ["large", "medium"]
         from app.i18n import t
 
         checks = {c.text(): c for c in dlg.findChildren(QCheckBox)}
         assert t("show_rating_badges", "Показывать оценку") in checks
         assert t("show_tag_chips", "Показывать теги") in checks
-        assert scope.currentData() == "all" and size.currentData() == "large"
+        mode_boxes = {
+            key: dlg.findChild(QCheckBox, f"cardOverlayMode_{key}")
+            for key in ("list", "tree", "tag", "rating")
+        }
+        assert all(box is not None for box in mode_boxes.values())
+        # по умолчанию (старый scope=all) включены все режимы
+        assert all(box.isChecked() for box in mode_boxes.values())
+        assert size.currentData() == "large"
     finally:
         win.close()
         set_language(previous)
+
+
+def test_overlay_modes_support_multiple_selection(tmp_path: Path):
+    photo = {
+        "path": str(tmp_path / "a.jpg"), "folder": str(tmp_path),
+        "name": "a.jpg", "size": 1, "mtime": 1, "rating": 5, "tags": "x",
+    }
+    model = PhotoListModel(str(tmp_path / "thumbs"))
+    model.show_rating_badges = True
+    model.show_tag_chips = True
+    model.overlay_modes = {"tree", "rating"}
+    model.setPhotos([photo])
+    index = model.index(0, 0)
+
+    model.current_mode = "list"
+    assert model.data(index, model.RatingRole) == 0
+    for mode in ("tree", "rating"):
+        model.current_mode = mode
+        assert model.data(index, model.RatingRole) == 5
+        assert model.data(index, model.TagsRole) == ["x"]
+
+
+def test_empty_overlay_modes_hides_everything(tmp_path: Path):
+    photo = {
+        "path": str(tmp_path / "a.jpg"), "folder": str(tmp_path),
+        "name": "a.jpg", "size": 1, "mtime": 1, "rating": 5, "tags": "x",
+    }
+    model = PhotoListModel(str(tmp_path / "thumbs"))
+    model.show_rating_badges = True
+    model.show_tag_chips = True
+    model.overlay_modes = set()
+    model.setPhotos([photo])
+    index = model.index(0, 0)
+    for mode in ("list", "tree", "tag", "rating"):
+        model.current_mode = mode
+        assert model.data(index, model.RatingRole) == 0
+        assert model.data(index, model.TagsRole) == []

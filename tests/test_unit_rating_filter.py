@@ -137,3 +137,21 @@ def test_photos_with_ratings_min_rating(cat):
     ]
     assert len(cat.photos_with_ratings(min_rating=4)) == 3
     assert len(cat.photos_with_ratings(min_rating=7)) == 1
+
+
+def test_tagged_and_rated_subtree_include_child_folders(cat):
+    """Корень без собственных фото: теги/оценённые из вложенных папок видны."""
+    nested = "/top/sub/x.jpg"
+    cat.upsert_photos([{
+        "path": nested, "folder": "/top/sub", "name": "x.jpg", "size": 1, "mtime": 1,
+    }])
+    cat.apply_tags([nested], add=("nested",))
+    cat.set_rating(nested, 7)
+
+    # точный режим (как раньше) не захватывает вложенные папки
+    assert _paths(cat.photos_with_any_tag(folder="/top", subtree=False)) == []
+    assert _paths(cat.photos_with_ratings("/top")) == []
+    # поддерево — то, что нужно дереву папок
+    assert nested in _paths(cat.photos_with_any_tag(folder="/top", subtree=True))
+    assert nested in _paths(cat.photos_with_ratings("/top", subtree=True))
+    assert nested in _paths(cat.photos_with_any_tag(folder="/top/sub", subtree=True))

@@ -56,12 +56,28 @@ class RatingRepositoryMixin:
             conn.close()
         return out
 
-    def photos_with_ratings(self, folder: str | None = None, min_rating: int = 0) -> list[dict]:
-        """Оценённые фото, сначала с высокой оценкой. min_rating — порог «не ниже»."""
+    def photos_with_ratings(
+        self, folder: str | None = None, min_rating: int = 0, subtree: bool = False
+    ) -> list[dict]:
+        """Оценённые фото, сначала с высокой оценкой. min_rating — порог «не ниже».
+
+        По умолчанию folder — точное совпадение (как раньше). subtree=True
+        включает фото из всех вложенных папок: корень без собственных фото
+        иначе показывал пустую сетку при ненулевом счётчике в дереве.
+        """
         conn = self._conn()
         try:
-            where = "WHERE photos.folder=?" if folder is not None else ""
-            params: list = [_norm(folder)] if folder is not None else []
+            params: list = []
+            if folder is None:
+                where = ""
+            elif subtree:
+                subs = self._subtree_folder_paths(conn, folder)
+                placeholders = ",".join("?" for _ in subs)
+                where = f"WHERE photos.folder IN ({placeholders})"
+                params.extend(subs)
+            else:
+                where = "WHERE photos.folder=?"
+                params.extend([_norm(folder)])
             rating = int(min_rating or 0)
             if rating > 0:
                 where += (" AND " if where else "WHERE ") + "photo_ratings.stars >= ?"

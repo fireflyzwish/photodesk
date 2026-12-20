@@ -214,20 +214,28 @@ def open_settings(host) -> None:
     overlay_row.addStretch(1)
     overlay_l.addRow(t("card_overlays", "Метки на карточках:"), overlay_row)
 
-    scope_combo = QComboBox()
-    scope_combo.setObjectName("cardOverlayScopeCombo")
-    for key, label in (
-        ("all", t("overlay_all", "Везде")),
-        ("list", t("overlay_list", "Только для списка папок")),
-        ("tree", t("overlay_tree", "Только для дерева папок")),
-        ("tag", t("overlay_tag", "Только для тегов")),
-        ("rating", t("overlay_rating", "Только для оценённых")),
-    ):
-        scope_combo.addItem(label, key)
-    scope = str(host.settings.value("view/card_overlay_scope", "all"))
-    scope_idx = scope_combo.findData(scope)
-    scope_combo.setCurrentIndex(max(0, scope_idx))
-    overlay_l.addRow(t("card_overlay_scope", "Показывать метки:"), scope_combo)
+    # Режимы показываются чекбоксами: метки можно включить в нескольких
+    # местах сразу (например, дерево папок + оценённые), а не только в одном.
+
+    modes = set(host.model.overlay_modes)
+    modes_row = QHBoxLayout()
+    modes_row.setSpacing(14)
+    mode_checks: dict[str, QCheckBox] = {}
+    mode_labels = (
+        ("list", t("overlay_list", "Список папок")),
+        ("tree", t("overlay_tree", "Дерево папок")),
+        ("tag", t("overlay_tag", "Теги")),
+        ("rating", t("overlay_rating", "Оценённые")),
+    )
+    for key, label in mode_labels:
+        cb = QCheckBox(label)
+        cb.setObjectName(f"cardOverlayMode_{key}")
+        cb.setChecked(key in modes)
+        cb.setToolTip(t("card_overlay_mode_tip", "Показывать метки карточек в этом режиме"))
+        mode_checks[key] = cb
+        modes_row.addWidget(cb)
+    modes_row.addStretch(1)
+    overlay_l.addRow(t("card_overlay_modes", "Показывать метки в:"), modes_row)
 
     overlay_size_combo = QComboBox()
     overlay_size_combo.setObjectName("cardOverlaySizeCombo")
@@ -811,11 +819,17 @@ def open_settings(host) -> None:
         host.settings.setValue("view/prefetch_count", prefetch_spin.value())
         host.settings.setValue("view/show_rating_badges", show_rating_cb.isChecked())
         host.settings.setValue("view/show_tag_chips", show_tag_cb.isChecked())
-        host.settings.setValue("view/card_overlay_scope", scope_combo.currentData())
+        from app.models import MODES_ALL
+
+        enabled_modes = [k for k in MODES_ALL if mode_checks[k].isChecked()]
+        host.settings.setValue("view/card_overlay_modes", ",".join(enabled_modes))
+        # старый одиночный ключ больше не используется; чистим, чтобы не
+        # путать миграцию при следующем запуске
+        host.settings.remove("view/card_overlay_scope")
         host.settings.setValue("view/card_overlay_size", overlay_size_combo.currentData())
         host.model.show_rating_badges = show_rating_cb.isChecked()
         host.model.show_tag_chips = show_tag_cb.isChecked()
-        host.model.overlay_scope = scope_combo.currentData()
+        host.model.overlay_modes = set(enabled_modes)
         host.model.overlay_size = overlay_size_combo.currentData()
         host._refresh_current_view()
         host.settings.setValue("thumbs/ram_budget_mb", ram_spin.value())

@@ -221,8 +221,15 @@ class TagRepositoryMixin(CatalogBase):
         conn.close()
         return [dict(r) for r in rows]
 
-    def photos_with_any_tag(self, sort: str = "name", reverse: bool = False, exts=None, min_rating: int = 0) -> list[dict]:
-        """Все фото, у которых есть хотя бы один тег (пункт «Все теги»)."""
+    def photos_with_any_tag(
+        self, sort: str = "name", reverse: bool = False, exts=None, min_rating: int = 0,
+        folder: str | None = None, subtree: bool = True,
+    ) -> list[dict]:
+        """Все фото, у которых есть хотя бы один тег (пункт «Все теги»).
+
+        folder ограничивает выборку папкой; subtree=True (по умолчанию для
+        панели «Папки с тегами») включает вложенные папки.
+        """
         if sort == "name":
             order = f"p.name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
         elif sort == "date":
@@ -243,14 +250,25 @@ class TagRepositoryMixin(CatalogBase):
                       "WHERE pr.path = p.path AND pr.stars >= ?)")
             params.append(rating)
         conn = self._conn()
-        rows = conn.execute(
-            f"SELECT p.path, p.folder, p.name, p.size, p.mtime, p.thumb, p.duration, "
-            f"(SELECT group_concat(t2.tag, '|') FROM photo_tags t2 WHERE t2.path=p.path) AS tags "
-            f"FROM photos p WHERE {where} ORDER BY {order}",
-            params,
-        ).fetchall()
-        conn.close()
-        return [dict(r) for r in rows]
+        try:
+            if folder is not None:
+                if subtree:
+                    subs = self._subtree_folder_paths(conn, folder)
+                    marks = ",".join("?" for _ in subs)
+                    where += f" AND p.folder IN ({marks})"
+                    params.extend(subs)
+                else:
+                    where += " AND p.folder = ?"
+                    params.append(_norm(folder))
+            rows = conn.execute(
+                f"SELECT p.path, p.folder, p.name, p.size, p.mtime, p.thumb, p.duration, "
+                f"(SELECT group_concat(t2.tag, '|') FROM photo_tags t2 WHERE t2.path=p.path) AS tags "
+                f"FROM photos p WHERE {where} ORDER BY {order}",
+                params,
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
 
     def tag_counts_for(self, paths: list[str], chunk: int = 500) -> dict[str, int]:
         """Сколько фото из списка помечено каждым тегом (для диалога).
