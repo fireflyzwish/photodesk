@@ -492,7 +492,9 @@ def test_mode_switch_fits_narrow_panel(tmp_path):
         panel = win.panel_stack.parentWidget()
         switch = win.tree_mode_switch
         assert switch.geometry().right() <= panel.width() - 8
-        assert switch.geometry().top() >= win._panel_title.geometry().bottom()
+        # Заголовок панели скрыт: над переключателем нет мёртвой полосы.
+        assert not win._panel_title.isVisible()
+        assert switch.geometry().top() <= 8
     finally:
         win.close()
 

@@ -11,7 +11,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 APP_VERSION = "0.9"
-RELEASE_DATE = "2026-12-03"
+RELEASE_DATE = "2026-12-20"
 
 
 def _git(*args: str) -> str:
@@ -87,16 +87,38 @@ def recent_changes(max_items: int = 5) -> list[str]:
     return section
 
 
+@lru_cache(maxsize=1)
+def commit_date() -> str:
+    """Дата последнего коммита (YYYY-MM-DD) или RELEASE_DATE в сборке без .git.
+
+    В «О программе» должна быть актуальная дата сборки, а не зашитая в
+    переводе: иначе после каждого коммита строка «Дата:» врала.
+    """
+    return _git("log", "-1", "--format=%cs") or RELEASE_DATE
+
+
+def release_date() -> str:
+    """Дата для строки «Дата:» в формате DD.MM.YYYY (как в интерфейсе)."""
+    raw = commit_date()
+    try:
+        year, month, day = raw.split("-")
+        return f"{day}.{month}.{year}"
+    except ValueError:
+        return raw
+
+
 def about_text() -> str:
     """Текст диалога «Справка → О программе» (локализуется)."""
     from app.i18n import t
 
     default = (
-        f"PhotoDesk {APP_VERSION}\nСборка: {{commit}}\nДата: {RELEASE_DATE}\n\n"
+        f"PhotoDesk {APP_VERSION}\nСборка: {{commit}}\nДата: {{date}}\n\n"
         "Менеджер фотографий с тегами, оценками, поиском дубликатов "
         "и редактированием."
     )
-    base = t("about_text", default).format(commit=commit_tag())
+    # Дата — отдельная подстановка {date}, а не зашитый текст в каталогах:
+    # иначе после каждого коммита «О программе» показывало старую дату.
+    base = t("about_text", default).format(commit=commit_tag(), date=release_date())
     changes = recent_changes()
     if not changes:
         return base

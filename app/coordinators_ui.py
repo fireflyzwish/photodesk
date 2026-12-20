@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
-    QSizePolicy,
     QSlider,
     QSplitter,
     QStackedWidget,
@@ -167,18 +166,16 @@ class MainWindowUIMixin(MixinBase):
         panel.setMinimumWidth(200)
         panel.setMaximumWidth(480)
         panel_l = QVBoxLayout(panel)
-        panel_l.setContentsMargins(8, 8, 8, 8)
+        panel_l.setContentsMargins(8, 4, 8, 8)
         panel_l.setSpacing(6)
 
-        header = QHBoxLayout()
-        header.setSpacing(4)
+        # Заголовок панели («Папки», «Оценённые фото», «Все теги», …) держим
+        # как скрытую метку: раньше из-за QSizePolicy.Ignored + stretch она
+        # получала ширину 0 px (текст не читался), но резервировала 12 px
+        # высоты — между меню и переключателем режимов оставалась пустая полоса.
         self._panel_title = QLabel(t('ui_38ee4ea3f9e8', "Папки"))
         self._panel_title.setObjectName("panelHeader")
-        self._panel_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self._panel_title.setMinimumWidth(0)
-        header.addWidget(self._panel_title)
-        header.addStretch(1)
-        panel_l.addLayout(header)
+        self._panel_title.setVisible(False)
 
         self.tree_mode_switch = SegmentedToggleToolWidget()
         list_item = SegmentedToggleToolItem()
