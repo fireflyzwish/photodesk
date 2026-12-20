@@ -11,7 +11,7 @@ from app.catalog import Catalog  # noqa: E402
 from app.views.duplicates import DuplicatesPage, ImageCompareDialog, InlineViewer  # noqa: E402
 from app.views.photo_page import ThumbStrip  # noqa: E402
 from PIL import Image  # noqa: E402
-from PySide6.QtCore import QPointF, QRectF  # noqa: E402
+from PySide6.QtCore import QPointF, QRectF, Qt  # noqa: E402
 from PySide6.QtGui import QIcon, QPixmap  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
@@ -891,3 +891,45 @@ def test_stats_text_is_translated():
         assert "Показано 1 фото в 1 папке" in ru
     finally:
         set_language(previous)
+
+
+def test_click_folder_on_start_page_opens_subtree(qapp, tmp_path, monkeypatch):
+    """Клик по корню на стартовой должен грузить фото из подпапок."""
+    from app.main_window import MainWindow
+
+    win = MainWindow(tmp_path / "data")
+    called: list[str] = []
+    monkeypatch.setattr(
+        win._lib_ctrl, "on_folder_selected",
+        lambda path, *args, **kwargs: called.append(path),
+    )
+    try:
+        win._start_page_active = True
+        win._user_navigated = False
+        win.tree._user_action_pending = True  # mousePressEvent дерева
+        win._on_folder_selected(str(tmp_path))
+        assert called == [str(tmp_path)]
+        assert win._current_folder == str(tmp_path)
+        assert not win._start_page_active
+    finally:
+        win.close()
+
+
+def test_programmatic_tree_selection_does_not_emit(qapp, tmp_path):
+    from app.views.folder_tree import FolderTree
+
+    root = str(tmp_path / "root")
+    child = str(tmp_path / "root" / "child")
+    tree = FolderTree()
+    tree.rebuild([
+        {"path": root, "parent": str(tmp_path), "name": "root", "photo_count": 0},
+        {"path": child, "parent": root, "name": "child", "photo_count": 2},
+    ])
+    emitted: list[str] = []
+    tree.folderSelected.connect(emitted.append)
+    assert tree.select_path(child) is True
+    # Сигнал сохраняем (на него рассчитывают скрипты и восстановление),
+    # но он НЕ помечен как пользовательский — стартовая остаётся чистой.
+    assert emitted == [child]
+    assert tree._user_action_pending is False
+    assert tree.currentItem().data(0, int(Qt.ItemDataRole.UserRole)) == child

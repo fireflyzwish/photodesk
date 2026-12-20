@@ -95,10 +95,21 @@ class LibraryStateMixin(MixinBase):
     def _on_folder_selected(self, path: str):
         if self._closing:
             return
-        user_click = QApplication.mouseButtons() != Qt.MouseButton.NoButton
+        # Флаг выставляется в FolderTree.mousePressEvent/keyPressEvent.
+        # QApplication.mouseButtons() к currentChanged уже равен NoButton,
+        # поэтому раньше клик по папке на стартовой странице игнорировался.
+        user_click = (
+            bool(getattr(self.tree, "_user_action_pending", False))
+            or QApplication.mouseButtons() != Qt.MouseButton.NoButton
+        )
+        from_tree = bool(getattr(self.tree, "_emitting_from_tree", False))
+        # Игнорируем только фоновый/программный выбор из самого дерева.
+        # Прямой вызов _on_folder_selected() (скрипты, открытие папки) —
+        # всегда намеренное действие и должен работать и на стартовой.
         if (
             getattr(self, "_start_page_active", False)
             and not self._user_navigated
+            and from_tree
             and not user_click
         ):
             import traceback

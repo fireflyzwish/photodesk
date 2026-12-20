@@ -3,7 +3,7 @@ import os
 import time
 from pathlib import PureWindowsPath
 
-from PySide6.QtCore import QMimeData, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QMimeData, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -203,6 +203,14 @@ class FolderTree(QTreeWidget):
         self._folders: list[dict] = []
         self._mode = "tree"
         self._selected_path: str | None = None
+        # Настоящий пользовательский выбор (клик/клавиатура) должен
+        # отличаться от программного select_path(): QApplication.mouseButtons()
+        # к моменту currentChanged уже равен NoButton, поэтому ставить галочку
+        # «пользователь кликнул» по состоянию кнопки ненадёжно.
+        self._user_action_pending = False
+        # Сигнал из дерева (в том числе программный select_path) помечаем,
+        # чтобы отличать его от прямого вызова _on_folder_selected().
+        self._emitting_from_tree = False
         # какие папки раскрыты/свёрнуты пользователем — восстанавливаем после
         # rebuild, иначе при переключении режимов (дерево ↔ теги) и перестройке
         # дерева ветки схлопываются/раскрываются заново
@@ -547,6 +555,9 @@ class FolderTree(QTreeWidget):
             self._expand_to(key)
         item = self._items.get(key)
         if item is not None:
+            # Сигнал нужен (скрипты и восстановление последней папки!), но
+            # _on_current_changed видит _user_action_pending=False и не
+            # выбивает стартовую страницу случайным «кликоподобным» сигналом.
             self.setCurrentItem(item)
             return True
         return False
@@ -647,13 +658,32 @@ class FolderTree(QTreeWidget):
             for i in range(item.childCount()):
                 stack.append(item.child(i))
 
+    def _mark_user_action(self):
+        self._user_action_pending = True
+        QTimer.singleShot(0, self._clear_user_action)
+
+    def _clear_user_action(self):
+        self._user_action_pending = False
+
+    def mousePressEvent(self, event):
+        self._mark_user_action()
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event):
+        self._mark_user_action()
+        super().keyPressEvent(event)
+
     def _on_current_changed(self, current: QTreeWidgetItem | None, _prev):
         if current is None:
             return
         path = current.data(0, int(Qt.ItemDataRole.UserRole))
         if path:
             self._selected_path = path
-            self.folderSelected.emit(path)
+            self._emitting_from_tree = True
+            try:
+                self.folderSelected.emit(path)
+            finally:
+                self._emitting_from_tree = False
 
     def mouseDoubleClickEvent(self, event):
         # Стандартный жест файлового менеджера: двойной клик по строке с
