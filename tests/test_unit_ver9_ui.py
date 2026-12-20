@@ -465,6 +465,19 @@ def test_about_dialog_shows_current_version(tmp_path):
     assert "Сборка:" in captured["text"] and "Дата:" in captured["text"]
 
 
+def test_about_shows_latest_changelog_entries():
+    from app import version
+
+    items = version.recent_changes()
+    assert items, "CHANGELOG.md должен содержать раздел Unreleased"
+    assert "**" not in items[0]
+    assert len(items) <= 5
+    text = version.about_text()
+    assert "Последние изменения:" in text
+    assert items[0] in text
+    assert "CHANGELOG.md" in text
+
+
 def test_mode_switch_fits_narrow_panel(tmp_path):
     """Свежий конфиг: узкая панель + длинный заголовок не вытесняют режимы."""
     from app.main_window import MainWindow

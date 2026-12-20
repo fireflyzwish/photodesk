@@ -48,6 +48,38 @@ def thumb_size_px(key: str) -> int:
     return THUMB_SIZES_PX.get(key, THUMB_SIZES_PX["medium"])
 
 
+def tag_pill_ink(color: QColor) -> QColor:
+    """Контрастный цвет текста для пилюли тега.
+
+    Поверх полупрозрачной цветной подложки тёмный текст читается только на
+    светлых оттенках; для тёмных (синий, фиолетовый) берём белый.
+    """
+    lightness = (0.299 * color.red() + 0.587 * color.green() + 0.114 * color.blue()) / 255
+    return QColor(12, 16, 20) if lightness > 0.55 else QColor(245, 248, 252)
+
+
+def draw_tag_pill(
+    painter: QPainter,
+    rect: QRectF,
+    label: str,
+    color: QColor,
+    font: QFont,
+) -> None:
+    """Пилюля тега: стеклянная подложка с лёгкой обводкой и контрастным текстом."""
+    glow = QColor(color)
+    glow.setAlpha(200)  # Semi-transparent colored glass over the thumbnail.
+    pill = QPainterPath()
+    pill.addRoundedRect(rect, rect.height() / 2, rect.height() / 2)
+    painter.fillPath(pill, QBrush(glow))
+    edge = QColor(color)
+    edge.setAlpha(140)
+    painter.setPen(QPen(edge, 1))
+    painter.drawPath(pill)
+    painter.setPen(QPen(tag_pill_ink(color)))
+    painter.setFont(font)
+    painter.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), label)
+
+
 def card_content_size(size_key: str) -> QSize:
     """Размер карточки фото (без внутренних отступов сетки)."""
     _, w = CARD_SIZES[size_key]
@@ -247,17 +279,15 @@ class CardDelegate(QStyledItemDelegate):
             fm = painter.fontMetrics()
             x = img_box.x() + 4
             y = img_box.bottom() - 22
+            from app.views.tags import tag_color
             for tag in list(tags)[:3]:
                 label = tag if len(tag) <= 14 else tag[:13] + "…"
                 tw = min(img_box.width() - 8, fm.horizontalAdvance(label) + 12)
                 if x + tw > img_box.right() - 4:
                     break
-                pill = QPainterPath()
-                pill.addRoundedRect(QRectF(x, y, tw, 18), 9, 9)
-                from app.views.tags import tag_color
-                painter.fillPath(pill, QBrush(tag_color(str(tag))))
-                painter.setPen(QColor(12, 16, 20))
-                painter.drawText(int(x), int(y), int(tw), 18, int(Qt.AlignmentFlag.AlignCenter), label)
+                draw_tag_pill(
+                    painter, QRectF(x, y, tw, 18), label, tag_color(str(tag)), tag_font
+                )
                 x += tw + 4
 
         rating = int(index.data(PhotoListModel.RatingRole) or 0)

@@ -356,5 +356,7 @@
   "filter_rating_min": "Рейтинг: ≥ {n} ★",
   "filter_rating_tip": "Показывать фото с оценкой не ниже выбранной",
   "copy_path": "Копировать путь",
-  "copy_path_done": "Скопировано ✓"
+  "copy_path_done": "Скопировано ✓",
+  "about_recent": "Последние изменения:",
+  "about_full_log": "Полный список: CHANGELOG.md"
 }

@@ -5,7 +5,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('.model-cache/candidates/dinov2-small-int8', '.model-cache/candidates/dinov2-small-int8')],
+    datas=[('.model-cache/candidates/dinov2-small-int8', '.model-cache/candidates/dinov2-small-int8'), ('CHANGELOG.md', '.')],
     hiddenimports=['onnxruntime', 'cv2', 'hnswlib', 'faiss', 'qfluentwidgets'],
     hookspath=[],
     hooksconfig={},

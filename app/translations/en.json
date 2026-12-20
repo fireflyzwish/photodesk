@@ -356,5 +356,7 @@
   "filter_rating_min": "Rating: ≥ {n} ★",
   "filter_rating_tip": "Show photos rated at least the selected stars",
   "copy_path": "Copy path",
-  "copy_path_done": "Copied ✓"
+  "copy_path_done": "Copied ✓",
+  "about_recent": "Recent changes:",
+  "about_full_log": "Full list: CHANGELOG.md"
 }
