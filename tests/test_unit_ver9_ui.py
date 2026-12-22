@@ -935,3 +935,41 @@ def test_programmatic_tree_selection_does_not_emit(qapp, tmp_path):
     assert emitted == [child]
     assert tree._user_action_pending is False
     assert tree.currentItem().data(0, int(Qt.ItemDataRole.UserRole)) == child
+
+
+def test_file_ops_mixin_group_helpers(tmp_path):
+    """Характеризация вынесенных файловых операций: фильтр/перепись/перегруппировка."""
+    from app.views.duplicates_file_ops import DuplicatesFileOpsMixin
+
+    page = _page(tmp_path)
+    assert isinstance(page, DuplicatesFileOpsMixin)
+
+    # Фильтр выбывших файлов: группы <2 растворяются
+    assert page._filter_groups(
+        [["/a", "/b", "/c"], ["/x", "/y"]], {"/b"}
+    ) == [["/a", "/c"], ["/x", "/y"]]
+
+    # Перепись путей после перемещения (включая进行评估 оценки и отметки)
+    page.exact_groups = [["/a", "/b"]]
+    page.similar_groups = [["/a", "/c"]]
+    page._all_similar = [["/a", "/b"], ["/a", "/c"]]
+    page._cache_scores = {("/a", "/b"): 90}
+    page._checked = {"/b"}
+    page._ensure_info = lambda _groups: None
+    page._rewrite_group_paths({"/b": "/new/b"})
+    assert page.exact_groups == [["/a", "/new/b"]]
+    assert page.similar_groups == [["/a", "/c"]]
+    assert page._checked == {"/new/b"}
+    assert page._cache_scores == {("/a", "/new/b"): 90}
+
+    # Перегруппировка: файл уходит из одной группы и попадает в целевую
+    page._all_similar = [["/a", "/b"], ["/c", "/d"]]
+    page._info = {p: {} for p in ("/a", "/b", "/c", "/d")}
+    page._cache_scores = {("/a", "/b"): 80, ("/c", "/d"): 70}
+    page._recluster = lambda: None
+    page._save_cache = lambda: None
+    page._searched_once = False
+    page._on_regroup(["/b"], ["/c", "/d"])
+    assert page._all_similar == [["/c", "/d", "/b"]]
+    assert ("/a", "/b") not in page._cache_scores
+    assert ("/c", "/d") in page._cache_scores
