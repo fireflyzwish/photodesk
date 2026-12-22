@@ -204,3 +204,31 @@ def test_empty_overlay_modes_hides_everything(tmp_path: Path):
         model.current_mode = mode
         assert model.data(index, model.RatingRole) == 0
         assert model.data(index, model.TagsRole) == []
+
+
+def test_settings_dialog_builders_keep_control_names(monkeypatch, qapp, tmp_path: Path):
+    """Контракт вынесенных builder'ов: те же objectName и один экземпляр каждого."""
+    from app.main_window import MainWindow
+    from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QSpinBox
+
+    win = MainWindow(tmp_path / "data")
+    captured: dict = {}
+
+    def fake_exec(dialog):
+        captured["dialog"] = dialog
+        dialog.show()
+        qapp.processEvents()
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(QDialog, "exec", fake_exec)
+    try:
+        win._open_settings()
+        dlg = captured["dialog"]
+        combos = dlg.findChildren(QComboBox)
+        names = [c.objectName() for c in combos if c.objectName()]
+        assert names.count("startupPageCombo") == 1
+        assert names.count("cardOverlaySizeCombo") == 1
+        assert len(dlg.findChildren(QCheckBox, "cardOverlayMode_tree")) == 1
+        assert len(dlg.findChildren(QSpinBox, "scanDelaySpin")) == 1
+    finally:
+        win.close()
