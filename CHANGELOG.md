@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Сборка AppImage**: `tools/build_appimage.sh` добавляет `CHANGELOG.md` в PyInstaller-бандл (иначе «О программе» в AppImage не показывает историю) и на Debian 13/FUSE3 вызывает `appimagetool` напрямую с fallback на `--appimage-extract-and-run`.
 ## v0.10.0 (2026-12-23)
 
 - Релиз: версия поднята до 0.10 (`README.md`, `pyproject.toml`, `app/version.py`, about-каталоги), тег `v0.10.0` выставлен на актуальный `main`.

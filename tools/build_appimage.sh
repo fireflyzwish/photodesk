@@ -22,6 +22,7 @@ fi
     --hidden-import hnswlib --hidden-import faiss \
     --hidden-import qfluentwidgets \
     --add-data "$MODEL_DIR:.model-cache/candidates/dinov2-small-int8" \
+    --add-data "CHANGELOG.md:." \
     main.py
 
 # 3. собираем структуру AppDir
@@ -71,6 +72,11 @@ if [ ! -x ./appimagetool ]; then
         https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
     chmod +x appimagetool
 fi
-./appimagetool --appimage-extract-and-run "$APPDIR" "$OUT"
+# На Debian 13 / FUSE3 старый continuous appimagetool падает с
+# `Error: no such file or directory` при --appimage-extract-and-run.
+# Прямой вызов работает; оставляем extract-and-run только как fallback.
+if ! ./appimagetool "$APPDIR" "$OUT"; then
+    ./appimagetool --appimage-extract-and-run "$APPDIR" "$OUT"
+fi
 
 echo "Готово: $OUT"
