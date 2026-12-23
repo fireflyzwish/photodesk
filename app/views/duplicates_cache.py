@@ -138,8 +138,10 @@ class DuplicatesCacheMixin:
                 return False
             if not partial:
                 return False
-            _exact, similar = partial
-            paths = {p for g in similar for p in g if isinstance(p, str)}
+            exact_partial, similar = partial
+            paths = {
+                p for g in (exact_partial + similar) for p in g if isinstance(p, str)
+            }
             if not paths:
                 return False
             self._info = self.catalog.photo_infos(sorted(paths))
@@ -168,10 +170,15 @@ class DuplicatesCacheMixin:
             for p in parent:
                 comps.setdefault(find(p), []).append(p)
             groups = [sorted(c) for c in comps.values() if len(c) >= 2]
-            if not groups:
+            exact_groups = [
+                g for g in (
+                    [p for p in g if p in self._info] for g in exact_partial
+                ) if len(g) >= 2
+            ]
+            if not groups and not exact_groups:
                 return False
             groups.sort(key=len, reverse=True)
-            self.exact_groups = []
+            self.exact_groups = exact_groups
             self._all_similar = groups
             self._cache_scores = {}
             self._searched_once = True

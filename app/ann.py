@@ -67,8 +67,17 @@ def ann_candidates(
     if n < 2:
         return set()
     rng = np.random.default_rng(seed)
-    # Размерность узнаём у первого доступного вектора (при loader — лениво).
-    first = loader(paths[0]) if loader is not None else emb[paths[0]]
+    # Размерность узнаём у первого НЕ-None вектора: в таблице могут быть
+    # строки с embedding=NULL (видео/точные копии/сбой индексации).
+    first = None
+    first_idx: int | None = None
+    for i, p in enumerate(paths):
+        v = loader(p) if loader is not None else emb.get(p)
+        if v is not None:
+            first, first_idx = v, i
+            break
+    if first is None:
+        return set()
     dim = first.shape[0]
     plane = rng.normal(size=(dim, bands * bits)).astype(np.float32)
 
@@ -81,8 +90,8 @@ def ann_candidates(
         valid = []
         for offset, p in enumerate(batch):
             # первый вектор уже загружен для определения размерности
-            v = first if p == paths[0] else (
-                loader(p) if loader is not None else emb[p]
+            v = first if (start + offset) == first_idx else (
+                loader(p) if loader is not None else emb.get(p)
             )
             if v is not None:
                 valid.append((offset, v))

@@ -7,15 +7,23 @@ import os
 
 from PySide6.QtGui import QPixmap
 
-from app.config import as_int
+from app.config import as_bool, as_int
 from app.workers import thumb_dest_for
 
 logger = logging.getLogger(__name__)
 
 
 class MainWindowThumbMixin:
+        def _thumb_cache_allowed(self, path: str) -> bool:
+            """Учитывать ли настройку «Кэшировать превью видео/изображений»."""
+            from app.imaging import is_video
+
+            key = "cache/video" if is_video(path) else "cache/images"
+            return as_bool(self.settings.value(key, True), True)
+
         def _on_thumb_requested(self, path: str, existing: str = "", size: int = 0):
             size = size or self._thumb_size_px
+            cache_allowed = self._thumb_cache_allowed(path)
             photo = self.catalog.get_photo(path) or {}
             mtime = photo.get("mtime") or 0
             if not mtime:
@@ -24,14 +32,14 @@ class MainWindowThumbMixin:
                 except OSError:
                     mtime = 0
             dest = thumb_dest_for(self.thumbs_dir, path, mtime, size)
-            # готовый кэш нужного размера — показать сразу
-            if existing == dest and os.path.exists(dest):
+            # готовый кэш нужного размера — показать сразу (если кэш включён)
+            if cache_allowed and existing == dest and os.path.exists(dest):
                 pm = QPixmap(dest)
                 if not pm.isNull():
                     self.model.setThumb(path, dest, 0, 0, "")
                     return
             # кэш крупнее запрошенного — уменьшать из оригинала не нужно
-            if existing and existing != dest and os.path.exists(existing):
+            if cache_allowed and existing and existing != dest and os.path.exists(existing):
                 pm = QPixmap(existing)
                 if not pm.isNull() and max(pm.width(), pm.height()) >= size:
                     self.model.setThumb(path, existing, 0, 0, "")
@@ -46,22 +54,30 @@ class MainWindowThumbMixin:
             width: int = 0,
             height: int = 0,
             exif_dt: str = "",
-            _size: int = 0,
+            duration: int = 0,
         ):
+            cache_allowed = self._thumb_cache_allowed(path)
             try:
                 self.catalog.update_photo_meta(
                     path,
                     width or None,
                     height or None,
                     exif_dt or None,
-                    thumb_path,
+                    thumb_path if cache_allowed else None,
+                    duration=(duration or None),
                 )
             except Exception:
                 # БД может быть занята/недоступна — превью всё равно показываем,
                 # следующий скан допишет метаданные.
                 logger.debug("catalog meta update failed for %s", path, exc_info=True)
-            # Update model's thumb cache
+            # Update model's thumb cache (сначала подгрузить pixmap, затем при
+            # выключенном кэше удалить файл — превью останется в RAM до вытеснения)
             self.model.setThumb(path, thumb_path, width, height, exif_dt)
+            if not cache_allowed and thumb_path and os.path.exists(thumb_path):
+                try:
+                    os.remove(thumb_path)
+                except OSError:
+                    logger.debug("could not remove uncached thumb %s", thumb_path, exc_info=True)
 
         def _on_thumb_failed(self, path: str):
             self._failed_thumbs.add(path)

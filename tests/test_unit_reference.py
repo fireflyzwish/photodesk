@@ -7,7 +7,6 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.duplicates_controller import DuplicatesController  # noqa: E402
 from app.views.duplicates import _ROLE_PATH, DuplicatesPage  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -27,17 +26,15 @@ class _Host:
 
 def test_reference_is_stable_for_equal_mtimes():
     paths = ["/a/orig.jpg", "/b/copy.jpg"]
-    for cls in (DuplicatesController, DuplicatesPage):
-        assert cls._rule_reference(_Host(paths), paths) == "/b/copy.jpg"
-        assert cls._rule_reference(_Host(paths[::-1]), paths[::-1]) == "/b/copy.jpg"
+    assert DuplicatesPage._rule_reference(_Host(paths), paths) == "/b/copy.jpg"
+    assert DuplicatesPage._rule_reference(_Host(paths[::-1]), paths[::-1]) == "/b/copy.jpg"
 
 
 def test_reference_prefers_newer_file():
     paths = ["/a/old.jpg", "/b/new.jpg"]
     host = _Host(paths)
     host._info["/b/new.jpg"]["mtime"] = 200
-    for cls in (DuplicatesController, DuplicatesPage):
-        assert cls._rule_reference(host, paths) == "/b/new.jpg"
+    assert DuplicatesPage._rule_reference(host, paths) == "/b/new.jpg"
 
 
 class _Tree:

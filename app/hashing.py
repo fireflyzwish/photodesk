@@ -246,6 +246,7 @@ def cluster_similar(
     # компоненты связности — только чтобы работать с небольшими кусками
     seen = [False] * n
     groups: list[list[str]] = []
+    owner: dict[int, list[str]] = {}
     for start in range(n):
         if seen[start] or not adj[start]:
             continue
@@ -282,12 +283,13 @@ def cluster_similar(
                 for w in adj[v]:
                     if w in remaining:
                         deg[w] -= 1
-            groups.append([entries[v][0] for v in taken])
+            group = [entries[v][0] for v in taken]
+            groups.append(group)
+            for v in taken:
+                owner[v] = group
 
-        # «осиротевшие»: все их связи уже в других группах — объединяем
-        # вокруг лучшего соседа, чтобы фото не пропали из результатов.
-        # Уже распределённые вершины повторно не добавляем: иначе путь
-        # оказывался бы сразу в двух группах.
+        # «осиротевшие»: добавляем к группе лучшего соседа, а не в отдельную
+        # группу из вершин, которые могут быть вовсе не связаны между собой.
         best: dict[int, int] = {}
         for v in sorted(remaining):
             if adj[v]:
@@ -296,13 +298,19 @@ def cluster_similar(
         for v, anchor in best.items():
             by_anchor.setdefault(anchor, []).append(v)
         for anchor, orphans in by_anchor.items():
-            candidates = [anchor, *orphans] if anchor in remaining else list(orphans)
-            members = [
-                m for m in dict.fromkeys(candidates) if m in remaining
-            ]
-            if members:
-                groups.append([entries[v][0] for v in members])
-                remaining.difference_update(members)
+            target = owner.get(anchor)
+            if target is None and anchor in remaining:
+                target = [entries[anchor][0]]
+                groups.append(target)
+                owner[anchor] = target
+                remaining.discard(anchor)
+            if target is None:
+                continue
+            for v in orphans:
+                if v in remaining:
+                    target.append(entries[v][0])
+                    owner[v] = target
+                    remaining.discard(v)
     return groups
 
 

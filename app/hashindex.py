@@ -355,6 +355,7 @@ def cluster_edges(
                 adj.setdefault(j, {})[i] = pct
 
     groups: list[list[int]] = []
+    owner: dict[int, list[int]] = {}
     seen: set[int] = set()
     for start in adj:
         if start in seen:
@@ -420,11 +421,14 @@ def cluster_edges(
                     if w in remaining:
                         deg[w] -= 1
                         heapq.heappush(heap, (-deg[w], w, w))
-            groups.append(taken)
+            group = taken
+            groups.append(group)
+            for v in group:
+                owner[v] = group
 
-        # «осиротевшие»: все связи уже в других группах — собираем оставшиеся
-        # вершины вокруг лучшего соседа. Уже распределённые вершины в новую
-        # группу не добавляем: иначе один и тот же путь попадал бы в две группы.
+        # «осиротевшие»: все их связи уже в других группах — добавляем к
+        # группе лучшего соседа (они напрямую связаны с эталоном этой группы),
+        # а не собираем чужие вершины в отдельную «группу-сироту».
         best: dict[int, int] = {}
         for v in sorted(remaining):
             if adj[v]:
@@ -433,13 +437,19 @@ def cluster_edges(
         for v, anchor in best.items():
             by_anchor.setdefault(anchor, []).append(v)
         for anchor, orphans in by_anchor.items():
-            candidates = [anchor, *orphans] if anchor in remaining else list(orphans)
-            members = [
-                m for m in dict.fromkeys(candidates) if m in remaining
-            ]
-            if members:
-                groups.append(members)
-                remaining.difference_update(members)
+            target = owner.get(anchor)
+            if target is None and anchor in remaining:
+                target = [anchor]
+                groups.append(target)
+                owner[anchor] = target
+                remaining.discard(anchor)
+            if target is None:
+                continue
+            for v in orphans:
+                if v in remaining:
+                    target.append(v)
+                    owner[v] = target
+                    remaining.discard(v)
     return groups
 
 

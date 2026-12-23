@@ -209,10 +209,10 @@ class MainWindow(
             keep=as_int(self.settings.value("backups/keep_count", 10), 10),
         )
         self._backup_service.backupDone.connect(
-            lambda p: self.statusBar().showMessage(f"Бэкап создан: {p}", 8000)
+            lambda p: self.statusBar().showMessage(t("backup_created_fmt", "Бэкап создан: {path}").format(path=p), 8000)
         )
         self._backup_service.backupFailed.connect(
-            lambda m: self.statusBar().showMessage(f"Ошибка бэкапа: {m}", 8000)
+            lambda m: self.statusBar().showMessage(t("backup_error_fmt", "Ошибка бэкапа: {error}").format(error=m), 8000)
         )
         self._backup_service.start()
 
@@ -276,6 +276,12 @@ class MainWindow(
         if saved_theme in ("dark", "light"):
             self._set_theme(saved_theme)
         QTimer.singleShot(100, self._startup_load)
+        QTimer.singleShot(1_000, self._populate_search_index_background)
+        self._auto_opt_timer = QTimer(self)
+        self._auto_opt_timer.setInterval(6 * 3600 * 1000)
+        self._auto_opt_timer.timeout.connect(self._maybe_auto_optimize)
+        self._auto_opt_timer.start()
+        QTimer.singleShot(30_000, self._maybe_auto_optimize)
         QTimer.singleShot(20_000, self._cleanup_orphan_thumbs_background)
         QTimer.singleShot(90_000, self._cleanup_features_background)
         if self.catalog.vacuum_pending:
@@ -432,7 +438,7 @@ class MainWindow(
     def _check_memory_pressure(self):
         try:
             if self.model.thumb_cache.check_memory_pressure(1500.0):
-                self.statusBar().showMessage("Кэш миниатюр очищен (давление памяти)", 5000)
+                self.statusBar().showMessage(t("cache_cleared_pressure", "Кэш миниатюр очищен (давление памяти)"), 5000)
         except Exception:
             logger.debug("memory pressure check failed", exc_info=True)
 
@@ -600,7 +606,8 @@ class MainWindow(
         self._request_visible_thumbs()
 
     def _apply_overview(self, photos, sections):
-        if self._current_folder or self._current_tag or self._search_text.strip():
+        if (self._current_folder or self._current_tag or self._all_tags_view
+                or self._search_text.strip()):
             return  # пользователь уже ушёл из обзора
         self.model.setPhotos(photos)
         self.model.setSections(sections or {})
@@ -620,13 +627,13 @@ class MainWindow(
         paths = self._selected_photo_paths()
         if not paths:
             self.statusBar().showMessage(
-                "Выделите фото, чтобы назначить теги", 5000
+                t("select_photos_for_tags", "Выделите фото, чтобы назначить теги"), 5000
             )
             return
         self._open_tags_dialog(paths)
 
     def _open_folder_dialog(self):
-        d = QFileDialog.getExistingDirectory(self, "Открыть папку", str(Path.home()))
+        d = QFileDialog.getExistingDirectory(self, t("open_folder_title", "Открыть папку"), str(Path.home()))
         if d:
             self._add_root(d)
 
@@ -737,7 +744,7 @@ class MainWindow(
             return
         reply = QMessageBox.question(
             self, t('ui_86ea33aef5e9', "Удалить"),
-            f"Удалить {len(paths)} файл(ов) в корзину?",
+            t("delete_files_question_fmt", "Удалить {count} файл(ов) в корзину?").format(count=len(paths)),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -757,10 +764,10 @@ class MainWindow(
                     logger.debug("could not remove thumb %s", old_thumb, exc_info=True)
         if succeeded:
             self.catalog.delete_embeddings(succeeded)
-            self.statusBar().showMessage(f"В Корзину: {len(succeeded)}", 6000)
+            self.statusBar().showMessage(t("to_trash_count_fmt", "В Корзину: {count}").format(count=len(succeeded)), 6000)
         if failed:
             self.statusBar().showMessage(
-                f"В Корзину: {len(succeeded)}, не удалось: {len(failed)}", 6000
+                t("to_trash_partial_fmt", "В Корзину: {ok}, не удалось: {failed}").format(ok=len(succeeded), failed=len(failed)), 6000
             )
         # обновить текущее представление и дерево
         try:
@@ -845,7 +852,7 @@ class MainWindow(
         if not paths:
             return
         
-        target = QFileDialog.getExistingDirectory(self, "Выберите папку назначения")
+        target = QFileDialog.getExistingDirectory(self, t("choose_dest_folder", "Выберите папку назначения"))
         if not target:
             return
         
@@ -932,7 +939,7 @@ class MainWindow(
         self._update_stats_label()
         if len(photos) >= SEARCH_MAX_RESULTS:
             self.statusBar().showMessage(
-                f"Показаны первые {SEARCH_MAX_RESULTS} результатов (всего больше)", 8000
+                t("search_truncated_fmt", "Показаны первые {count} результатов (всего больше)").format(count=SEARCH_MAX_RESULTS), 8000
             )
 
 
@@ -970,6 +977,9 @@ class MainWindow(
             # иначе — менеджер тегов
             dlg = TagManagerDialog(self.catalog, self)
             dlg.exec()
+            # диалог меняет БД сразу (не только по OK), поэтому обновляем
+            # панель тегов и текущую ленту в любом случае
+            self._on_tags_changed()
 
     def _open_tags_dialog(self, paths):
         """Диалог тегов для одного или нескольких фото."""
@@ -992,9 +1002,16 @@ class MainWindow(
 
     def _open_folder_manager(self):
         from app.views.folder_manager import FolderManagerDialog
-        dlg = FolderManagerDialog(self.catalog, self)
+        dlg = FolderManagerDialog(self.catalog, self, settings=self.settings)
+        dlg.scanSettingsChanged.connect(self._apply_scan_settings)
+        dlg.scanRequested.connect(
+            lambda path: self._scan_root(path, full=False, select=False)
+        )
         dlg.exec()
+        if self._current_folder and not os.path.isdir(self._current_folder):
+            self._current_folder = None
         self._rebuild_tree()
+        self._refresh_current_view()
 
     def _show_about(self):
         from app.version import about_text
@@ -1076,9 +1093,11 @@ class MainWindow(
                 self._current_folder = None
         self._rebuild_tree()
 
-        status = f"Перемещено в «{os.path.basename(target) or target}»: {len(moves)}"
+        status = t("moved_to_folder_fmt", "Перемещено в «{folder}»: {count}").format(
+            folder=os.path.basename(target) or target, count=len(moves)
+        )
         if removed:
-            status += f", удалено пустых папок: {len(removed)}"
+            status += t("removed_empty_folders_fmt", ", удалено пустых папок: {count}").format(count=len(removed))
         self.statusBar().showMessage(status, 8000)
 
         if self._current_folder:

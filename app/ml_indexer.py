@@ -76,7 +76,9 @@ class MlIndexer(QObject):
             batch_size = max(1, min(64, as_int(cfg.value("ml/batch_size", 24), 24)))
             threads = max(1, min(8, as_int(cfg.value("ml/threads", 4), 4)))
             version = ml.model_version()
-            existing = self.catalog.embedded_paths(ml.SPACE, version, ml.DIM)
+            # path → mtime, для которого вектор уже посчитан. Одного наличия
+            # пути мало: изменённый/перезаписанный файл обязан переиндексироваться.
+            existing = self.catalog.embedding_mtimes(ml.SPACE, version, ml.DIM)
             logger.info(
                 "ML-индексация: версия %s, уже готово %d, batch=%d",
                 version, len(existing), batch_size,
@@ -95,14 +97,14 @@ class MlIndexer(QObject):
                     # старые записи об ошибках для них больше не актуальны
                     non_images.append(path)
                     continue
-                if path in existing:
-                    self.skipped += 1
-                    continue
                 try:
                     mtime = int(os.path.getmtime(path))
                 except OSError as exc:
                     self.failed += 1
                     self._record_error(path, f"нет доступа к файлу: {exc}")
+                    continue
+                if existing.get(path) == mtime:
+                    self.skipped += 1
                     continue
                 pending.append((path, mtime))
                 if len(pending) >= batch_size:
@@ -163,7 +165,7 @@ class MlIndexer(QObject):
         rows = [
             (
                 path, ml.SPACE, ml.MODEL_ID, version, ml.DIM, mtime,
-                vector.astype("float32").tobytes(), None,
+                vector.astype("float32").tobytes(),
             )
             for (path, mtime), vector in zip(good, vectors, strict=False)
         ]

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Дальнейшая чистка мёртвого кода**: удалён неиспользуемый `app/video_sprites.py` с `Worker.makeSprite` и тестом; из схемы и миграций убрана legacy-колонка `photo_semantic.clip_embedding` (существующие БД не затрагиваются).
+- **Удалён мёртвый код**: `app/duplicates_controller.py` (устаревший контроллер, заменённый `DuplicateSearchController`), `app/gl_photo_view.py`, `app/storage_backend.py`, `app/edit_graph.py` и тесты только для них. README обновлён под актуальную архитектуру.
+- **Удалён экспериментальный SigLIP 2**: модуль `app/siglip.py`, тесты, `requirements-ml.txt` и зависимость `transformers`/`safetensors` убраны; признаки внешних моделей (DINOv2) хранятся в `photo_embeddings` без `labels_json`.
 - **Исправление**: «О программе» в AppImage и при запуске из исходников теперь совпадают — сборка записывает `app/build_info.py` (хеш и дата коммита), который `app/version.py` использует как fallback вместо «Сборка: dev» и старой `RELEASE_DATE`.
 - **Сборка AppImage**: `tools/build_appimage.sh` добавляет `CHANGELOG.md` в PyInstaller-бандл (иначе «О программе» в AppImage не показывает историю) и на Debian 13/FUSE3 вызывает `appimagetool` напрямую с fallback на `--appimage-extract-and-run`.
 ## v0.10.0 (2026-12-23)
@@ -101,7 +104,7 @@
 ### F.44 (ver8) — разведка ONNX-энкодоров и бенчмарк (2026-11-22)
 - DINOv2-small int8 выбран как основной: AUC 1.0, R@5 1.0, 7.6 img/s CPU,
   24 МБ веса, 384-dim; CLIP B/32 и MobileCLIP S0 — альтернативы;
-- `tools/bench_onnx_embeddings.py`, `requirements-ml.txt`, pyproject extra;
+- `tools/bench_onnx_embeddings.py` и pyproject extra;
 - версионированная таблица `photo_embeddings` в similarity.db.
 
 ### F.42 (ver7) — компактные группы дубликатов (2026-11-23)

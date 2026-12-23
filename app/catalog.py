@@ -232,7 +232,6 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
                     path TEXT PRIMARY KEY,
                     phash TEXT,
                     embedding BLOB,
-                    clip_embedding BLOB,
                     exif_dt REAL,
                     mtime INTEGER,
                     emb_ver INTEGER NOT NULL DEFAULT 0
@@ -268,7 +267,6 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
                     dim INTEGER NOT NULL,
                     mtime INTEGER NOT NULL DEFAULT 0,
                     embedding BLOB NOT NULL,
-                    labels_json TEXT,
                     PRIMARY KEY(path, space, model_id, model_version)
                 );
                 CREATE INDEX IF NOT EXISTS idx_embeddings_space
@@ -426,7 +424,9 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
                     rows = conn.execute(
                         "SELECT p.rowid AS rid, p.path, p.name, p.folder, "
                         "COALESCE((SELECT group_concat(tag,' ') FROM photo_tags pt WHERE pt.path=p.path),'') AS tags "
-                        "FROM photos p WHERE p.rowid > ? ORDER BY p.rowid LIMIT 5000",
+                        "FROM photos p WHERE p.rowid > ? AND NOT EXISTS("
+                        "  SELECT 1 FROM photos_fts f WHERE f.rowid = p.rowid"
+                        ") ORDER BY p.rowid LIMIT 5000",
                         (last,),
                     ).fetchall()
                     if not rows:
@@ -650,7 +650,6 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
                 "attempts INTEGER NOT NULL DEFAULT 0)"
             )),
             Migration(9, "block_sha256", add_column("sim.file_hashes", "block_sha256", "TEXT")),
-            Migration(10, "clip_embedding", add_column("sim.photo_semantic", "clip_embedding", "BLOB")),
             Migration(11, "photo_ratings", lambda c: c.execute(
                 "CREATE TABLE IF NOT EXISTS photo_ratings("
                 "path TEXT PRIMARY KEY, stars INTEGER NOT NULL CHECK(stars BETWEEN 1 AND 10), "

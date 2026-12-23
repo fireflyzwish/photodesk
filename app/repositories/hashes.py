@@ -199,6 +199,15 @@ class HashRepositoryMixin(CatalogBase):
         conn.close()
         return dict(row) if row else None
 
+    def clear_hash_cache(self) -> None:
+        """Полностью очистить кэш хешей (для «Перехешировать всё»)."""
+        conn = self._conn()
+        try:
+            conn.execute("DELETE FROM sim.file_hashes")
+            conn.commit()
+        finally:
+            conn.close()
+
     def drop_hash_cache(self, paths: list[str]):
         if not paths:
             return

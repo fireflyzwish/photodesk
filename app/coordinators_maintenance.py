@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 from qfluentwidgets import PushButton
 
 from app import theme
-from app.config import as_int
+from app.config import as_bool, as_int
 from app.i18n import t
 from app.mixins_base import MixinBase
 
@@ -91,21 +91,35 @@ class MaintenanceMixin(MixinBase):
     def _optimize_database(self):
         """Тот же фоновый путь, что и кнопка в Настройках: без модального диалога."""
         self._run_with_progress("optimize", None, "Оптимизация базы данных")
+    def _maybe_auto_optimize(self):
+        """Запустить автооптимизацию, если включена и срок (db/auto_optimize_days) прошёл."""
+        if getattr(self, "_closing", False):
+            return
+        s = self.settings
+        if not as_bool(s.value("db/auto_optimize", False), False):
+            return
+        days = max(1, as_int(s.value("db/auto_optimize_days", 7), 7))
+        last = as_int(s.value("db/last_optimize", 0), 0)
+        if last and time.time() - last < days * 86400:
+            return
+        running = getattr(self, "_op_thread", None)
+        if running is not None and running.isRunning():
+            return
+        self._run_with_progress("optimize", None, t("auto_optimization_title", "Автооптимизация базы данных"))
     def _compress_old_thumbs(self):
         from app.imaging import compress_old_thumbs
-        self.statusBar().showMessage("Сжатие старых миниатюр…", 5000)
+        self.statusBar().showMessage(t("compressing_thumbs", "Сжатие старых миниатюр…"), 5000)
         self._start_menu_job("compress_thumbs", compress_old_thumbs, self.thumbs_dir, 30)
     def _cleanup_empty_dirs(self):
         # collect roots
         roots = self.catalog.list_roots()
         if not roots:
-            QMessageBox.information(self, "Нет корней", "Сначала добавьте папки через «Менеджер папок…»")
+            QMessageBox.information(self, t("no_roots_title", "Нет корней"), t("no_roots_hint", "Сначала добавьте папки через «Менеджер папок…»"))
             return
         reply = QMessageBox.question(
             self,
-            "Удаление пустых директорий",
-            "Удалить пустые папки во всех отслеживаемых папках?\n"
-            "Файлы не затрагиваются.",
+            t("cleanup_title", "Удаление пустых директорий"),
+            t("cleanup_question", "Удалить пустые папки во всех отслеживаемых папках?\nФайлы не затрагиваются."),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -113,7 +127,7 @@ class MaintenanceMixin(MixinBase):
             return
         root_paths = [r["path"] for r in roots]
         # поиск пустых папок может идти по тысячам каталогов — в фоне
-        self._run_with_progress("cleanup_empty", root_paths, "Поиск пустых директорий")
+        self._run_with_progress("cleanup_empty", root_paths, t("cleanup_search_title", "Поиск пустых директорий"))
     def _on_cleanup_finished(self, removed: list[str], failed: list[str], show_report: bool = True):
         if removed:
             try:
@@ -122,7 +136,7 @@ class MaintenanceMixin(MixinBase):
                 logger.debug("drop_folders failed after cleanup", exc_info=True)
             self._rebuild_tree()
             self.statusBar().showMessage(
-                f"Удалено пустых папок: {len(removed)}", 8000
+                t("cleanup_removed_status_fmt", "Удалено пустых папок: {count}").format(count=len(removed)), 8000
             )
         if show_report:
             CleanupReportDialog(removed, failed, self).exec()
@@ -140,10 +154,10 @@ class MaintenanceMixin(MixinBase):
         if self._closing:
             return
         if job_id == "compress_thumbs":
-            self.statusBar().showMessage(f"Сжато миниатюр: {result}", 5000)
+            self.statusBar().showMessage(t("compressed_thumbs_status_fmt", "Сжато миниатюр: {count}").format(count=result), 5000)
     def _on_menu_job_failed(self, message: str):
         if not self._closing:
-            QMessageBox.warning(self, "Операция", f"Не удалось выполнить: {message}")  # type: ignore[arg-type]
+            QMessageBox.warning(self, t("operation_title", "Операция"), t("operation_failed_fmt", "Не удалось выполнить: {error}").format(error=message))  # type: ignore[arg-type]
     def _validate_data_dir(self, text: str):
         """Validate the data directory path."""
         path = Path(text.strip()) if text.strip() else None
@@ -152,21 +166,21 @@ class MaintenanceMixin(MixinBase):
         if path:
             if not path.exists():
                 valid = False
-                error_msg = "Папка не существует"
+                error_msg = t("data_dir_missing", "Папка не существует")
             elif not path.is_dir():
                 valid = False
-                error_msg = "Указанный путь не является папкой"
+                error_msg = t("data_dir_not_dir", "Указанный путь не является папкой")
             elif not os.access(path, os.W_OK):
                 valid = False
-                error_msg = "Нет прав на запись в эту папку"
+                error_msg = t("data_dir_no_write", "Нет прав на запись в эту папку")
         else:
             valid = False
-            error_msg = "Путь не может быть пустым"
+            error_msg = t("data_dir_empty", "Путь не может быть пустым")
 
         # Visual feedback
         if valid:
             self._data_dir_edit.setStyleSheet("")
-            self._data_dir_edit.setToolTip("Папка для хранения базы данных и кэша миниатюр")
+            self._data_dir_edit.setToolTip(t("data_dir_tip", "Папка для хранения базы данных и кэша миниатюр"))
         else:
             self._data_dir_edit.setStyleSheet("border: 2px solid #ff4444;")
             self._data_dir_edit.setToolTip(error_msg)
@@ -198,7 +212,7 @@ class MaintenanceMixin(MixinBase):
                 f" &nbsp;·&nbsp; <span style='color:{muted}'>Папок</span> <b>{folder_count:,}</b>"
             )
         except Exception:
-            self._db_info_label.setText("Информация о БД недоступна")
+            self._db_info_label.setText(t("db_info_unavailable", "Информация о БД недоступна"))
     def _update_cache_info_label(self):
         """Update the cache info label with current cache size."""
         try:
@@ -213,12 +227,14 @@ class MaintenanceMixin(MixinBase):
                     size_str = f"{size_mb:.1f} МБ"
                 ram_mb = self.model.thumb_cache.budget_bytes // (1024 * 1024)
                 self._cache_info_label.setText(
-                    f"Текущий размер кэша: {size_str}  ·  в RAM: {ram_mb} МБ"
+                    t("cache_info_fmt", "Текущий размер кэша: {size}  ·  в RAM: {ram} МБ").format(
+                size=size_str, ram=ram_mb
+            )
                 )
             else:
-                self._cache_info_label.setText("Кэш не создан")
+                self._cache_info_label.setText(t("cache_not_created", "Кэш не создан"))
         except Exception:
-            self._cache_info_label.setText("Информация о кэше недоступна")
+            self._cache_info_label.setText(t("cache_info_unavailable", "Информация о кэше недоступна"))
     def _restore_cache_scroll_position(self):
         """Restore the scroll position of the cache tab."""
         if hasattr(self, '_cache_scrollbar') and self._cache_scrollbar:
@@ -232,8 +248,8 @@ class MaintenanceMixin(MixinBase):
         self.settings.setValue("cache/scroll_position", value)
     def _clear_cache(self):
         reply = QMessageBox.question(
-            self, "Очистить кэш",
-            "Удалить все файлы кэша миниатюр? Они будут пересозданы при необходимости.",
+            self, t("clear_cache_title", "Очистить кэш"),
+            t("clear_cache_question", "Удалить все файлы кэша миниатюр? Они будут пересозданы при необходимости."),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -248,14 +264,14 @@ class MaintenanceMixin(MixinBase):
             self.model.thumb_cache.clear()
             self._update_cache_info_label()
             self._request_visible_thumbs()
-            QMessageBox.information(self, "Готово", "Кэш очищен")
+            QMessageBox.information(self, t("done_short", "Готово"), t("cache_cleared_msg", "Кэш очищен"))
         except Exception as exc:
-            QMessageBox.critical(self, "Ошибка", f"Не удалось очистить кэш: {exc}")
+            QMessageBox.critical(self, t("error", "Ошибка"), t("clear_cache_failed_fmt", "Не удалось очистить кэш: {error}").format(error=exc))
     def _confirm_regen_video_previews(self) -> bool:
         answer = QMessageBox.question(
             self,  # type: ignore[arg-type]
-            "Обновить превью видео",
-            "Пересчитать превью всех видео? Старые файлы будут удалены.",
+            t("regen_previews_title", "Обновить превью видео"),
+            t("regen_previews_question", "Пересчитать превью всех видео? Старые файлы будут удалены."),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -291,9 +307,9 @@ class MaintenanceMixin(MixinBase):
         self.model.thumb_cache.clear()
         self._request_visible_thumbs()
         text = (
-            f"Обновление превью отменено, обработано: {done} видео"
+            t("regen_cancelled_fmt", "Обновление превью отменено, обработано: {done} видео").format(done=done)
             if cancelled
-            else f"Пересчитано превью: {done} видео"
+            else t("regen_done_fmt", "Пересчитано превью: {done} видео").format(done=done)
         )
         self.statusBar().showMessage(text, 8000)
     def _thumb_ram_budget(self) -> int:
@@ -313,7 +329,6 @@ class MaintenanceMixin(MixinBase):
             return 0
         max_mb = as_int(self.settings.value("thumbs/cache_max_mb", 500), 500)
         max_bytes = max_mb * 1024 * 1024
-        used = {os.path.basename(t) for t in self.catalog.referenced_thumbs() if t}
         files = []
         total = 0
         try:
@@ -322,28 +337,42 @@ class MaintenanceMixin(MixinBase):
                 if not os.path.isfile(fp):
                     continue
                 st = os.stat(fp)
-                files.append((fp, st.st_size, st.st_mtime, name in used))
+                files.append((fp, st.st_size, st.st_mtime))
                 total += st.st_size
         except OSError:
             return 0
         if total <= max_bytes:
-            self.statusBar().showMessage(f"Кэш миниатюр: {total // (1024*1024)} МБ (лимит {max_mb} МБ)", 5000)
+            self.statusBar().showMessage(
+                t("thumb_cache_status_fmt", "Кэш миниатюр: {used} МБ (лимит {limit} МБ)").format(
+                    used=total // (1024 * 1024), limit=max_mb
+                ), 5000
+            )
             return 0
-        # сортируем по mtime (старые первыми), не трогаем referenced
+        # старые файлы первыми; referenced тоже можно удалить, но тогда нужно
+        # сбросить ссылку в БД, иначе карточка навсегда останется без превью
         files.sort(key=lambda x: x[2])
         removed = 0
-        for fp, size, _mtime, is_used in files:
+        removed_paths: list[str] = []
+        for fp, size, _mtime in files:
             if total <= max_bytes:
                 break
-            if is_used:
-                continue
             try:
                 os.remove(fp)
                 total -= size
                 removed += 1
+                removed_paths.append(fp)
             except OSError:
                 continue
-        self.statusBar().showMessage(f"Удалено {removed} файлов кэша. Осталось {total // (1024*1024)} МБ", 5000)
+        if removed_paths:
+            try:
+                self.catalog.clear_thumb_references(removed_paths)
+            except Exception:
+                logger.debug("clear_thumb_references failed", exc_info=True)
+        self.statusBar().showMessage(
+            t("thumb_cache_removed_fmt", "Удалено {removed} файлов кэша. Осталось {left} МБ").format(
+                removed=removed, left=total // (1024 * 1024)
+            ), 5000
+        )
         return removed
     def _cleanup_orphan_thumbs(self) -> int:
         """Удалить файлы кэша миниатюр, на которые не ссылается база.
@@ -394,6 +423,21 @@ class MaintenanceMixin(MixinBase):
         t = threading.Thread(target=run, daemon=True)
         self._maintenance_threads.append(t)
         t.start()
+    def _populate_search_index_background(self):
+        """Дозаполнить FTS5 для строк, появившихся до миграции/пересоздания индекса."""
+        if getattr(self, "_closing", False):
+            return
+
+        def run():
+            try:
+                self.catalog.populate_fts()
+            except Exception:
+                logger.debug("FTS backfill failed", exc_info=True)
+
+        t = threading.Thread(target=run, name="fts-backfill", daemon=True)
+        self._maintenance_threads.append(t)
+        t.start()
+
     def _cleanup_features_background(self):
         """Ограничить кэш ORB-признаков по размеру и возрасту."""
         from app.features import prune_feature_cache
@@ -436,7 +480,7 @@ class MaintenanceMixin(MixinBase):
         all_checked = all(cb.isChecked() for cb in checks)
         btn.setText("Снять выделение" if all_checked else "Выделить всё")
     def _on_orphan_thumbs_removed(self, count: int):
-        self.statusBar().showMessage(f"Удалено сиротских миниатюр: {count}", 5000)
+        self.statusBar().showMessage(t("orphan_thumbs_removed_fmt", "Удалено сиротских миниатюр: {count}").format(count=count), 5000)
     def _reset_duplicates_cache(self):
         reply = QMessageBox.question(
             self, "Сбросить кэш дубликатов",

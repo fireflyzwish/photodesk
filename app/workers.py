@@ -9,7 +9,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal, Slot
 
+from app.i18n import t
 from app.imaging import is_supported, process_image
+from app.paths import _is_under
 from app.paths import _norm as _db_norm
 
 logger = logging.getLogger(__name__)
@@ -173,11 +175,14 @@ class Worker(QObject):
         if not os.path.isdir(root):
             with self._cancel_lock:
                 self._active_scans.discard(root)
-            self.progress.emit(f"Папка недоступна, пропуск: {root}")
+            self.progress.emit(t("progress_folder_unavailable_fmt", "Папка недоступна, пропуск: {root}").format(root=root))
             self.folderScanned.emit(root, {})
             return
 
-        self.progress.emit(f"{'Полное с' if full else 'С'}канирование: {root}")
+        self.progress.emit(
+            t("scanning_full_fmt", "Полное сканирование: {root}").format(root=root)
+            if full else t("scanning_fast_fmt", "Сканирование: {root}").format(root=root)
+        )
         state: dict = {}
         children: dict = {}
         cnorm = _db_norm if cat is not None else os.path.normpath  # тот же вид путей, что в БД
@@ -187,6 +192,9 @@ class Worker(QObject):
 
         counts: dict[str, int] = {}
         new_state: list[tuple[str, int]] = []
+        # Недоступные/пропавшие во время обхода папки нельзя считать удалёнными:
+        # иначе prune_missing_folders снесёт их фото из каталога при ошибке прав.
+        unreadable: list[str] = []
         total_new = total_upd = total_rem = 0
         visited = skipped = 0
         stack = [root]
@@ -218,7 +226,8 @@ class Worker(QObject):
                 try:
                     dir_mtime = os.stat(dirpath).st_mtime_ns
                 except OSError:
-                    continue  # папка исчезла
+                    unreadable.append(cnorm(folder))
+                    continue  # папка исчезла/недоступна
                 key = cnorm(folder)
                 visited += 1
 
@@ -255,7 +264,8 @@ class Worker(QObject):
                                     }
                                 )
                     except OSError:
-                        continue  # нет доступа — как раньше, папка пропускается
+                        unreadable.append(cnorm(folder))
+                        continue  # нет доступа — сохраняем прежние записи поддерева
                     counts[folder] = len(photos)
                     if cat is not None:
                         a, u, r = cat.sync_folder(folder, photos)
@@ -270,8 +280,13 @@ class Worker(QObject):
                 if visited % 200 == 0:
                     self.foldersScanned.emit(root, visited)
                     self.progress.emit(
-                        f"Сканирование: {folder}  ·  папок: {visited}"
-                        + (f" (без изменений: {skipped})" if skipped else "")
+                        t("scanning_progress_fmt", "Сканирование: {folder}  ·  папок: {visited}").format(
+                            folder=folder, visited=visited
+                        )
+                        + (
+                            t("scanning_unchanged_fmt", " (без изменений: {skipped})").format(skipped=skipped)
+                            if skipped else ""
+                        )
                     )
                 # Инкрементальное сохранение маркеров скана: при сбое или отмене
                 # обработанные папки уже записаны и sync_folder, и в folder_scan —
@@ -281,6 +296,13 @@ class Worker(QObject):
                     new_state.clear()
             counts.setdefault(root, 0)
             if cat is not None:
+                if unreadable:
+                    try:
+                        for f in cat.get_folders():
+                            if any(_is_under(f["path"], u) for u in unreadable):
+                                counts.setdefault(f["path"], int(f["photo_count"] or 0))
+                    except Exception:
+                        logger.warning("не удалось сохранить недоступные папки при скане", exc_info=True)
                 cat.save_folder_scan(new_state)
                 cat.prune_missing_folders(root, counts)
         finally:
@@ -296,11 +318,12 @@ class Worker(QObject):
             self.foldersScanned.emit(root, visited)
             if cat is not None and total_new + total_upd + total_rem:
                 self.progress.emit(
-                    f"Готово: +{total_new} новых, изменено {total_upd}, "
-                    f"удалено {total_rem}"
+                    t("scan_summary_fmt", "Готово: +{added} новых, изменено {updated}, удалено {removed}").format(
+                        added=total_new, updated=total_upd, removed=total_rem
+                    )
                 )
             else:
-                self.progress.emit("Готово")
+                self.progress.emit(t("done_short", "Готово"))
 
     @Slot(str)
     @Slot(str, bool)
@@ -309,7 +332,7 @@ class Worker(QObject):
         if self._shutdown:
             # приложение закрывается — не читаем диск и не трогаем БД
             return
-        self.progress.emit(f"Чтение папки: {folder}")
+        self.progress.emit(t("reading_folder_fmt", "Чтение папки: {folder}").format(folder=folder))
         photos: list[dict] = []
         try:
             # with-форма закрывает дескриптор итератора (важно на Windows).
@@ -333,7 +356,11 @@ class Worker(QObject):
             # Перечисление не завершилось (сетка отключилась, нет прав).
             # Пустой photos здесь означал бы «все файлы удалены» и вызвал
             # remove_missing_photos() — массовую потерю записей каталога.
-            self.progress.emit(f"Папка недоступна, каталог не изменён: {folder} ({exc})")
+            self.progress.emit(
+                t("folder_unavailable_unchanged_fmt", "Папка недоступна, каталог не изменён: {folder} ({error})").format(
+                    folder=folder, error=exc
+                )
+            )
             return
         photos.sort(key=lambda p: p["name"].lower())
         # запись в каталог — здесь, в фоновом потоке; UI-поток получает готовый список
@@ -345,7 +372,7 @@ class Worker(QObject):
             except Exception:
                 logger.warning("catalog update failed for %s", folder, exc_info=True)
         self.photosScanned.emit(folder, photos)
-        self.progress.emit("Готово")
+        self.progress.emit(t("done_short", "Готово"))
 
     @Slot(str, str, int)
     @Slot(str, str, int, int)
@@ -421,9 +448,9 @@ class Worker(QObject):
         from PIL import Image
         cap = cv2.VideoCapture(src)
         try:
-            fps = cap.get(cv2.CAP_PROP_FPS) or 0
-            frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
-            duration = int(frames / fps) if fps > 0 else 0
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 0)
+            frames = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            duration = max(0, int(frames / fps)) if fps > 0 and frames > 0 else 0
             # кадр на заданном проценте длительности (по умолчанию 10%); 0 — первый кадр.
             # При 100% берём последний кадр (индекс frames - 1).
             if frames > 0 and preview_pct > 0:
@@ -444,6 +471,7 @@ class Worker(QObject):
             raise RuntimeError("no frame")
         frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         h, w = frame.shape[:2]
+        orig_w, orig_h = w, h
         im = Image.fromarray(frame)
         im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
         os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
@@ -464,8 +492,10 @@ class Worker(QObject):
                     os.remove(tmp)
                 except OSError:
                     pass
-        # В БД уходит размер именно миниатюры, а не исходного кадра
-        return im.size[0], im.size[1], duration
+        # В БД уходит разрешение исходного видео (как у process_image для
+        # фото), а не размер уменьшенной миниатюры — иначе карточка/свойства
+        # показывали бы 256×144 вместо реального кадра.
+        return orig_w, orig_h, duration
 
     @staticmethod
     def _document_thumb(src, dest, max_side):
@@ -501,21 +531,6 @@ class Worker(QObject):
                 except OSError:
                     pass
         return max_side, max_side
-
-    @Slot(str, str)
-    def makeSprite(self, src: str, dest: str):
-        # Раньше метод был staticmethod с лишним параметром self: при вызове
-        # (a, b) в self попадал путь, и любые обращения к progress падали.
-        try:
-            from app.video_sprites import generate_sprite
-
-            ok = generate_sprite(src, dest)
-            if ok:
-                self.progress.emit(f"Sprite готов: {src}")
-            else:
-                self.progress.emit(f"Sprite не создан: {src}")
-        except Exception:
-            logger.warning("sprite failed: %s", src, exc_info=True)
 
     @staticmethod
     def _safe_emit(signal, *args):

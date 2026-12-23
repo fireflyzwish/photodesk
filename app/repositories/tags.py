@@ -194,9 +194,9 @@ class TagRepositoryMixin(CatalogBase):
         if sort == "name":
             order = f"p.name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
         elif sort == "date":
-            order = f"p.mtime {'ASC' if reverse else 'DESC'}, p.name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
+            order = f"p.mtime {'DESC' if reverse else 'ASC'}, p.name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
         elif sort == "size":
-            order = f"p.size {'ASC' if reverse else 'DESC'}, p.name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
+            order = f"p.size {'DESC' if reverse else 'ASC'}, p.name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
         else:
             order = "p.name COLLATE NOCASE ASC"
         where = "pt.tag = ? COLLATE NOCASE"
@@ -233,9 +233,9 @@ class TagRepositoryMixin(CatalogBase):
         if sort == "name":
             order = f"p.name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
         elif sort == "date":
-            order = f"p.mtime {'ASC' if reverse else 'DESC'}, p.name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
+            order = f"p.mtime {'DESC' if reverse else 'ASC'}, p.name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
         elif sort == "size":
-            order = f"p.size {'ASC' if reverse else 'DESC'}, p.name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
+            order = f"p.size {'DESC' if reverse else 'ASC'}, p.name COLLATE NOCASE {'DESC' if reverse else 'ASC'}"
         else:
             order = "p.name COLLATE NOCASE ASC"
         where = "EXISTS(SELECT 1 FROM photo_tags pt WHERE pt.path = p.path)"

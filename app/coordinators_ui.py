@@ -484,6 +484,9 @@ class MainWindowUIMixin(MixinBase):
         else:
             self._panel_title.setText(t('ui_38ee4ea3f9e8', "Папки"))
         if mode in ("rating", "tag"):
+            self._search_text = ""
+            self._search_ctrl.cancel()
+            self._clear_search_field()
             self._rebuild_tree()
             if mode == "rating":
                 self._lib_ctrl.load_rated(None, self._sort, self._sort_desc)

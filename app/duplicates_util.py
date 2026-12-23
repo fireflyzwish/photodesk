@@ -146,22 +146,51 @@ def cluster_verified_pairs(verified_pairs: list[tuple[str, str, float, dict]]) -
                     seen.add(w)
                     stack.append(w)
 
-        # Разрезаем компонент на компактные кластеры вокруг эталонов:
-        # полный BFS давал бы один «дубликат» на 97 тыс. файлов.
+        # Разрезаем компонент на компактные кластеры не больше MAX_GROUP_SIZE,
+        # сохраняя всех участников. Обход в ширину от самого связного эталона
+        # даёт связные куски (в длинной цепочке A~B~C~D не склеиваем далёкие
+        # вершины, но и не теряем хвосты). «Осиротевшие» вершины (у которых
+        # все соседи уже разошлись по предыдущим кускам) добираются в группы
+        # по степени/оценке, чтобы ни одно фото компонента не пропало.
         unassigned = set(comp)
         while unassigned:
-            center = max(
+            start = max(
                 unassigned,
-                key=lambda v: sum(1 for w in adj[v] if w in unassigned),
+                key=lambda v: (
+                    sum(1 for w in adj[v] if w in unassigned),
+                    sum(adj[v][w] for w in adj[v] if w in unassigned),
+                    v,
+                ),
             )
-            ranked = sorted(
-                (w for w in unassigned if w != center),
-                key=lambda w: adj[center].get(w, 0.0),
-                reverse=True,
-            )
-            members = [center] + ranked[:MAX_GROUP_SIZE - 1]
-            groups.append(members)
-            unassigned.difference_update(members)
+            group = [start]
+            unassigned.remove(start)
+            while len(group) < MAX_GROUP_SIZE and unassigned:
+                frontier = {
+                    w for v in group for w in adj[v]
+                    if w in unassigned
+                }
+                if frontier:
+                    nxt = max(
+                        frontier,
+                        key=lambda w: (
+                            max(adj[w].get(v, 0.0) for v in group),
+                            sum(adj[w].get(v, 0.0) for v in group),
+                            w,
+                        ),
+                    )
+                else:
+                    # связная часть компонента уже в группе; остались
+                    # вершины, связанные с ней только через занятых соседей
+                    nxt = max(
+                        unassigned,
+                        key=lambda w: (
+                            len(adj[w] & unassigned),
+                            w,
+                        ),
+                    )
+                group.append(nxt)
+                unassigned.remove(nxt)
+            groups.append(group)
 
     # Фильтруем группы с 1 участником (не дубликаты)
     groups = [g for g in groups if len(g) >= 2]

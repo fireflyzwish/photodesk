@@ -87,8 +87,12 @@ class RootRepositoryMixin(CatalogBase):
                 ("folders", "parent"),
                 ("folder_scan", "path"),
                 ("photo_tags", "path"),
+                ("photo_ratings", "path"),
+                ("ml_errors", "path"),
                 ("roots", "path"),
                 ("sim.file_hashes", "path"),
+                ("sim.photo_semantic", "path"),
+                ("sim.photo_embeddings", "path"),
                 ("corrupted_files", "path"),
             ]
             for table, col in replacements:
@@ -128,8 +132,19 @@ class RootRepositoryMixin(CatalogBase):
                 "AND substr(path, ? + 1, 1) IN ('/', '\\')))"
             )
             params = (root, len(root), root, len(root))
+        # Зависимые от пути таблицы не имеют FK на photos — чистим явно,
+        # иначе после «Убрать из базы» остаются оценки, semantic/ML-векторы
+        # и ошибки индексации, которые «воскресают» при повторном добавлении.
+        for table in (
+            "photo_ratings",
+            "ml_errors",
+            "corrupted_files",
+            "sim.file_hashes",
+            "sim.photo_semantic",
+            "sim.photo_embeddings",
+        ):
+            conn.execute(f"DELETE FROM {table} WHERE {cond}", params)
         conn.execute(f"DELETE FROM photos WHERE {cond}", params)
-        conn.execute(f"DELETE FROM sim.file_hashes WHERE {cond}", params)
         conn.execute(f"DELETE FROM folders WHERE {cond}", params)
         conn.execute(f"DELETE FROM folder_scan WHERE {cond}", params)
         conn.commit()

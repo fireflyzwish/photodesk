@@ -481,7 +481,7 @@ def open_settings(host) -> None:
             "tip_scan_interval": "Интервал между автоматическими сканами в минутах.",
             "tip_auto_optimize": "Периодически оптимизировать базу данных (VACUUM) для скорости работы.",
             "tip_hash": "Фоновое вычисление SHA-256 и dHash для поиска точных копий.",
-            "tip_hash_only_new": "Пересчитывать хеши только для новых или изменённых файлов.",
+            "tip_hash_only_new": "Пересчитывать хеши только для новых или изменённых файлов. Снимите галочку, чтобы при нажатии OK пересчитать хеши всех файлов заново.",
             "tip_algorithm": "HNSW — быстрый и рекомендуемый алгоритм; LSH работает без дополнительных зависимостей.",
             "tip_features": "Признаки поиска похожих: OpenCV-дескриптор или DINOv2-эмбеддинги.",
             "tip_dup_view": "Обычный просмотр или сравнение с эталоном рядом.",
@@ -568,7 +568,12 @@ def open_settings(host) -> None:
         host._apply_scan_settings()
         if host._hash_chk.isChecked() != host._hash_enabled():
             host._on_hash_toggled(host._hash_chk.isChecked())
-        host.settings.setValue("hash/rebuild_only_new", host._hash_rebuild_new_cb.isChecked())
+        rebuild_only_new = host._hash_rebuild_new_cb.isChecked()
+        # Флажок — разовое действие: снятая галочка означает «перехешировать
+        # всё сейчас»; после полного прохода режим снова инкрементальный.
+        host.settings.setValue("hash/rebuild_only_new", True)
+        if not rebuild_only_new and host._hash_enabled():
+            host._rehash_all()
         host.settings.setValue("duplicates/embedding_space", space_combo.currentData())
         host.settings.setValue("duplicates/search_backend", backend_combo.currentData())
         host.settings.setValue("duplicates/knn_k", knn_spin.value())
@@ -610,9 +615,13 @@ def open_settings(host) -> None:
         host.settings.setValue("cache/video", host._cache_video_cb.isChecked())
         host.settings.setValue("cache/images", host._cache_images_cb.isChecked())
         host.settings.setValue("features/max_size_gb", features_size_spin.value())
-        host.settings.setValue("ml/enabled", ml_enabled_cb.isChecked())
+        old_ml_enabled = as_bool(host.settings.value("ml/enabled", True), True)
+        new_ml_enabled = ml_enabled_cb.isChecked()
+        host.settings.setValue("ml/enabled", new_ml_enabled)
         host.settings.setValue("ml/batch_size", ml_batch_spin.value())
         host.settings.setValue("ml/threads", ml_threads_spin.value())
+        if new_ml_enabled != old_ml_enabled and hasattr(host, "_apply_ml_enabled"):
+            host._apply_ml_enabled(new_ml_enabled)
 
         # типы файлов: применяем локальную копию только при OK
         if hasattr(host, "_ft_enabled_temp"):

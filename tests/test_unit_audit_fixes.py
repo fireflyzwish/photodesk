@@ -27,7 +27,6 @@ from app.imaging import write_xmp_sidecar  # noqa: E402
 from app.library_loader import LibraryLoader  # noqa: E402
 from app.main_window import MainWindow  # noqa: E402
 from app.paths import _is_under  # noqa: E402
-from app.storage_backend import LocalStorageBackend  # noqa: E402
 from app.thumbnail_cache import ThumbnailManager  # noqa: E402
 
 
@@ -74,13 +73,6 @@ def test_cluster_keeps_every_member_of_component(tmp_path):
     groups = ctrl._cluster(pairs, [], SearchConfig())
     assert len(groups) == 1
     assert set(groups[0]) == {"A", "B", "C", "D"}
-
-
-def test_storage_backend_rejects_absolute_and_relative_escape(tmp_path):
-    backend = LocalStorageBackend(str(tmp_path / "store"))
-    for key in ("../escape.txt", "/etc/passwd", "a/../../escape"):
-        with pytest.raises(ValueError):
-            backend._path(key)
 
 
 def test_xmp_orientation_written_as_tiff_enum(tmp_path):

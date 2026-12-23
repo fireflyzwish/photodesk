@@ -239,11 +239,13 @@ class FolderRepositoryMixin(CatalogBase):
         for i in range(0, len(doomed), 500):
             chunk = doomed[i : i + 500]
             marks = ",".join("?" for _ in chunk)
-            conn.execute(
-                f"DELETE FROM sim.file_hashes WHERE path IN "
-                f"(SELECT path FROM photos WHERE folder IN ({marks}))",
-                chunk,
-            )
+            photo_paths = [
+                r["path"] for r in conn.execute(
+                    f"SELECT path FROM photos WHERE folder IN ({marks})", chunk
+                )
+            ]
+            if photo_paths:
+                self._delete_photo_dependents(conn, photo_paths)
             conn.execute(f"DELETE FROM photos WHERE folder IN ({marks})", chunk)
         conn.executemany("DELETE FROM folders WHERE path=?", [(p,) for p in doomed])
         conn.executemany("DELETE FROM folder_scan WHERE path=?", [(p,) for p in doomed])

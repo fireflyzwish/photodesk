@@ -6,6 +6,7 @@ import os
 
 from PySide6.QtCore import QObject, Signal
 
+from app.i18n import t
 from app.library_loader import LibraryLoader
 
 
@@ -39,7 +40,7 @@ class LibraryController(QObject):
         self.current_tag = ""
         self.all_tags_view = False
         self.search_text = ""
-        self.titleChanged.emit("Все фото")
+        self.titleChanged.emit(t("all_photos", "Все фото"))
         thread = self.loader.load_overview(sort, desc, min_rating)
         if thread is None:  # загрузчик закрыт (выход из приложения)
             return None
@@ -57,7 +58,7 @@ class LibraryController(QObject):
     def load_rated(self, folder, sort, desc, min_rating: int = 0):
         self._token += 1
         token = self._token
-        title = "Оценённые фото"
+        title = t("rated_photos", "Оценённые фото")
         self.titleChanged.emit(title)
         thread = self.loader.load_rated(folder, sort, desc, min_rating)
         if thread is None:
@@ -77,7 +78,7 @@ class LibraryController(QObject):
     def load_tagged(self, folder, sort, desc, min_rating: int = 0):
         self._token += 1
         token = self._token
-        title = "Папки с тегами"
+        title = t("tagged_folders", "Папки с тегами")
         self.titleChanged.emit(title)
         thread = self.loader.load_tagged(folder, sort, desc, min_rating)
         if thread is None:
@@ -137,7 +138,7 @@ class LibraryController(QObject):
         self.search_text = ""
         self.all_tags_view = all_tags
         self._sort, self._sort_desc = sort, desc
-        title = f"Тег: {tag}" if tag else "Все теги"
+        title = t("tag_title_fmt", "Тег: {tag}").format(tag=tag) if tag else t("all_tags", "Все теги")
         self.titleChanged.emit(title)
         thread = self.loader.load_tag(tag, sort, desc, all_tags, min_rating)
         if thread is None:  # загрузчик закрыт (выход из приложения)

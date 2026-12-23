@@ -66,6 +66,25 @@ class DuplicateSearchVerifyMixin(MixinBase):
         from app.features import default_features_dir
 
         store = FeatureStore(default_features_dir(self.catalog, self.thumbs_dir))
+        meta_cache: dict[str, tuple[int, int]] = {}
+
+        def photo_meta(path: str) -> tuple[int, int]:
+            """(size, mtime) файла — ключ дискового кэша ORB-признаков.
+
+            Раньше сюда передавались 0/0: кэш не инвалидировался после правки
+            файла и дублировал .npz для той же картинки.
+            """
+            if path not in meta_cache:
+                try:
+                    row = self.catalog.get_photo(path) if hasattr(self.catalog, "get_photo") else None
+                except Exception:
+                    logger.debug("photo meta read failed: %s", path, exc_info=True)
+                    row = None
+                if row:
+                    meta_cache[path] = (int(row.get("size") or 0), int(row.get("mtime") or 0))
+                else:
+                    meta_cache[path] = (0, 0)
+            return meta_cache[path]
 
         for a, b, sim in semantic_pairs:
             self._pause.wait()
@@ -117,7 +136,9 @@ class DuplicateSearchVerifyMixin(MixinBase):
 
             # ORB + RANSAC верификация
             try:
-                if not store.prepare(a, 0, 0) or not store.prepare(b, 0, 0):
+                sa, ma = photo_meta(a)
+                sb, mb = photo_meta(b)
+                if not store.prepare(a, sa, ma) or not store.prepare(b, sb, mb):
                     # Не удалось подготовить признаки — полагаемся на семантику + IoU
                     if final_score >= config.semantic_threshold:
                         verified.append((a, b, final_score, meta))

@@ -48,7 +48,6 @@ python tools/download_model.py
 python main.py
 ```
 
-`requirements-ml.txt` is only needed for the experimental SigLIP content path.
 PhotoDesk's DINOv2 duplicate search uses ONNX Runtime from `requirements.txt`.
 
 For the fastest source run use `./run.sh`: it sets
@@ -142,7 +141,7 @@ a reliable substitute. The Windows exe bundles the DINOv2 model too.
 - `app/catalog.py` — `Catalog` facade over repository mixins (`app/repositories/`).
 - `app/paths.py` — canonical path helpers (`_norm`, `_is_under`, `_like_prefix`).
 - `app/scan_controller.py` — background scan scheduling.
-- `app/duplicates_controller.py` + `app/duplicates_presenter.py` — duplicate search logic and rendering.
+- `app/duplicate_search.py` + `app/duplicates_presenter.py` — duplicate search logic and rendering.
 - `app/views/video_player.py` — reusable video playback component.
 - `app/models.py` — `PhotoListModel` with LRU thumbnail cache (150 MB).
 - `app/workers.py` — background scanning and thumbnail generation.

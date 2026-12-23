@@ -322,6 +322,14 @@ class TagPanel(QWidget):
         item = self.tree.itemAt(pos)
         if item is None:
             return
+        # ПКМ по невыделенному тегу должен действовать на него, а не на
+        # оставшийся выделенным другой тег.
+        if not item.isSelected():
+            self.tree.blockSignals(True)
+            self.tree.clearSelection()
+            item.setSelected(True)
+            self.tree.setCurrentItem(item)
+            self.tree.blockSignals(False)
         # выделенные теги (без пункта «Все теги»)
         selected_tags = [
             (it.data(0, Qt.ItemDataRole.UserRole) or "")

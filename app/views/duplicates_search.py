@@ -28,7 +28,9 @@ class DuplicatesSearchMixin:
             self._group_lbl.setText(t('ui_579666be632b', "Файлы выбранной группы"))
             self._group_lbl.setToolTip("")
 
-        def _start_worker(self, target, *args, text: str = "Подготовка…"):
+        def _start_worker(self, target, *args, text: str | None = None):
+            if text is None:
+                text = t("preparing", "Подготовка…")
             self._begin_work(text)
             self._thread = _BackgroundThread(target, args)
             self._thread.start()
@@ -75,7 +77,11 @@ class DuplicatesSearchMixin:
             # реальной оценке. Так «83 %» означает именно 83+ %, а не «ищем всё,
             # а потом показываем то, что прошло по другой шкале».
             search_pct = as_int(settings().value("duplicates/search_threshold_pct", 70), 70)
-            search_bits = max(0, min(SIMILAR_MAX_THRESHOLD, round(64 * (1 - search_pct / 100.0))))
+            settings_bits = max(0, min(SIMILAR_MAX_THRESHOLD, round(64 * (1 - search_pct / 100.0))))
+            # Если пользователь сдвинул ползунок влево (мягче настроенного
+            # порога), поиск обязан искать до этого более мягкого порога;
+            # более строгий ползунок просто отфильтрует уже найденное.
+            search_bits = max(settings_bits, int(self._threshold))
             self._search_threshold = search_bits
             semantic_threshold = semantic_threshold_from_similarity(similarity_pct(search_bits))
 
@@ -90,8 +96,7 @@ class DuplicatesSearchMixin:
             )
 
             self._begin_work(
-                "Выполняется поиск дубликатов…\n"
-                "Прогресс и управление задачей — в «Очереди задач»."
+                t("duplicates_search_running", "Выполняется поиск дубликатов…\nПрогресс и управление задачей — в «Очереди задач».")
             )
             # очистить прошлые группы: во время поиска не должно быть старых строк
             self._rebuild_groups()
@@ -147,15 +152,14 @@ class DuplicatesSearchMixin:
             if not cancelled or self.exact_groups or self.similar_groups:
                 self._save_cache(force=not cancelled)
             self._update_delete_btn()
-            note = "Поиск прерван" if cancelled else "Готово"
+            note = t("search_cancelled", "Поиск прерван") if cancelled else t("done_short", "Готово")
             ctrl = self._new_ctrl
             if ctrl is not None and getattr(ctrl, "_lazy_semantic", False):
                 # Пользователь должен понимать, почему «похожие» стали строже
                 # на большой библиотеке, и знать, как получить мягкий порог.
-                note += (
-                    " · Большая библиотека: порог «похожих» автоматически "
-                    "ужесточён до 0.95 (иначе пар было бы миллиарды). "
-                    "Для мягкого порога выберите конкретную папку."
+                note += t(
+                    "lazy_semantic_note",
+                    " · Большая библиотека: порог «похожих» автоматически ужесточён до 0.95 (иначе пар было бы миллиарды). Для мягкого порога выберите конкретную папку.",
                 )
             self._hash_note_lbl.setText(note)
             self._hash_note_lbl.setVisible(True)

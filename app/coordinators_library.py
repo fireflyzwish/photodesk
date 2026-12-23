@@ -52,9 +52,10 @@ class LibraryStateMixin(MixinBase):
         self._all_tags_view = False
         self._search_text = ""
         self._search_ctrl.cancel()
+        self._clear_search_field()
         self._clear_tree_selection()
         self.tag_panel.selectTagSilently("")
-        self._panel_title.setText("Все фото")
+        self._panel_title.setText(t("all_photos", "Все фото"))
         self.stack.setCurrentWidget(self.grid)
         self.stats_bar.show()
         self._update_scan_indicator()
@@ -69,6 +70,13 @@ class LibraryStateMixin(MixinBase):
             self.search.clear()
             self.search.blockSignals(False)
         self._load_overview()
+    def _clear_search_field(self):
+        search = getattr(self, "search", None)
+        if search is not None and search.text():
+            search.blockSignals(True)
+            search.clear()
+            search.blockSignals(False)
+
     def _clear_tree_selection(self):
         self.tree.clearSelection()
         self.tree.setCurrentIndex(QModelIndex())
@@ -126,6 +134,7 @@ class LibraryStateMixin(MixinBase):
         self._current_tag = ""
         self._all_tags_view = False
         self._search_text = ""
+        self._clear_search_field()
         self.tag_panel.selectTagSilently("")
         self._panel_title.setText(os.path.basename(os.path.normpath(path)) or path)
         self.stack.setCurrentWidget(self.grid)
@@ -157,18 +166,15 @@ class LibraryStateMixin(MixinBase):
         self._current_tag = tag
         self._current_folder = None
         self._search_text = ""
-        if hasattr(self, "search") and self.search.text():
-            self.search.blockSignals(True)
-            self.search.clear()
-            self.search.blockSignals(False)
+        self._clear_search_field()
         if tag:
             self._all_tags_view = False
-            title = f"Тег: {tag}"
-            self.statusBar().showMessage(f"Тег: {tag}", 5000)
+            title = t("tag_title_fmt", "Тег: {tag}").format(tag=tag)
+            self.statusBar().showMessage(title, 5000)
         else:
             self._all_tags_view = True
-            title = "Все теги"
-            self.statusBar().showMessage("Все теги: только помеченные фото", 5000)
+            title = t("all_tags", "Все теги")
+            self.statusBar().showMessage(t("all_tags_hint", "Все теги: только помеченные фото"), 5000)
         self._panel_title.setText(title)
         self.stack.setCurrentWidget(self.grid)
         self.stats_bar.show()
@@ -210,7 +216,7 @@ class LibraryStateMixin(MixinBase):
         self._all_tags_view = False
         self.tag_panel.selectTagSilently("")
         self._clear_tree_selection()
-        self._panel_title.setText(f"Поиск: {text}")
+        self._panel_title.setText(t("search_title_fmt", "Поиск: {text}").format(text=text))
         self.stack.setCurrentWidget(self.grid)
         self.stats_bar.show()
         self._search_ctrl.schedule(text, self._sort, self._sort_desc, self._min_rating)
@@ -261,14 +267,14 @@ class LibraryStateMixin(MixinBase):
         paths = self._selected_photo_paths()
         if not paths:
             self.statusBar().showMessage(
-                "Выделите фото, чтобы поставить оценку", 5000
+                t("select_photos_to_rate", "Выделите фото, чтобы поставить оценку"), 5000
             )
             return
         for path in paths:
             self.catalog.set_rating(path, stars)
         self._refresh_current_view()
-        label = "без оценки" if not stars else f"{stars} из 10"
-        self.statusBar().showMessage(f"Оценка: {label}", 5000)
+        label = t("prop_no_rating", "без оценки") if not stars else t("rating_of_10", "{stars} из 10").format(stars=stars)
+        self.statusBar().showMessage(t("rating_status_fmt", "Оценка: {label}").format(label=label), 5000)
 
     def _set_thumb_size(self, key: str, refresh: bool = True):
         if key not in ("small", "medium", "large", "huge"):

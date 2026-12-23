@@ -142,7 +142,8 @@ class LibraryLoader(QObject):
             # subtree: выбор корня в дереве показывает и оценённые фото из
             # вложенных папок (счётчик в дереве считает всё поддерево)
             return self.catalog.photos_with_ratings(
-                folder, min_rating=min_rating, subtree=True
+                folder, min_rating=min_rating, subtree=True,
+                sort=sort, reverse=desc,
             )
         return self._start("rated", fn)
 

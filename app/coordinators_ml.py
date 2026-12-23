@@ -23,6 +23,19 @@ class MLCoordinatorMixin(MixinBase):
         if as_bool(settings().value("ml/enabled", True), True):
             QTimer.singleShot(8000, self._start_ml_index)
 
+    def _apply_ml_enabled(self, enabled: bool):
+        """Применить переключатель «Индексировать все фото через DINOv2» без рестарта."""
+        if getattr(self, "_closing", False):
+            return
+        indexer = getattr(self, "_ml_indexer", None)
+        if indexer is None:
+            return
+        if enabled:
+            if not indexer.running:
+                self._start_ml_index()
+        elif indexer.running:
+            indexer.stop()
+
     def _start_ml_index(self):
         if getattr(self, "_closing", False):
             return

@@ -57,9 +57,13 @@ class RatingRepositoryMixin:
         return out
 
     def photos_with_ratings(
-        self, folder: str | None = None, min_rating: int = 0, subtree: bool = False
+        self, folder: str | None = None, min_rating: int = 0, subtree: bool = False,
+        sort: str | None = None, reverse: bool = False,
     ) -> list[dict]:
-        """Оценённые фото, сначала с высокой оценкой. min_rating — порог «не ниже».
+        """Оценённые фото. min_rating — порог «не ниже».
+
+        Без ``sort`` сохраняет историческое поведение (сначала с высокой оценкой)
+        для совместимости API; UI передаёт выбранную пользователем сортировку.
 
         По умолчанию folder — точное совпадение (как раньше). subtree=True
         включает фото из всех вложенных папок: корень без собственных фото
@@ -82,10 +86,26 @@ class RatingRepositoryMixin:
             if rating > 0:
                 where += (" AND " if where else "WHERE ") + "photo_ratings.stars >= ?"
                 params.append(rating)
+            if sort is None:
+                order = "photo_ratings.stars DESC, photos.name COLLATE NOCASE ASC"
+            elif sort == "date":
+                order = (
+                    f"photos.mtime {'DESC' if reverse else 'ASC'}, "
+                    f"photos.name COLLATE NOCASE {'DESC' if reverse else 'ASC'}, photos.path"
+                )
+            elif sort == "size":
+                order = (
+                    f"photos.size {'DESC' if reverse else 'ASC'}, "
+                    f"photos.name COLLATE NOCASE {'DESC' if reverse else 'ASC'}, photos.path"
+                )
+            else:
+                order = (
+                    f"photos.name COLLATE NOCASE {'DESC' if reverse else 'ASC'}, photos.path"
+                )
             rows = conn.execute(
                 "SELECT photos.*, photo_ratings.stars AS rating FROM photos "
                 "JOIN photo_ratings ON photo_ratings.path=photos.path "
-                f"{where} ORDER BY photo_ratings.stars DESC, photos.name COLLATE NOCASE ASC",
+                f"{where} ORDER BY {order}",
                 tuple(params),
             ).fetchall()
             return [dict(r) for r in rows]

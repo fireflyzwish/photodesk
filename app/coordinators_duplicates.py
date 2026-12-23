@@ -44,6 +44,16 @@ class DuplicatesCoordinatorMixin(MixinBase):
             page.set_thumb_size(self._thumb_size_key)
             self._dup_page = page
             self.pages.addWidget(page)
+        # Папка могла смениться после первого открытия страницы — иначе
+        # область «Папка: …» и поиск по ней оставались бы от старого захода.
+        self._dup_page.set_current_folder(self._current_folder)
+        try:
+            from app.config import settings as get_settings
+            mode = str(get_settings().value("duplicates/view_mode", "normal"))
+            if mode in ("normal", "compare"):
+                self._dup_page._viewer.set_view_mode(mode)
+        except Exception:
+            logger.debug("duplicates view mode apply failed", exc_info=True)
         if self.pages.currentWidget() is not self._dup_page:
             self._page_before_dup = self.pages.currentWidget()
         self.pages.setCurrentWidget(self._dup_page)
@@ -69,9 +79,14 @@ class DuplicatesCoordinatorMixin(MixinBase):
     def _on_duplicates_deleted(self, paths: list[str]):
         """После удаления дубликатов: убрать пустые папки и обновить ленту."""
         paths = [p for p in (paths or []) if p]
-        self.catalog.delete_embeddings(paths)
-        for p in paths:
-            self.catalog.remove_photo(p)
+        # remove_photos сам чистит рейтинги/хеши/semantic/embeddings и
+        # пересчитывает счётчики; повторный remove_photo здесь уводил
+        # photo_count папок в минус.
+        if paths:
+            try:
+                self.catalog.remove_photos(paths)
+            except Exception:
+                logger.debug("duplicates delete cleanup failed", exc_info=True)
         roots = [r["path"] for r in self.catalog.list_roots()]
         sources = sorted({os.path.dirname(os.path.normpath(p)) for p in paths})
         removed, _failed = (

@@ -1,13 +1,12 @@
-"""Версионированные признаки внешних моделей (SigLIP 2 и др.).
+"""Версионированные векторные признаки внешних моделей (DINOv2 и др.).
 
 Отдельная таблица в similarity.db: одна строка на (путь, пространство,
-модель, версия). БLOB — float32, dim хранится явно (в старом photo_semantic
+модель, версия). BLOB — float32, dim хранится явно (в старом photo_semantic
 размерность была захардкожена 424 при реальном векторе 232).
 """
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable
 
 import numpy as np
@@ -18,19 +17,18 @@ from app.repositories.base import CatalogBase
 
 class EmbeddingRepositoryMixin(CatalogBase):
     def upsert_embeddings(self, rows: Iterable[tuple]) -> None:
-        """row = (path, space, model_id, model_version, dim, mtime, blob, labels_json)."""
+        """row = (path, space, model_id, model_version, dim, mtime, blob)."""
         items = [(_norm(r[0]), str(r[1]), str(r[2]), str(r[3]), int(r[4]),
-                  int(r[5] or 0), r[6], r[7]) for r in rows]
+                  int(r[5] or 0), r[6]) for r in rows]
         if not items:
             return
         conn = self._conn()
         try:
             conn.executemany(
                 "INSERT INTO sim.photo_embeddings"
-                "(path,space,model_id,model_version,dim,mtime,embedding,labels_json) "
-                "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(path,space,model_id,model_version) DO UPDATE SET "
-                "dim=excluded.dim, mtime=excluded.mtime, embedding=excluded.embedding, "
-                "labels_json=excluded.labels_json",
+                "(path,space,model_id,model_version,dim,mtime,embedding) "
+                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(path,space,model_id,model_version) DO UPDATE SET "
+                "dim=excluded.dim, mtime=excluded.mtime, embedding=excluded.embedding",
                 items,
             )
             conn.commit()
@@ -40,7 +38,7 @@ class EmbeddingRepositoryMixin(CatalogBase):
     def get_embeddings(self, space: str, model_version: str | None = None) -> list[dict]:
         conn = self._conn()
         try:
-            sql = ("SELECT path, dim, mtime, embedding, labels_json FROM sim.photo_embeddings "
+            sql = ("SELECT path, dim, mtime, embedding FROM sim.photo_embeddings "
                    "WHERE space=?")
             params: list[object] = [space]
             if model_version:
@@ -57,7 +55,6 @@ class EmbeddingRepositoryMixin(CatalogBase):
                 "embedding": vector,
                 "dim": int(r["dim"]),
                 "mtime": int(r["mtime"]),
-                "labels": json.loads(r["labels_json"]) if r["labels_json"] else None,
             })
         return out
 
@@ -111,13 +108,31 @@ class EmbeddingRepositoryMixin(CatalogBase):
         finally:
             conn.close()
 
+    def embedding_mtimes(self, space: str, model_version: str, dim: int) -> dict[str, int]:
+        """path → mtime, для которого уже построен актуальный вектор."""
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT path, mtime FROM sim.photo_embeddings "
+                "WHERE space=? AND model_version=? AND dim=?",
+                (space, model_version, dim),
+            ).fetchall()
+            return {r["path"]: int(r["mtime"] or 0) for r in rows}
+        finally:
+            conn.close()
+
     def get_space_items(self, space: str, model_version: str, dim: int) -> list[dict]:
-        """Все актуальные вектора пространства (для ANN-поиска)."""
+        """Все актуальные вектора пространства (для ANN-поиска).
+
+        Только для живых строк каталога: осиротевшие embeddings удалённых
+        файлов не должны участвовать в поиске дубликатов.
+        """
         conn = self._conn()
         try:
             rows = conn.execute(
                 "SELECT path, mtime, embedding FROM sim.photo_embeddings "
-                "WHERE space=? AND model_version=? AND dim=?",
+                "WHERE space=? AND model_version=? AND dim=? "
+                "AND path IN (SELECT path FROM photos)",
                 (space, model_version, dim),
             ).fetchall()
         finally:

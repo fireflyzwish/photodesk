@@ -1,7 +1,0 @@
-# SigLIP 2 (explicit-content): классификация контента + эмбеддинги 768-dim.
-# CPU-вариант torch ставится отдельно:
-#   pip install --index-url https://download.pytorch.org/whl/cpu torch
-# остальное — обычный PyPI:
-transformers>=5.0
-safetensors>=0.4
-huggingface_hub>=0.24

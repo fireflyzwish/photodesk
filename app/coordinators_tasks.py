@@ -37,7 +37,7 @@ class TaskRunnerMixin(MixinBase):
             return
         running = getattr(self, "_op_thread", None)
         if running is not None and running.isRunning():
-            self.statusBar().showMessage("Другая операция уже выполняется", 5000)
+            self.statusBar().showMessage(t("another_operation_running", "Другая операция уже выполняется"), 5000)
             return
 
         task_key = "scan" if operation == "scan" else f"op_{operation}"
@@ -71,7 +71,10 @@ class TaskRunnerMixin(MixinBase):
             def run(self):
                 try:
                     if self.op == "scan":
-                        roots = self.win.catalog.list_roots()
+                        roots = [
+                            r for r in self.win.catalog.list_roots()
+                            if r.get("mode", "always") != "off"
+                        ]
                         total_roots = len(roots)
                         for i, root in enumerate(roots):
                             if self.is_cancelled():
@@ -98,7 +101,7 @@ class TaskRunnerMixin(MixinBase):
                             if self.is_cancelled():
                                 self._cancel_scan(root_path)
                                 break
-                            self.progress.emit(i + 1, total_roots, f"Готово: {root_path}")
+                            self.progress.emit(i + 1, total_roots, t("ready_path_fmt", "Готово: {path}").format(path=root_path))
                         if self.is_cancelled():
                             self.finished_cancelled.emit()
                             return
@@ -108,12 +111,12 @@ class TaskRunnerMixin(MixinBase):
                         ):
                             self.finished_cancelled.emit()
                             return
-                        self.progress.emit(1, 1, "Оптимизация завершена")
+                        self.progress.emit(1, 1, t("optimization_done", "Оптимизация завершена"))
                     elif self.op == "reset_duplicates":
                         if not self.win.catalog.clear_duplicate_cache(cancel=self.is_cancelled):
                             self.finished_cancelled.emit()
                             return
-                        self.progress.emit(1, 1, "Кэш очищен")
+                        self.progress.emit(1, 1, t("cache_cleared", "Кэш очищен"))
                     elif self.op == "cleanup_empty":
                         from app.fsutil import remove_empty_dirs
 
@@ -125,21 +128,21 @@ class TaskRunnerMixin(MixinBase):
                         if self.is_cancelled():
                             self.finished_cancelled.emit()
                             return
-                        self.progress.emit(1, 1, "Готово")
+                        self.progress.emit(1, 1, t("done_short", "Готово"))
                     elif self.op == "regen_video":
                         # работа идёт здесь же, в этом потоке: раньше метод
                         # запускал ещё один поток и крутил вечный while
                         total = len(self.win.catalog.video_photo_paths())
                         self.done_total = self.win._regen_video_previews(
                             lambda done, total=total: self.progress.emit(
-                                done, total, f"Обработано: {done} из {total}"
+                                done, total, t("processed_fmt", "Обработано: {done} из {total}").format(done=done, total=total)
                             ),
                             cancel=self.is_cancelled,
                         )
                         if self.is_cancelled():
                             self.finished_cancelled.emit()
                             return
-                        self.progress.emit(1, 1, "Готово")
+                        self.progress.emit(1, 1, t("done_short", "Готово"))
                     self.finished_ok.emit()
                 except Exception as exc:
                     self.finished_err.emit(str(exc))
@@ -183,8 +186,14 @@ class TaskRunnerMixin(MixinBase):
             if s == "fts"
             else None
         )
-        th.finished_ok.connect(lambda: _finish_task("completed", f"{title}: готово"))
-        th.finished_cancelled.connect(lambda: _finish_task("cancelled", f"{title}: отменено"))
+        th.finished_ok.connect(lambda: _finish_task("completed", t("task_done_fmt", "{title}: готово").format(title=title)))
+        th.finished_cancelled.connect(lambda: _finish_task("cancelled", t("task_cancelled_fmt", "{title}: отменено").format(title=title)))
+        if operation == "optimize":
+            def _mark_optimized():
+                self.settings.setValue("db/last_optimize", int(time.time()))
+                self.settings.sync()
+
+            th.finished_ok.connect(_mark_optimized)
         if operation == "regen_video":
             # этот слот подключается последним: его итог важнее общего «готово»
             th.finished_ok.connect(lambda th=th: self._after_regen_video_previews(th.done_total))
@@ -202,7 +211,7 @@ class TaskRunnerMixin(MixinBase):
             th.finished_cancelled.connect(lambda: _apply_cleanup(True))
 
         def _on_operation_error(message: str):
-            _finish_task("failed", f"{title}: ошибка")
+            _finish_task("failed", t("task_error_fmt", "{title}: ошибка").format(title=title))
             QMessageBox.critical(self, t('ui_72aecd9ad856', "Ошибка"), message)
 
         th.finished_err.connect(_on_operation_error)

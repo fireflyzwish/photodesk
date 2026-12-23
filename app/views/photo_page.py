@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -265,7 +266,7 @@ class PhotoPage(QWidget):
         top_l.setContentsMargins(12, 8, 12, 8)
         top_l.setSpacing(8)
 
-        self.back_btn = PushButton("← К библиотеке")
+        self.back_btn = PushButton(t("photo_back", "← К библиотеке"))
         self.back_btn.clicked.connect(self.backRequested)
         top_l.addWidget(self.back_btn)
 
@@ -330,7 +331,7 @@ class PhotoPage(QWidget):
         panel_l.addWidget(tools_title)
 
         # --- Rotate 90 ---
-        rot_title = CaptionLabel("Поворот")
+        rot_title = CaptionLabel(t("edit_rotate", "Поворот"))
         panel_l.addWidget(rot_title)
         rotate_row = QHBoxLayout()
         rotate_row.setSpacing(6)
@@ -362,13 +363,13 @@ class PhotoPage(QWidget):
         panel_l.addLayout(angle_row)
 
         # --- Flip ---
-        flip_title = CaptionLabel("Отражение")
+        flip_title = CaptionLabel(t("edit_flip", "Отражение"))
         panel_l.addWidget(flip_title)
         flip_row = QHBoxLayout()
         flip_row.setSpacing(6)
-        self.flip_h_btn = PushButton("↔ По гориз.")
+        self.flip_h_btn = PushButton(t("edit_flip_h", "↔ По гориз."))
         self.flip_h_btn.clicked.connect(self._flip_h)
-        self.flip_v_btn = PushButton("↕ По верт.")
+        self.flip_v_btn = PushButton(t("edit_flip_v", "↕ По верт."))
         self.flip_v_btn.clicked.connect(self._flip_v)
         for b in (self.flip_h_btn, self.flip_v_btn):
             b.setMinimumHeight(34)
@@ -378,9 +379,9 @@ class PhotoPage(QWidget):
         panel_l.addLayout(flip_row)
 
         # --- Crop ---
-        crop_title = CaptionLabel("Обрезка")
+        crop_title = CaptionLabel(t("edit_crop", "Обрезка"))
         panel_l.addWidget(crop_title)
-        self.crop_btn = PushButton("Выделить область")
+        self.crop_btn = PushButton(t("crop_select", "Выделить область"))
         self.crop_btn.clicked.connect(self._toggle_crop)
         panel_l.addWidget(self.crop_btn)
 
@@ -395,8 +396,8 @@ class PhotoPage(QWidget):
         self.crop_sections_spin.setRange(1, 16)
         self.crop_sections_spin.setValue(9)
         for hint, spin in (
-            ("Граница", self.crop_border_spin),
-            ("Секции", self.crop_sections_spin),
+            (t("crop_border", "Граница"), self.crop_border_spin),
+            (t("crop_sections", "Секции"), self.crop_sections_spin),
         ):
             col = QVBoxLayout()
             col.setSpacing(2)
@@ -417,12 +418,12 @@ class PhotoPage(QWidget):
         self.crop_lock_btn.toggled.connect(self._on_crop_lock_toggled)
         panel_l.addWidget(self.crop_lock_btn)
 
-        self.crop_apply_btn = PushButton("Применить")
+        self.crop_apply_btn = PushButton(t("apply", "Применить"))
         self.crop_apply_btn.setEnabled(False)
         self.crop_apply_btn.clicked.connect(self.view.applyCrop)
         panel_l.addWidget(self.crop_apply_btn)
 
-        self.crop_cancel_btn = PushButton("Отмена")
+        self.crop_cancel_btn = PushButton(t("cancel", "Отмена"))
         self.crop_cancel_btn.setEnabled(False)
         self.crop_cancel_btn.clicked.connect(self.view.cancelCrop)
         panel_l.addWidget(self.crop_cancel_btn)
@@ -450,19 +451,19 @@ class PhotoPage(QWidget):
         info_l.addWidget(self.meta_label)
 
         # --- Теги ---
-        info_l.addWidget(CaptionLabel("Теги"))
+        info_l.addWidget(CaptionLabel(t("photo_tags", "Теги")))
         self.tags_label = CaptionLabel("—")
         self.tags_label.setWordWrap(True)
         info_l.addWidget(self.tags_label)
-        self.tags_btn = PushButton("Теги…")
+        self.tags_btn = PushButton(t("photo_tags_btn", "Теги…"))
         self.tags_btn.clicked.connect(self._open_tags_dialog_current)
         info_l.addWidget(self.tags_btn)
 
         # --- Оценка 1..10 ---
         rating_head = QHBoxLayout()
         rating_head.setContentsMargins(0, 0, 0, 0)
-        rating_head.addWidget(CaptionLabel("Оценка"))
-        self.rating_label = CaptionLabel("без оценки")
+        rating_head.addWidget(CaptionLabel(t("rating", "Оценка")))
+        self.rating_label = CaptionLabel(t("prop_no_rating", "без оценки"))
         rating_head.addWidget(self.rating_label, 0, Qt.AlignmentFlag.AlignRight)
         info_l.addLayout(rating_head)
 
@@ -475,7 +476,7 @@ class PhotoPage(QWidget):
             star.setObjectName("starBtn")
             star.setCheckable(True)
             star.setFixedSize(27, 30)
-            star.setToolTip(f"{n} из 10 (повторный клик снимает оценку)")
+            star.setToolTip(t("star_tooltip", "{n} из 10 (повторный клик снимает оценку)").format(n=n))
             star.clicked.connect(lambda _=False, k=n: self._on_star_clicked(k))
             self._star_buttons.append(star)
             rating_row.addWidget(star)
@@ -490,12 +491,12 @@ class PhotoPage(QWidget):
         self.exif_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         info_l.addWidget(self.exif_hint)
 
-        info_l.addWidget(CaptionLabel("Расположение"))
+        info_l.addWidget(CaptionLabel(t("photo_location", "Расположение")))
         self.location_label = CaptionLabel("—")
         self.location_label.setWordWrap(True)
         info_l.addWidget(self.location_label)
 
-        info_l.addWidget(CaptionLabel("Метаданные"))
+        info_l.addWidget(CaptionLabel(t("photo_metadata", "Метаданные")))
         self.path_label = CaptionLabel("")
         self.path_label.setWordWrap(True)
         self.path_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -505,20 +506,20 @@ class PhotoPage(QWidget):
 
         panel_l.addStretch(1)
 
-        self.reveal_btn = PushButton("В проводнике")
+        self.reveal_btn = PushButton(t("photo_reveal", "В проводнике"))
         self.reveal_btn.clicked.connect(self._reveal_in_explorer)
         panel_l.addWidget(self.reveal_btn)
 
-        self.undo_btn = PushButton("Отменить")
+        self.undo_btn = PushButton(t("photo_undo", "Отменить"))
         self.undo_btn.clicked.connect(self._undo)
         panel_l.addWidget(self.undo_btn)
 
-        self.apply_btn = PushButton("Применить изменения")
+        self.apply_btn = PushButton(t("photo_apply", "Применить изменения"))
         self.apply_btn.setObjectName("applyBtn")
         self.apply_btn.clicked.connect(self._apply_changes)
         panel_l.addWidget(self.apply_btn)
 
-        self.discard_btn = PushButton("Сбросить")
+        self.discard_btn = PushButton(t("photo_discard", "Сбросить"))
         self.discard_btn.clicked.connect(self._discard_changes)
         panel_l.addWidget(self.discard_btn)
 
@@ -607,16 +608,16 @@ class PhotoPage(QWidget):
         ctrl_row = QHBoxLayout()
         ctrl_row.setSpacing(8)
         ctrl_row.addStretch(1)
-        self.play_btn = PushButton("Старт")
+        self.play_btn = PushButton(t("video_play", "Старт"))
         self.play_btn.clicked.connect(self.player.play)
-        self.pause_btn = PushButton("Пауза")
+        self.pause_btn = PushButton(t("video_pause", "Пауза"))
         self.pause_btn.clicked.connect(self.player.pause)
-        self.stop_btn = PushButton("Стоп")
+        self.stop_btn = PushButton(t("video_stop", "Стоп"))
         self.stop_btn.clicked.connect(self.player.stop)
         self.loop_cb = QCheckBox(t('ui_7068035f5f9d', "Автоповтор"))
         self.loop_cb.setChecked(True)
         self.loop_cb.toggled.connect(self._on_loop_toggled)
-        self.mute_btn = PushButton("Без звука")
+        self.mute_btn = PushButton(t("video_mute", "Без звука"))
         self.mute_btn.setCheckable(True)
         self.mute_btn.toggled.connect(self._on_mute_toggled)
         ctrl_row.addWidget(self.play_btn)
@@ -981,7 +982,7 @@ class PhotoPage(QWidget):
 
     def _on_mute_toggled(self, checked: bool):
         self.video_player.set_muted(checked)
-        self.mute_btn.setText("Включить звук" if checked else "Без звука")
+        self.mute_btn.setText(t("video_unmute", "Включить звук") if checked else t("video_mute", "Без звука"))
 
     def _fmt_time(self, ms: int) -> str:
         s = max(0, ms // 1000)
@@ -1033,7 +1034,7 @@ class PhotoPage(QWidget):
 
     def _on_crop_lock_toggled(self, locked: bool):
         self.view.set_crop_locked(locked)
-        self.crop_lock_btn.setText("🔒 Зафиксировано" if locked else "🔓 Свободно")
+        self.crop_lock_btn.setText(t("crop_locked", "🔒 Зафиксировано") if locked else t("crop_free", "🔓 Свободно"))
 
     def _on_crop_guides_changed(self):
         self.view.set_crop_guides(
@@ -1052,7 +1053,7 @@ class PhotoPage(QWidget):
             logger.debug("tags read failed", exc_info=True)
             self.tags_label.setText("—")
             return
-        self.tags_label.setText(", ".join(tags) if tags else "нет тегов")
+        self.tags_label.setText(", ".join(tags) if tags else t("photo_no_tags", "нет тегов"))
 
     def _open_tags_dialog_current(self):
         catalog = getattr(self.model, "catalog", None)
@@ -1066,7 +1067,7 @@ class PhotoPage(QWidget):
 
     def _load_exif_info(self, path: str):
         """Показать EXIF, GPS-координаты и метаданные файла."""
-        self.location_label.setText(f"Папка: {os.path.dirname(path)}")
+        self.location_label.setText(t("photo_folder_fmt", "Папка: {}").format(os.path.dirname(path)))
         try:
             from PIL import ExifTags, Image
 
@@ -1085,7 +1086,9 @@ class PhotoPage(QWidget):
             val = exif.get(key) if key is not None else None
             if val:
                 parts.append(f"{tag}: {val}")
-        self.exif_hint.setText("\n".join(parts) if parts else "EXIF-данные есть, но пустые")
+        self.exif_hint.setText(
+            "\n".join(parts) if parts else t("exif_empty", "EXIF-данные есть, но пустые")
+        )
 
         try:
             gps = exif.get_ifd(ExifTags.IFD.GPSInfo)
@@ -1093,7 +1096,9 @@ class PhotoPage(QWidget):
             lon = self._gps_value(gps.get(4), gps.get(3))
             if lat is not None and lon is not None:
                 self.location_label.setText(
-                    f"Папка: {os.path.dirname(path)}\nGPS: {lat:.5f}, {lon:.5f}"
+                    t("photo_folder_gps_fmt", "Папка: {folder}\nGPS: {lat:.5f}, {lon:.5f}").format(
+                        folder=os.path.dirname(path), lat=lat, lon=lon
+                    )
                 )
         except Exception:
             pass
@@ -1111,7 +1116,7 @@ class PhotoPage(QWidget):
     def _show_rating(self, stars: int):
         for i, btn in enumerate(self._star_buttons, start=1):
             btn.setChecked(i <= stars)
-        self.rating_label.setText(f"{stars} из 10" if stars else "без оценки")
+        self.rating_label.setText(t("rating_of_10", "{stars} из 10").format(stars=stars) if stars else t("prop_no_rating", "без оценки"))
 
     def _current_rating(self) -> int:
         catalog = getattr(self.model, "catalog", None)
@@ -1306,7 +1311,8 @@ class PhotoPage(QWidget):
 
     def _on_export_failed(self, msg):
         self.apply_btn.setEnabled(True)
-        logger.debug("export failed: %s", msg)
+        logger.warning("export failed: %s", msg)
+        QMessageBox.warning(self, t('export_failed_title', "Экспорт правок"), str(msg))
 
     def _on_export_cancelled(self):
         self.apply_btn.setEnabled(True)

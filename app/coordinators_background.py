@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from app import scan_settings
 from app.config import as_bool
+from app.i18n import t
 from app.mixins_base import MixinBase
 from app.paths import _is_under
 from app.ui.task_queue import TaskPriority
@@ -48,7 +49,7 @@ class BackgroundCoordinatorMixin(MixinBase):
                 # страховка: если фоновый сигнал позже переключит вид — вернуть пустую
                 QTimer.singleShot(3000, self._enforce_start_page)
                 self.stack.setCurrentWidget(self.empty)
-                self._panel_title.setText("Стартовая страница")
+                self._panel_title.setText(t("start_page_title", "Стартовая страница"))
                 self.stats_bar.hide()
                 saved = None
             else:
@@ -72,7 +73,7 @@ class BackgroundCoordinatorMixin(MixinBase):
             return
         if self.stack.currentWidget() is not self.empty:
             self.stack.setCurrentWidget(self.empty)
-            self._panel_title.setText("Стартовая страница")
+            self._panel_title.setText(t("start_page_title", "Стартовая страница"))
             self.stats_bar.hide()
 
     def _on_scan_cancelled(self, root: str):
@@ -93,7 +94,7 @@ class BackgroundCoordinatorMixin(MixinBase):
                 self._task_queue.remove_task("hash")
             elif not self._hash_svc.running:
                 self._maybe_start_hashing()
-        self.statusBar().showMessage(f"Сканирование отменено: {root}", 5000)
+        self.statusBar().showMessage(t("scan_cancelled_fmt", "Сканирование отменено: {root}").format(root=root), 5000)
     def _cancel_active_scans(self):
         """Попросить воркер прервать все идущие сканы (кнопка «Отмена»).
 
@@ -238,7 +239,7 @@ class BackgroundCoordinatorMixin(MixinBase):
             self._worker, "scanRoot", Qt.ConnectionType.QueuedConnection,
             Q_ARG(str, root), Q_ARG(bool, full),
         )
-        self._task_queue.add_task("scan", f"Сканирование: {root}", priority=TaskPriority.HIGH, pausable=True)
+        self._task_queue.add_task("scan", t("scanning_fmt", "Сканирование: {root}").format(root=root), priority=TaskPriority.HIGH, pausable=True)
     def _auto_scan(self):
         """Фоновое обновление корней в режиме «сканировать всегда»."""
         self._scan_ctrl.auto_scan()
@@ -249,17 +250,22 @@ class BackgroundCoordinatorMixin(MixinBase):
         if not roots:
             return
         for r in roots:
+            # Автоскан при запуске касается только режима «сканировать всегда»:
+            # once/off не должны обновляться сами (off вообще не должен
+            # возвращать удалённые из базы файлы).
+            if r.get("mode", "always") != "always":
+                continue
             # фоновый автопрогон не должен «открывать» папку в ленте
             self._scan_root(r["path"], full, select=False)
             if full:
                 scan_settings.mark_full_done(self.settings, r["path"])
         if full:
             self.settings.sync()
-        self._task_queue.add_task("scan", "Полное сканирование" if full else "Быстрое сканирование", priority=TaskPriority.HIGH, pausable=True)
+        self._task_queue.add_task("scan", t("full_scan", "Полное сканирование") if full else t("fast_scan", "Быстрое сканирование"), priority=TaskPriority.HIGH, pausable=True)
     def _on_folder_scanned(self, root: str, folders: dict[str, int]):
         self.catalog.replace_root_scan(root, folders)
         self._scan_visited[root] = len(folders)
-        self._task_queue.update_task("scan", self._scan_visited[root], 0, f"Сканирование: {root} · папок: {len(folders)}")
+        self._task_queue.update_task("scan", self._scan_visited[root], 0, t("scanning_folders_fmt", "Сканирование: {root} · папок: {count}").format(root=root, count=len(folders)))
         self._rebuild_tree()
         # Если открыта папка внутри этого корня — подтянуть изменения с диска
         # (новые фото/подпапки). Поиск и лента тегов не перетираются.
@@ -311,7 +317,7 @@ class BackgroundCoordinatorMixin(MixinBase):
                 self._maybe_start_hashing()
     def _on_photos_scanned(self, root: str, photos: list):
         count = len(photos or [])
-        self._task_queue.update_task("scan", count, 0, f"Сканирование: {root} · фото: {count}")
+        self._task_queue.update_task("scan", count, 0, t("scanning_photos_fmt", "Сканирование: {root} · фото: {count}").format(root=root, count=count))
     def _on_worker_progress(self, *args):
         # Handle both signal emission (single string) and direct calls (done, total, msg)
         if len(args) == 1 and isinstance(args[0], str):
@@ -342,13 +348,13 @@ class BackgroundCoordinatorMixin(MixinBase):
         if self._hash_svc.running or not self._hash_enabled() or self._hash_cancel_requested:
             return
         self._hash_svc.start()
-        self._task_queue.add_task("hash", "Хеширование", priority=TaskPriority.HIGH, pausable=True)
+        self._task_queue.add_task("hash", t("hashing_title", "Хеширование"), priority=TaskPriority.HIGH, pausable=True)
     def _on_hash_progress(self, done: int, total: int, current: str):
         if self._hash_cancel_requested:
             # запоздавший сигнал из уже остановленного потока
             return
         self._hash_done_total = (done, total)
-        self._task_queue.update_task("hash", done, total, f"Обработано: {done} из {total}")
+        self._task_queue.update_task("hash", done, total, t("processed_fmt", "Обработано: {done} из {total}").format(done=done, total=total))
     def _on_hash_state(self, state: str):
         # HashService отдаёт running | paused | idle | error (см. hashservice.py)
         if state == "idle":
@@ -358,19 +364,27 @@ class BackgroundCoordinatorMixin(MixinBase):
         elif state == "error":
             self._task_queue.set_status("hash", "failed")
             self._task_queue.remove_task("hash")
-            self.statusBar().showMessage("Хеширование прервано ошибкой (см. журнал)", 8000)
+            self.statusBar().showMessage(t("hash_error_status", "Хеширование прервано ошибкой (см. журнал)"), 8000)
         elif state == "running":
             self._task_queue.set_status("hash", "running")
         elif state == "paused":
             self._task_queue.set_status("hash", "paused")
     def _rehash_all(self):
+        # Сначала останавливаем текущий проход и дожидаемся его: иначе старый
+        # поток успел бы записать старые хеши уже после очистки кэша.
         if self._hash_svc.running:
-            self._hash_svc.stop()
+            self._hash_svc.stop_and_wait(10.0)
         self._hash_cancel_requested = False
-        self.settings.setValue("hash/rebuild_only_new", False)
+        try:
+            self.catalog.clear_hash_cache()
+        except Exception:
+            logger.warning("не удалось очистить кэш хешей", exc_info=True)
+        # После полного прохода кэш снова актуален — обычный режим «только
+        # новые или изменённые» восстанавливается.
+        self.settings.setValue("hash/rebuild_only_new", True)
         self.settings.sync()
         self._hash_svc.start()
-        self._task_queue.add_task("hash", "Полное хеширование", priority=TaskPriority.HIGH, pausable=True)
+        self._task_queue.add_task("hash", t("full_rehash", "Полное хеширование"), priority=TaskPriority.HIGH, pausable=True)
     def _refresh_hash_pause_state(self):
         if self._dup_page is not None and self._dup_page.searching:
             if self._hash_svc.running:
@@ -382,18 +396,17 @@ class BackgroundCoordinatorMixin(MixinBase):
         self._scan_ctrl.apply_settings()
     def _backup_now(self):
         self._backup_service.backup_now()
-        self.statusBar().showMessage("Бэкап запущен…", 3000)
+        self.statusBar().showMessage(t("backup_started", "Бэкап запущен…"), 3000)
     def _restore_backup(self):
         from PySide6.QtWidgets import QFileDialog
         path, _ = QFileDialog.getOpenFileName(
-            self, "Выбрать файл бэкапа БД", str(Path.home()), "SQLite DB (*.db)"
+            self, t("backup_choose_file", "Выбрать файл бэкапа БД"), str(Path.home()), "SQLite DB (*.db)"
         )
         if not path:
             return
         reply = QMessageBox.question(
-            self, "Восстановление",
-            "Восстановить БД из выбранного файла? Приложение будет закрыто. "
-            "Текущая БД будет перезаписана.",
+            self, t("restore_title", "Восстановление"),
+            t("restore_question", "Восстановить БД из выбранного файла? Приложение будет закрыто. Текущая БД будет перезаписана."),
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
@@ -405,6 +418,7 @@ class BackgroundCoordinatorMixin(MixinBase):
         for stop in (
             lambda: self._scan_ctrl.stop(),
             lambda: self._backup_service.stop(),
+            lambda: self._stop_ml_index(),
             lambda: self._hash_svc.stop_and_wait(10.0),
             lambda: self._lib_ctrl.stop(),
             lambda: self._search_ctrl.stop(),
@@ -433,20 +447,30 @@ class BackgroundCoordinatorMixin(MixinBase):
         except Exception:
             logger.debug("pre-restore backup failed", exc_info=True)
 
-        sim_src = Path(path).with_name(Path(path).stem.replace("catalog", "similarity") + ".db")
+        picked = Path(path)
+        sim_src: Path | None = None
+        # Только парный файл backup-пары catalog_*.db → similarity_*.db.
+        # Для произвольного имени (backup.db) replace() возвращал тот же
+        # путь, и similarity.db подменялся копией catalog.db.
+        if "catalog" in picked.stem:
+            candidate = picked.with_name(
+                picked.stem.replace("catalog", "similarity", 1) + picked.suffix
+            )
+            if candidate != picked and candidate.is_file():
+                sim_src = candidate
         try:
             self.catalog.restore_from_backup(
-                path, sim_src if sim_src.is_file() else None
+                path, str(sim_src) if sim_src is not None else None
             )
         except Exception as exc:
             # Сервисы уже остановлены — продолжать работу с полумёртвым
             # приложением нельзя, поэтому закрываемся в любом случае.
             QMessageBox.critical(
-                self, "Ошибка", f"Не удалось восстановить: {exc}\nПриложение будет закрыто."
+                self, t("error", "Ошибка"), t("restore_failed_fmt", "Не удалось восстановить: {error}\nПриложение будет закрыто.").format(error=exc)
             )
             self.close()
             return
-        QMessageBox.information(self, "Готово", "БД восстановлена. Приложение закроется.")
+        QMessageBox.information(self, t("done_short", "Готово"), t("restore_done", "БД восстановлена. Приложение закроется."))
         self.close()
     def _show_duplicates_queue(self):
         """Показать очередь на время поиска; пустую панель не воскрешаем."""
@@ -459,13 +483,13 @@ class BackgroundCoordinatorMixin(MixinBase):
     def _on_dup_phase(self, text: str):
         self._dup_phase = text
         self._show_duplicates_queue()
-        self._task_queue.add_task("duplicates", "Поиск дубликатов", priority=TaskPriority.NORMAL, pausable=True)
+        self._task_queue.add_task("duplicates", t("duplicates_search_title", "Поиск дубликатов"), priority=TaskPriority.NORMAL, pausable=True)
         self._task_queue.update_task("duplicates", 0, 0, text)
 
     def _on_dup_progress(self, done: int, total: int, name: str):
         self._show_duplicates_queue()
-        phase = self._dup_phase or "Поиск"
-        self._task_queue.add_task("duplicates", "Поиск дубликатов", priority=TaskPriority.NORMAL, pausable=True)
+        phase = self._dup_phase or t("search_word_short", "Поиск")
+        self._task_queue.add_task("duplicates", t("duplicates_search_title", "Поиск дубликатов"), priority=TaskPriority.NORMAL, pausable=True)
         # Контроллер этапа А передаёт в name оценку времени; старые этапы
         # передают просто файлы/пары — их тоже показываем как подсказку.
         suffix = f" · {name}" if name and not name.startswith("/") else ""

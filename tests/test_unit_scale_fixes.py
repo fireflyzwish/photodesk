@@ -4,8 +4,8 @@
 import os
 
 from app.catalog import Catalog
-from app.duplicates_controller import _is_within
 from app.models import PhotoListModel
+from app.paths import _is_under as _is_within
 
 
 def _photo(folder, name, size=100, mtime=1000):

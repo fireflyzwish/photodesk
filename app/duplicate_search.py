@@ -11,9 +11,11 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -30,6 +32,7 @@ from app.duplicates_util import (
     cluster_verified_pairs,
 )
 from app.duplicates_verify import DuplicateSearchVerifyMixin
+from app.hashing import group_exact, sha256_file
 from app.perceptual import (
     BURST_WINDOW_S,
     burst_candidate_pairs,
@@ -279,6 +282,18 @@ class DuplicateSearchController(DuplicateSearchPersistenceMixin, DuplicateSearch
             logger.debug("partial duplicate cache cleanup failed", exc_info=True)
         self._persisted_pairs.clear()
         try:
+            # 0. Точные копии — по SHA-256, независимо от выбранного
+            # пространства эмбеддингов (DINOv2/OpenCV). Раньше точные группы
+            # выводились из совпадения pHash, которого в DINOv2-режиме вообще
+            # не было, и вкладка «Точные» оставалась пустой.
+            exact_groups, exact_cancelled = self._compute_exact_groups(
+                config.scope, rebuild=config.rebuild
+            )
+            self.exact_groups = exact_groups
+            if exact_cancelled:
+                self._partial_save(self.exact_groups, [], final=True)
+                return
+
             self._emit_phase("Этап А: индексация pHash и времени…")
             # 1. Загружаем/пересчитываем семантические данные для области
             semantic_items = self._load_or_compute_semantic(
@@ -334,8 +349,9 @@ class DuplicateSearchController(DuplicateSearchPersistenceMixin, DuplicateSearch
 
             # 5. Кластеризация в группы
             groups = self._cluster(verified_pairs, semantic_items, config)
+            groups = self._include_exact_in_similar(groups)
             self.similar_groups = groups
-            self.exact_groups = [g for g in groups if self._is_exact_group(g)]
+            # exact_groups уже посчитаны по SHA-256 выше и от семантики не зависят
 
             # Финальное сохранение всех найденных групп
             self._partial_save(self.exact_groups, self.similar_groups, final=True)
@@ -358,6 +374,123 @@ class DuplicateSearchController(DuplicateSearchPersistenceMixin, DuplicateSearch
     # Как часто записывать вычисленные pHash/эмбеддинги (этап А): без этого
     # отмена или сбой заставляли пересчитывать сотни тысяч фото заново.
     PARTIAL_SAVE_INTERVAL = 4.0
+
+    def _compute_exact_groups(
+        self, scope: str | None, rebuild: bool = False
+    ) -> tuple[list[list[str]], bool]:
+        """Точные дубликаты по SHA-256 для всех фото области.
+
+        Хешируются только файлы, у которых есть «близнец» по размеру (это
+        необходимое условие побайтовой копии). Уже посчитанные SHA-256 из
+        кэша переиспользуются, если size/mtime не изменились. Возвращает
+        ``(группы, отменено_ли)``.
+        """
+        by_size: dict[int, list[tuple[str, int, int]]] = {}
+        try:
+            for path, size, mtime, _dhash in self.catalog.search_rows(scope):
+                by_size.setdefault(int(size), []).append(
+                    (path, int(size), int(mtime))
+                )
+        except Exception:
+            logger.warning("exact: не удалось прочитать файлы области", exc_info=True)
+            return [], False
+
+        candidates = [
+            item
+            for group in by_size.values() if len(group) >= 2
+            for item in group
+        ]
+        total = len(candidates)
+        self._emit_phase(f"Точные: SHA-256 · {total}")
+        self._emit_progress(0, total, "")
+        if not candidates:
+            return [], False
+
+        cached = {} if rebuild else self.catalog.sha_cache([p for p, _s, _m in candidates])
+        entries: list[tuple[str, str]] = []
+        todo: list[tuple[str, int, int]] = []
+        for path, size, mtime in candidates:
+            row = cached.get(path)
+            if row and row[0] == size and row[1] == mtime and row[2]:
+                entries.append((path, str(row[2])))
+            else:
+                todo.append((path, size, mtime))
+
+        done = total - len(todo)
+        last_emit = time.monotonic()
+
+        def hash_one(item: tuple[str, int, int]):
+            if self._cancel.is_set():
+                return None
+            return sha256_file(item[0])
+
+        if todo:
+            workers = 4
+            chunk = 64
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for start in range(0, len(todo), chunk):
+                    self._pause.wait()
+                    if self._cancel.is_set():
+                        break
+                    part = todo[start:start + chunk]
+                    results = list(pool.map(hash_one, part))
+                    pending: list[tuple] = []
+                    for (path, size, mtime), sha in zip(part, results, strict=False):
+                        if self._cancel.is_set():
+                            break
+                        if sha:
+                            entries.append((path, sha))
+                            pending.append((path, size, mtime, sha, None, None))
+                        done += 1
+                    if pending:
+                        self.catalog.hash_cache_put_many(pending)
+                    now = time.monotonic()
+                    if now - last_emit >= 0.5 or start + chunk >= len(todo):
+                        last_emit = now
+                        self._emit_progress(
+                            done, total, os.path.basename(part[-1][0]) if part else ""
+                        )
+        groups = group_exact(entries)
+        groups.sort(key=lambda group: sorted(group)[0])
+        cancelled = self._cancel.is_set()
+        if not cancelled:
+            logger.info("Точные: %d групп из %d кандидатов (%d файлов)", len(groups), total, done)
+        return groups, cancelled
+
+    def _include_exact_in_similar(
+        self, groups: list[list[str]]
+    ) -> list[list[str]]:
+        """Показать точные копии и во вкладке «Похожие» (как раньше).
+
+        После SHA-этапа копии могут не иметь embedding (оптимизация
+        duplicate_sha256_map), поэтому семантический конвейер их не находит.
+        Для каждой точной группы гарантируем 100%-связь и добавляем группу,
+        если её ещё нет среди похожих.
+        """
+        result = [list(g) for g in groups]
+        if not self.exact_groups:
+            return result
+        member_group: dict[str, frozenset[str]] = {}
+        for g in result:
+            fs = frozenset(g)
+            for p in g:
+                member_group[p] = fs
+        for eg in self.exact_groups:
+            if len(eg) < 2:
+                continue
+            # UI считает сходство группы относительно её первого элемента
+            ref = eg[0]
+            for other in eg[1:]:
+                self.pair_pct[(ref, other)] = 1.0
+                self.pair_pct[(other, ref)] = 1.0
+            fs = frozenset(eg)
+            target = member_group.get(eg[0])
+            if target is not None and fs <= target:
+                continue
+            result.append(list(eg))
+            for p in eg:
+                member_group[p] = fs
+        return result
 
     def _stage_a_candidates(
         self, items: list[dict], config: SearchConfig

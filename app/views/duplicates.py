@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 
 from app import theme
 from app.catalog import Catalog
-from app.config import as_int, settings
+from app.config import as_bool, as_int, settings
 from app.duplicate_search import (
     DuplicateSearchController,
 )
@@ -303,7 +303,7 @@ class DuplicatesPage(DuplicatesCacheMixin, DuplicatesClusteringMixin, Duplicates
 
         self._build_ui()
         self._new_ctrl.tabs = self._tabs
-        self._thumbReady.connect(self._grid_model.setThumb)
+        self._thumbReady.connect(self._on_grid_thumb_ready)
         self._connect()
         loaded = self._load_cached_results()
         self._update_views()
@@ -371,7 +371,10 @@ class DuplicatesPage(DuplicatesCacheMixin, DuplicatesClusteringMixin, Duplicates
         need_restart = False
         self._rb_library.blockSignals(True)
         self._rb_current.blockSignals(True)
-        self._rb_current.setText(f"Папка: {path}" if path else "Папка: не открыта")
+        self._rb_current.setText(
+            t("folder_scope_fmt", "Папка: {path}").format(path=path)
+            if path else t("folder_not_open", "Папка: не открыта")
+        )
         self._rb_current.setEnabled(bool(path))
         if not path and self._rb_current.isChecked():
             self._rb_library.setChecked(True)
@@ -454,7 +457,9 @@ class DuplicatesPage(DuplicatesCacheMixin, DuplicatesClusteringMixin, Duplicates
         if not matched_paths:
             QMessageBox.information(
                 self, t('ui_2e6e25a562c8', "Поиск по образцу"),
-                f"В базе не найдено похожих файлов для «{os.path.basename(sample_path)}»."
+                t("sample_no_matches_fmt", "В базе не найдено похожих файлов для «{name}».").format(
+                    name=os.path.basename(sample_path)
+                )
             )
             return
 
@@ -465,7 +470,9 @@ class DuplicatesPage(DuplicatesCacheMixin, DuplicatesClusteringMixin, Duplicates
         self._rebuild_groups()
         QMessageBox.information(
             self, t('ui_2e6e25a562c8', "Поиск по образцу"),
-            f"Найдено похожих файлов в базе: {len(matched_paths)}"
+            t("sample_found_fmt", "Найдено похожих файлов в базе: {count}").format(
+                count=len(matched_paths)
+            )
         )
 
     def _load_threshold_setting(self) -> int:
@@ -499,7 +506,7 @@ class DuplicatesPage(DuplicatesCacheMixin, DuplicatesClusteringMixin, Duplicates
         self._thr_timer.start()
         # Ослабление порога не может вернуть пары, отсеянные во время поиска,
         # поэтому для «больше результатов» запускаем поиск заново.
-        if self._searched_once and bits < self._search_threshold:
+        if self._searched_once and bits > self._search_threshold:
             self._thr_search_timer.start()
         else:
             self._thr_search_timer.stop()
@@ -514,7 +521,7 @@ class DuplicatesPage(DuplicatesCacheMixin, DuplicatesClusteringMixin, Duplicates
             return
         self._recluster()
 
-    # --- локальная логика (ранее delegates к DuplicatesController) ---
+    # --- локальная логика страницы дубликатов ---
 
     def _active_groups_tree(self) -> QTreeWidget:
         return self._groups_exact if self._tabs.currentIndex() == 0 else self._groups_similar
@@ -541,18 +548,18 @@ class DuplicatesPage(DuplicatesCacheMixin, DuplicatesClusteringMixin, Duplicates
         if self.searching:
             return f"{base} (…)"
         if not on:
-            return f"{base} (выкл)"
+            return t("tab_disabled_fmt", "{base} (выкл)").format(base=base)
         return f"{base} ({len(groups)})"
 
     def _empty_text(self, on: bool) -> str:
         if self.searching:
-            return "Идёт поиск…"
+            return t("search_in_progress", "Идёт поиск…")
         if not on:
-            return "Поиск не запускался. Нажмите «Найти» слева."
+            return t("search_not_started", "Поиск не запускался. Нажмите «Найти» слева.")
         if self._was_cancelled:
-            return "Поиск прерван"
+            return t("search_cancelled", "Поиск прерван")
         if self._too_many:
-            return "Слишком много совпадений при таком пороге — сдвиньте слайдер вправо"
+            return t("too_many_matches_hint", "Слишком много совпадений при таком пороге — сдвиньте слайдер вправо")
         return t("dup_empty", "Дубликатов не найдено")
 
     def _on_tab_changed(self, _index: int):
@@ -648,14 +655,11 @@ class DuplicatesPage(DuplicatesCacheMixin, DuplicatesClusteringMixin, Duplicates
         count = tree.topLevelItemCount()
         self._viewer.set_pair_navigation(row > 0, 0 <= row < count - 1)
 
-    def _on_grid_open(self):
-        """Двойной клик по карточке: просмотр фото группы."""
-        index = self._grid.currentIndex()
-        if not index.isValid():
-            return
-        path = self._grid_model.data(index, PhotoListModel.PathRole)
+    def _open_grid_photo(self, path: str):
+        """Открыть указанное фото группы в просмотрщике дубликатов."""
         if not path:
             return
+        self._selected_path = path
         paths = self._group_photo_paths()
         if path not in paths:
             paths = [path]
@@ -670,6 +674,15 @@ class DuplicatesPage(DuplicatesCacheMixin, DuplicatesClusteringMixin, Duplicates
             if item.widget():
                 item.widget().hide()
         self._viewer.setFocus()
+
+    def _on_grid_open(self):
+        """Двойной клик по карточке: просмотр фото группы."""
+        index = self._grid.currentIndex()
+        if not index.isValid():
+            return
+        path = self._grid_model.data(index, PhotoListModel.PathRole)
+        if path:
+            self._open_grid_photo(path)
 
     def _open_group_row(self, row: int) -> bool:
         """Открыть пару из строки дерева; True, если переход состоялся."""
@@ -755,11 +768,12 @@ class DuplicatesPage(DuplicatesCacheMixin, DuplicatesClusteringMixin, Duplicates
         path = self._grid_model.data(index, PhotoListModel.PathRole)
         if not path:
             return
-        
+        self._selected_path = path
+
         menu = ContextMenuFactory.create_duplicates_grid_menu(
             self,
             file_path=path,
-            on_open=lambda: self._show_in_folder(),
+            on_open=lambda p=path: self._open_grid_photo(p),
             on_show_in_explorer=lambda: _open_in_explorer(path),
             on_compare=self._open_compare_dialog,
             on_tags=lambda: self._open_tags_dialog(path),
@@ -810,20 +824,36 @@ class DuplicatesPage(DuplicatesCacheMixin, DuplicatesClusteringMixin, Duplicates
         )
         dlg.exec()
 
+    def _thumb_cache_allowed(self, path: str) -> bool:
+        from app.imaging import is_video
+
+        key = "cache/video" if is_video(path) else "cache/images"
+        return as_bool(settings().value(key, True), True)
+
+    def _on_grid_thumb_ready(self, path: str, thumb_path: str, width: int = 0,
+                             height: int = 0, exif_dt: str = ""):
+        self._grid_model.setThumb(path, thumb_path, width, height, exif_dt)
+        if thumb_path and not self._thumb_cache_allowed(path):
+            try:
+                os.remove(thumb_path)
+            except OSError:
+                logger.debug("could not remove uncached thumb %s", thumb_path, exc_info=True)
+
     def _on_thumb_requested(self, path: str, existing: str, size: int):
         info = self._info.get(path, {})
         mtime = info.get("mtime", 0)
         from app.imaging import is_video
 
+        cache_allowed = self._thumb_cache_allowed(path)
         preview_pct = None
         if is_video(path):
             # процент кадра видео берём из настроек (общий для всего приложения)
             preview_pct = max(0, min(100, as_int(settings().value("video/preview_pct", 10), 10)))
         dest = thumb_dest_for(self.thumbs_dir, path, mtime, size, preview_pct=preview_pct)
-        if existing == dest and os.path.exists(dest):
+        if cache_allowed and existing == dest and os.path.exists(dest):
             self._grid_model.setThumb(path, dest, 0, 0, "")
             return
-        if existing and existing != dest and os.path.exists(existing):
+        if cache_allowed and existing and existing != dest and os.path.exists(existing):
             pm = QPixmap(existing)
             if not pm.isNull() and max(pm.width(), pm.height()) >= size:
                 self._grid_model.setThumb(path, existing, 0, 0, "")
@@ -876,7 +906,7 @@ class DuplicatesPage(DuplicatesCacheMixin, DuplicatesClusteringMixin, Duplicates
 
     def _update_delete_btn(self):
         n = len(self._checked)
-        self._del_btn.setText(f"В Корзину ({n})")
+        self._del_btn.setText(t("to_trash_button_fmt", "В Корзину ({count})").format(count=n))
         self._del_btn.setEnabled(n > 0 and not self.searching)
 
     def _current_group_paths(self) -> set[str]:

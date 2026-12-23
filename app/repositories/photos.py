@@ -12,6 +12,57 @@ from app.repositories.base import CatalogBase
 
 
 class PhotoRepositoryMixin(CatalogBase):
+    # Таблицы, ключ которых — путь фото. Внешних ключей на photos у них нет,
+    # поэтому перенос/удаление пути обязаны сопровождаться ручной миграцией
+    # или очисткой (иначе рейтинги «воскресают», а ML-векторы остаются
+    # привязанными к несуществующему файлу).
+    _PHOTO_PATH_TABLES = (
+        "photo_ratings",
+        "ml_errors",
+        "corrupted_files",
+        "sim.photo_semantic",
+        "sim.photo_embeddings",
+        "sim.file_hashes",
+    )
+
+    @staticmethod
+    def _delete_photo_dependents(conn, paths: list[str], chunk: int = 400) -> None:
+        """Удалить все зависящие от пути строки для набора фото."""
+        unique: list[str] = []
+        seen: set[str] = set()
+        for raw in paths:
+            if not raw:
+                continue
+            key = _norm(str(raw))
+            if key not in seen:
+                seen.add(key)
+                unique.append(key)
+        for start in range(0, len(unique), chunk):
+            part = unique[start:start + chunk]
+            marks = ",".join("?" for _ in part)
+            for table in PhotoRepositoryMixin._PHOTO_PATH_TABLES:
+                conn.execute(
+                    f"DELETE FROM {table} WHERE path IN ({marks})", part
+                )
+
+    @staticmethod
+    def _migrate_photo_dependents(conn, old: str, new: str) -> None:
+        """Перенести оценки/semantic/embeddings/ошибки со старого пути на новый."""
+        old_n, new_n = _norm(old), _norm(new)
+        if not old_n or not new_n or old_n == new_n:
+            return
+        for table in (
+            "photo_ratings",
+            "ml_errors",
+            "corrupted_files",
+            "sim.photo_semantic",
+            "sim.photo_embeddings",
+        ):
+            conn.execute(
+                f"UPDATE OR REPLACE {table} SET path=? WHERE path=?",
+                (new_n, old_n),
+            )
+
     def upsert_photos(self, photos: list[dict]):
         if not photos:
             return
@@ -98,8 +149,8 @@ class PhotoRepositoryMixin(CatalogBase):
                 changed,
             )
         if stale:
+            self._delete_photo_dependents(conn, stale)
             conn.executemany("DELETE FROM photos WHERE path=?", [(p,) for p in stale])
-            conn.executemany("DELETE FROM sim.file_hashes WHERE path=?", [(p,) for p in stale])
         conn.commit()
         conn.close()
 
@@ -169,13 +220,13 @@ class PhotoRepositoryMixin(CatalogBase):
             if _is_under(r["path"], root_n) and _norm(r["path"]) not in keep_n
         ]
         for f in stale:
-            # sim.file_hashes не связан с photos внешним ключом — чистим вручную,
-            # иначе после удаления папки в кэше копятся осиротевшие хеши
-            conn.execute(
-                "DELETE FROM sim.file_hashes WHERE path IN "
-                "(SELECT path FROM photos WHERE folder=?)",
-                (f,),
-            )
+            photo_paths = [
+                r["path"] for r in conn.execute(
+                    "SELECT path FROM photos WHERE folder=?", (f,)
+                )
+            ]
+            if photo_paths:
+                self._delete_photo_dependents(conn, photo_paths)
             conn.execute("DELETE FROM photos WHERE folder=?", (f,))
         conn.executemany("DELETE FROM folders WHERE path=?", [(f,) for f in stale])
         conn.executemany("DELETE FROM folder_scan WHERE path=?", [(f,) for f in stale])
@@ -196,11 +247,13 @@ class PhotoRepositoryMixin(CatalogBase):
         n = 0
         for p in paths:
             pn = _norm(p)
-            conn.execute(
-                "DELETE FROM sim.file_hashes WHERE path IN "
-                "(SELECT path FROM photos WHERE folder=?)",
-                (pn,),
-            )
+            photo_paths = [
+                r["path"] for r in conn.execute(
+                    "SELECT path FROM photos WHERE folder=?", (pn,)
+                )
+            ]
+            if photo_paths:
+                self._delete_photo_dependents(conn, photo_paths)
             conn.execute("DELETE FROM photos WHERE folder=?", (pn,))
             cur = conn.execute("DELETE FROM folders WHERE path=?", (pn,))
             conn.execute("DELETE FROM folder_scan WHERE path=?", (pn,))
@@ -274,17 +327,22 @@ class PhotoRepositoryMixin(CatalogBase):
         path_n = _norm(path)
         conn = self._conn()
         row = conn.execute(
-            "SELECT thumb FROM photos WHERE path=?", (path_n,)
+            "SELECT path, folder, thumb FROM photos WHERE path=?", (path_n,)
         ).fetchone()
         thumb = row["thumb"] if row else None
-        conn.execute("DELETE FROM photos WHERE path=?", (path_n,))
-        conn.execute("DELETE FROM sim.file_hashes WHERE path=?", (path_n,))
-        # Reflect the removal in the owning folder's counter.
-        folder = os.path.dirname(path_n)
-        conn.execute(
-            "UPDATE folders SET photo_count = MAX(photo_count - 1, 0) WHERE path=?",
-            (folder,),
-        )
+        actual_path = row["path"] if row else path_n
+        self._delete_photo_dependents(conn, [actual_path, path_n])
+        conn.execute("DELETE FROM photos WHERE path=?", (actual_path,))
+        if row is not None:
+            # пересчитываем, а не вычитаем: повторное удаление/рассинхрон
+            # счётчика не должен уводить photo_count в минус
+            folder = row["folder"] or os.path.dirname(actual_path)
+            n = conn.execute(
+                "SELECT COUNT(*) AS n FROM photos WHERE folder=?", (folder,)
+            ).fetchone()["n"]
+            conn.execute(
+                "UPDATE folders SET photo_count=? WHERE path=?", (n, folder)
+            )
         conn.commit()
         conn.close()
         return thumb
@@ -304,9 +362,8 @@ class PhotoRepositoryMixin(CatalogBase):
             ):
                 if r["thumb"]:
                     thumbs.append(r["thumb"])
+            self._delete_photo_dependents(conn, chunk)
             conn.executemany("DELETE FROM photos WHERE path=?", [(p,) for p in chunk])
-            conn.executemany("DELETE FROM sim.file_hashes WHERE path=?", [(p,) for p in chunk])
-            conn.executemany("DELETE FROM photo_ratings WHERE path=?", [(p,) for p in chunk])
             folders = {os.path.dirname(p) for p in chunk}
             for f in folders:
                 n = conn.execute(
@@ -318,6 +375,26 @@ class PhotoRepositoryMixin(CatalogBase):
         conn.commit()
         conn.close()
         return thumbs
+
+    def clear_thumb_references(self, thumbs: list[str], chunk: int = 400) -> int:
+        """Сбросить photos.thumb для удалённых файлов кэша (ширина/EXIF остаются)."""
+        keys = [_norm(t) for t in thumbs if t]
+        if not keys:
+            return 0
+        conn = self._conn()
+        changed = 0
+        try:
+            for start in range(0, len(keys), chunk):
+                part = keys[start:start + chunk]
+                marks = ",".join("?" for _ in part)
+                cur = conn.execute(
+                    f"UPDATE photos SET thumb=NULL WHERE thumb IN ({marks})", part
+                )
+                changed += cur.rowcount
+            conn.commit()
+        finally:
+            conn.close()
+        return changed
 
     def referenced_thumbs(self) -> set[str]:
         """Все пути файлов миниатюр, на которые ссылается каталог."""
@@ -414,6 +491,7 @@ class PhotoRepositoryMixin(CatalogBase):
                         "UPDATE sim.file_hashes SET path=? WHERE path=?",
                         (new, row["path"]),
                     )
+                    self._migrate_photo_dependents(conn, row["path"], new)
                 touched.add(os.path.dirname(old))
                 touched.add(folder)
             # пересчитать photo_count для всех затронутых папок

@@ -147,7 +147,7 @@ class KeyShortcutsMixin(MixinBase):
             path = item.data(0, int(Qt.ItemDataRole.UserRole)) if item else None
             if (
                 path
-                and getattr(tree, "mode", "tree") != "tags"
+                and getattr(tree, "mode", "tree") != "tag"
                 and os.path.isdir(path)
             ):
                 self._rename_folder(path)

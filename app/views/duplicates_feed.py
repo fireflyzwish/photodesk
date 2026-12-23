@@ -30,11 +30,11 @@ class DuplicatesFeedMixin:
 
             def note_of(p: str) -> str:
                 if p == ref:
-                    return "эталон"
+                    return t("ref_short", "эталон")
                 if similar:
                     note = f"{sim_pct(p):.0f} %"
                     if self._is_feature_only(ref, p):
-                        note += " · по признакам"
+                        note += " · " + t("by_features", "по признакам")
                     return note
                 return ""
 
@@ -92,7 +92,7 @@ class DuplicatesFeedMixin:
             item = tree.currentItem()
             paths = list(item.data(0, _ROLE_PATH)) if item is not None else []
             similar = self._tabs.currentIndex() == 1
-            word = "похожи" if similar else "идентичны"
+            word = t("similar_word_plural", "похожи") if similar else t("identical_word_plural", "идентичны")
             self._update_delete_btn()
             if not paths:
                 self._grid.setVisible(False)
@@ -105,7 +105,7 @@ class DuplicatesFeedMixin:
                     self._members_empty.setText(
                         self._empty_text(self._last_similar_on if similar else self._last_exact_on)
                         if not tree.topLevelItemCount()
-                        else "Выберите группу слева"
+                        else t("select_group_left", "Выберите группу слева")
                     )
                 self._group_lbl.setText(t('ui_579666be632b', "Файлы выбранной группы"))
                 self._group_lbl.setToolTip("")
@@ -120,14 +120,17 @@ class DuplicatesFeedMixin:
             if len(folders) > 1:
                 common = os.path.commonpath([f for f in folders if f]) or ""
                 self._group_lbl.setToolTip(
-                    "Папки:\n" + "\n".join(folders) + f"\nОбщий предок: {common}"
+                    t("folders_prefix", "Папки:") + "\n" + "\n".join(folders)
+                    + "\n" + t("common_ancestor", "Общий предок:") + f" {common}"
                 )
             else:
                 self._group_lbl.setToolTip("")
             ref = self._reference_of(paths, similar)
             self._group_lbl.setText(
-                f"«{name}» — {len(paths)} {_plural_files(len(paths))} {word}"
-                f" · эталон: {os.path.basename(ref)}"
+                t("group_summary_fmt", "«{name}» — {count} {word} {kind} · эталон: {ref}").format(
+                    name=name, count=len(paths), word=_plural_files(len(paths)),
+                    kind=word, ref=os.path.basename(ref),
+                )
             )
             photos, sections = self._group_feed(paths, similar)
             self._grid_model.setPhotos(photos)

@@ -40,6 +40,7 @@ class FolderManagerDialog(QDialog):
     """Picasa-подобный менеджер папок: режимы сканирования корней."""
 
     scanSettingsChanged = Signal()   # изменены настройки расписания
+    scanRequested = Signal(str)      # новую/включённую папку нужно просканировать
 
     def __init__(self, catalog: Catalog, parent=None, settings=None):
         super().__init__(parent)
@@ -84,7 +85,7 @@ class FolderManagerDialog(QDialog):
         side_l.addWidget(QLabel(t('ui_cc91c1243de9', "Режим сканирования:")))
         self._mode_buttons: dict[str, QRadioButton] = {}
         for mode, label in MODES:
-            rb = QRadioButton(label)
+            rb = QRadioButton(t(f"folder_mode_{mode}", label))
             rb.toggled.connect(lambda checked, m=mode: self._on_mode_changed(m, checked))
             side_l.addWidget(rb)
             self._mode_buttons[mode] = rb
@@ -125,7 +126,7 @@ class FolderManagerDialog(QDialog):
         self.tree.clear()
         for root in self.catalog.list_roots():
             mode = root["mode"]
-            mode_label = dict(MODES).get(mode, mode)
+            mode_label = t(f"folder_mode_{mode}", dict(MODES).get(mode, mode))
             photos = self._count_root_photos(root["path"])
             item = QTreeWidgetItem([root["path"], mode_label, str(photos)])
             item.setData(0, int(Qt.ItemDataRole.UserRole), root["path"])
@@ -175,10 +176,12 @@ class FolderManagerDialog(QDialog):
             return
         prev = self._selected_mode()
         self.catalog.set_root_mode(root, mode)
+        if mode in ("always", "once") and prev != mode:
+            self.scanRequested.emit(root)
         item = self.tree.currentItem()
         if item is not None:
             item.setData(0, int(Qt.ItemDataRole.UserRole) + 1, mode)
-            item.setText(1, dict(MODES).get(mode, mode))
+            item.setText(1, t(f"folder_mode_{mode}", dict(MODES).get(mode, mode)))
         if mode == "off" and prev != "off":
             answer = QMessageBox.question(
                 self,
@@ -206,7 +209,7 @@ class FolderManagerDialog(QDialog):
         current = self._selected_root()
         if current:
             start = current
-        folder = QFileDialog.getExistingDirectory(self, "Добавить папку", start)
+        folder = QFileDialog.getExistingDirectory(self, t("folder_add", "Добавить папку"), start)
         if not folder:
             return
         folder = os.path.normpath(folder)
@@ -216,6 +219,7 @@ class FolderManagerDialog(QDialog):
             return
         self.catalog.add_root(folder, "always")
         self._reload(select_path=folder)
+        self.scanRequested.emit(folder)
 
     # ----------------------------------------------------------- расписание
 

@@ -13,7 +13,6 @@ from app import hashing  # noqa: E402
 from app.catalog import Catalog  # noqa: E402
 from app.config import as_int, settings  # noqa: E402
 from app.duplicate_search import DuplicateSearchController, SearchConfig  # noqa: E402
-from app.duplicates_controller import DuplicatesController  # noqa: E402
 from app.duplicates_util import pair_key  # noqa: E402
 from app.hashindex import HashSnapshot  # noqa: E402
 from app.views.duplicates import DuplicatesPage  # noqa: E402
@@ -310,54 +309,12 @@ def test_ensure_info_fills_missing_dimensions_for_cached_photo(tmp_path):
         "path": str(p), "folder": str(tmp_path), "name": p.name,
         "size": 1, "mtime": 1,
     }])
-    ctrl = DuplicatesController(cat, str(tmp_path / "thumbs"))
-    ctrl._info[str(p)] = {"path": str(p), "folder": str(tmp_path), "size": 1, "mtime": 1}
-
-    ctrl._ensure_info([[str(p)]])
-
-    assert ctrl._info[str(p)]["width"] == 123
-    assert ctrl._info[str(p)]["height"] == 77
-    assert cat.photo_infos([str(p)])[str(p)]["width"] == 123
-
     # страница дубликатов использует свой _ensure_info — он тоже должен
     # догружать разрешение, даже если запись уже была в кэше без него
     page = DuplicatesPage(cat, str(tmp_path / "thumbs2"))
     page._info[str(p)] = {"path": str(p), "folder": str(tmp_path), "size": 1, "mtime": 1}
     page._ensure_info([[str(p)]])
     assert page._info[str(p)]["width"] == 123
-
-
-def test_exact_phase_emits_partial_results(tmp_path, monkeypatch):
-    """Точные дубликаты должны отдаваться по ходу хеширования, а не в конце."""
-    from app import duplicates_controller as dc
-
-    class _Catalog:
-        def sha_cache(self, paths):
-            return {}
-
-        def hash_cache_put_many(self, rows):
-            pass
-
-    ctrl = DuplicatesController(_Catalog(), str(tmp_path / "thumbs"))
-    n = 130
-    paths = [f"/p/{i:04d}.jpg" for i in range(n)]
-    snap = HashSnapshot(
-        paths,
-        np.full(n, 100, dtype=np.int64),
-        np.zeros(n, dtype=np.int64),
-        np.zeros((n, 4), dtype=np.uint64),
-        np.zeros(n, dtype=bool),
-    )
-    monkeypatch.setattr(dc, "PARTIAL_SAVE_INTERVAL", 0.0)
-    # каждый десяток файлов даёт свою группу
-    monkeypatch.setattr(dc, "sha256_file", lambda p: "h" + p[-5])
-    emitted = []
-    ctrl._sig.exactReady.connect(lambda g: emitted.append(len(g)))
-    assert ctrl._run_exact(snap) is False
-    # 130 кандидатов — это 3 пачки по 64: промежуточные отдачи были
-    assert len(emitted) >= 2
-    # 10 групп: по последней цифре имени (0000…0129)
-    assert emitted[-1] == 10
 
 
 def test_stale_duplicate_cache_is_shown_with_warning(tmp_path):

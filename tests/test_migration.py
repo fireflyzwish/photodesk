@@ -71,14 +71,6 @@ def test_migration_v7_to_v13(tmp_path: Path):
         sconn.close()
     assert "block_sha256" in cols
 
-    # Проверяем колонку clip_embedding
-    sconn = sqlite3.connect(str(sim))
-    try:
-        cols = {r[1] for r in sconn.execute("PRAGMA table_info(photo_semantic)")}
-    finally:
-        sconn.close()
-    assert "clip_embedding" in cols
-
 def test_migrations_are_recorded_per_version(tmp_path: Path):
     cat = Catalog(tmp_path / "fresh.db")
     conn = sqlite3.connect(str(cat.db_path))
@@ -88,7 +80,8 @@ def test_migrations_are_recorded_per_version(tmp_path: Path):
                 "SELECT version FROM schema_migrations ORDER BY version"
             )
         ]
-        assert versions == list(range(2, 14))
+        # миграция 10 (legacy clip_embedding) удалена вместе с CLIP/SigLIP-полем
+        assert versions == [2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13]
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
     finally:
         conn.close()
