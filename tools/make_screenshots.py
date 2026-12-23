@@ -96,6 +96,14 @@ def fill_catalog(catalog: Catalog, root: Path, photos: list[Path]):
             "mtime": int(stat.st_mtime),
         })
     catalog.upsert_photos(rows)
+    # Small neutral tags and ratings to show card badges in the screenshot.
+    catalog.add_tag("coast")
+    catalog.add_tag("city")
+    catalog.add_tag("archive")
+    for idx, row in enumerate(rows):
+        catalog.apply_tags([row["path"]], add=(("coast", "city", "archive")[idx % 3],))
+        if idx % 2 == 0:
+            catalog.set_rating(row["path"], 6 + (idx % 4))
 
 
 def wait_until(predicate, timeout=10.0):
@@ -126,12 +134,20 @@ def main():
 
     window = MainWindow(Path(os.environ["PHOTODESK_HOME"]))
     window.resize(1280, 800)
+    #startup-страница игнорирует авто-выбор папки; генератор эмулирует
+    # намеренную навигацию пользователя, чтобы показать библиотеку.
+    window._start_page_active = False
+    window._user_navigated = True
     window._on_folder_selected(str(root))
     wait_until(lambda: window.model.photoCount() >= len(photos), timeout=15.0)
     for photo in window.model.photoList():
         original = Path(photo["path"])
         if original.exists():
             window.model.setThumb(photo["path"], str(original), 480, 320, "", 0)
+    # Пересчёт кэша sizeHint раскладки после загрузки метаданных/превью.
+    window.model.layoutChanged.emit()
+    window.grid.doItemsLayout()
+    window.grid.viewport().update()
     QApplication.processEvents()
     grab(window, "01-library.png")
 
@@ -164,7 +180,8 @@ def main():
         }
         for path in group
     }
-    dup._cache_scores = {group[0]: 100.0, group[1]: 100.0}
+    # Pair-keyed scores used by the current duplicate presenter.
+    dup._cache_scores = {(group[0], group[1]): 100.0}
     dup._recluster()
     dup._rebuild_groups()
     dup._update_views()
