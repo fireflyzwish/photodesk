@@ -47,6 +47,7 @@ META
     --hidden-import qfluentwidgets --hidden-import app.build_info \
     --add-data "$MODEL_DIR:.model-cache/candidates/dinov2-small-int8" \
     --add-data "CHANGELOG.md:." \
+    --add-data "app/build_info.py:app" \
     main.py
 
 # 3. собираем структуру AppDir
