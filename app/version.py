@@ -11,7 +11,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 APP_VERSION = "0.10"
-RELEASE_DATE = "2026-12-20"
+RELEASE_DATE = "2026-12-23"
 
 
 def _git(*args: str) -> str:
@@ -27,10 +27,23 @@ def _git(*args: str) -> str:
     return ""
 
 
+def _build_meta() -> dict[str, str]:
+    """Метаданные сборки (сгенерированы tools/build_appimage.sh)."""
+    try:
+        from app import build_info
+
+        return {
+            "commit": str(getattr(build_info, "COMMIT", "")),
+            "date": str(getattr(build_info, "DATE", "")),
+        }
+    except Exception:
+        return {}
+
+
 @lru_cache(maxsize=1)
 def commit_tag() -> str:
-    """Короткий git-хеш текущей версии или 'dev' в сборке без .git."""
-    return _git("rev-parse", "--short", "HEAD") or "dev"
+    """Короткий git-хеш текущей версии или хеш сборки без .git."""
+    return _git("rev-parse", "--short", "HEAD") or _build_meta().get("commit") or "dev"
 
 
 @lru_cache(maxsize=1)
@@ -94,7 +107,7 @@ def commit_date() -> str:
     В «О программе» должна быть актуальная дата сборки, а не зашитая в
     переводе: иначе после каждого коммита строка «Дата:» врала.
     """
-    return _git("log", "-1", "--format=%cs") or RELEASE_DATE
+    return _git("log", "-1", "--format=%cs") or _build_meta().get("date") or RELEASE_DATE
 
 
 def release_date() -> str:

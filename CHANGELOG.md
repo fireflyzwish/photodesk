@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Исправление**: «О программе» в AppImage и при запуске из исходников теперь совпадают — сборка записывает `app/build_info.py` (хеш и дата коммита), который `app/version.py` использует как fallback вместо «Сборка: dev» и старой `RELEASE_DATE`.
 - **Сборка AppImage**: `tools/build_appimage.sh` добавляет `CHANGELOG.md` в PyInstaller-бандл (иначе «О программе» в AppImage не показывает историю) и на Debian 13/FUSE3 вызывает `appimagetool` напрямую с fallback на `--appimage-extract-and-run`.
 ## v0.10.0 (2026-12-23)
 
