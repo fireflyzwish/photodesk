@@ -27,7 +27,7 @@ def build_main_menu(host) -> None:
     file_menu.addAction(del_act)
     file_menu.addSeparator()
     exit_act = QAction(t('ui_c42457057d1a', "Выход"), host)
-    exit_act.triggered.connect(host.close)
+    exit_act.triggered.connect(host._quit_app)
     file_menu.addAction(exit_act)
 
     # «Вид» — подменю для файлов и папок: сортировка + порядок отображения

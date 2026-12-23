@@ -288,7 +288,72 @@ class MainWindow(
 
 
 
+    def _tray_icon(self):
+        """Пиктограмма приложения для трея (совпадает с иконкой окна)."""
+        icon = self.windowIcon()
+        if icon.isNull():
+            from main import make_app_icon
+            icon = make_app_icon()
+            self.setWindowIcon(icon)
+        return icon
+
+    def _ensure_tray(self):
+        from app.tray import PhotoDeskTray, tray_available
+
+        if getattr(self, "_tray", None) is not None:
+            return self._tray
+        if not tray_available():
+            return None
+        self._tray = PhotoDeskTray(self, self._tray_icon(), self)
+        self._tray.show()
+        return self._tray
+
+    def _quit_app(self):
+        """Принудительный выход (Файл → Выход / трей → Выйти), минуя трей."""
+        # Флаг до close(): closeEvent не должен предлагать «Свернуть в трей»
+        # и не должен прятать окно при явном выходе.
+        self._closing = True
+        tray = getattr(self, "_tray", None)
+        if tray is not None:
+            tray.hide()
+            tray.setParent(None)
+            self._tray = None
+        self.close()
+
+    def _minimize_to_tray(self) -> bool:
+        tray = self._ensure_tray()
+        if tray is None:
+            return False
+        self.hide()
+        tray.showMessage(
+            t('tray_tooltip', "PhotoDesk"),
+            t('close_tray_message', "PhotoDesk свёрнут в трей."),
+            tray.icon(),
+            2500,
+        )
+        return True
+
     def closeEvent(self, event):
+        # «Крестик» окна: в first close предлагаем выбор или сразу сворачиваем
+        # в трей according to настройке. Программный close() в среде без трея
+        # (тесты/оффскрин) работает как обычный выход.
+        if not self._closing:
+            from app.tray import ask_close_action, tray_available
+
+            action = str(self.settings.value("ui/close_action", "ask"))
+            if tray_available() and action in ("ask", "tray"):
+                if action == "ask" and not bool(getattr(self, "_close_choice_made", False)):
+                    choice = ask_close_action(self)
+                    if choice is None:
+                        event.ignore()
+                        return
+                    action = choice
+                    self._close_choice_made = True
+                    self.settings.setValue("ui/close_action", action)
+                    self.settings.sync()
+                if action == "tray" and self._minimize_to_tray():
+                    event.ignore()
+                    return
         self._closing = True
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("splitter", self.splitter.saveState())

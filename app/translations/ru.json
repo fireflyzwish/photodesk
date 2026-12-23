@@ -369,5 +369,16 @@
   "overlay_size_large": "Большие (как сейчас)",
   "overlay_size_medium": "Средние",
   "card_overlay_modes": "Показывать метки в:",
-  "card_overlay_mode_tip": "Показывать метки карточек в этом режиме"
+  "card_overlay_mode_tip": "Показывать метки карточек в этом режиме",
+  "behavior": "Поведение",
+  "close_action": "При закрытии окна:",
+  "close_ask": "Спрашивать при первом закрытии",
+  "close_tray": "Свернуть в трей",
+  "close_quit": "Выйти из программы",
+  "close_to_tray": "Свернуть в трей",
+  "tray_show": "Показать PhotoDesk",
+  "tray_quit": "Выйти",
+  "tray_tooltip": "PhotoDesk",
+  "close_tray_prompt": "Свернуть PhotoDesk в трей или завершить работу?",
+  "close_tray_message": "PhotoDesk свёрнут в трей. Нажмите на иконку, чтобы восстановить окно."
 }

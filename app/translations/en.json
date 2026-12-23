@@ -369,5 +369,16 @@
   "overlay_size_large": "Large (as now)",
   "overlay_size_medium": "Medium",
   "card_overlay_modes": "Show badges in:",
-  "card_overlay_mode_tip": "Show card badges in this mode"
+  "card_overlay_mode_tip": "Show card badges in this mode",
+  "behavior": "Behavior",
+  "close_action": "On window close:",
+  "close_ask": "Ask on first close",
+  "close_tray": "Minimize to tray",
+  "close_quit": "Exit application",
+  "close_to_tray": "Minimize to tray",
+  "tray_show": "Show PhotoDesk",
+  "tray_quit": "Exit",
+  "tray_tooltip": "PhotoDesk",
+  "close_tray_prompt": "Minimize PhotoDesk to the tray or quit?",
+  "close_tray_message": "PhotoDesk is minimized to the tray. Click the icon to restore it."
 }

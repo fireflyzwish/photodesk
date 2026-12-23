@@ -227,6 +227,7 @@ def build_file_types_tab(host) -> QWidget:
 class GeneralControls:
     box: QWidget
     lang_combo: QComboBox
+    close_combo: QComboBox
 
 
 def build_general_tab(host) -> GeneralControls:
@@ -267,9 +268,22 @@ def build_general_tab(host) -> GeneralControls:
     data_dir_row.addWidget(data_dir_btn)
     form_g.addRow(t("data_dir", "Папка данных:"), data_dir_row)
 
+    FormHelpers().section_title(form_g, t("behavior", "Поведение"))
+    close_combo = QComboBox()
+    close_combo.setObjectName("closeActionCombo")
+    for value, label in (
+        ("ask", t("close_ask", "Спрашивать при первом закрытии")),
+        ("tray", t("close_tray", "Свернуть в трей")),
+        ("quit", t("close_quit", "Выйти из программы")),
+    ):
+        close_combo.addItem(label, value)
+    close_idx = close_combo.findData(str(host.settings.value("ui/close_action", "ask")))
+    close_combo.setCurrentIndex(max(0, close_idx))
+    form_g.addRow(t("close_action", "При закрытии окна:"), close_combo)
+
     # Store reference to OK button for enabling/disabling
     host._settings_ok_btn = None
-    return GeneralControls(box=tab_general, lang_combo=lang_combo)
+    return GeneralControls(box=tab_general, lang_combo=lang_combo, close_combo=close_combo)
 
 
 @dataclass

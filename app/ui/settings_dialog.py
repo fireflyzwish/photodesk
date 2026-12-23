@@ -65,6 +65,7 @@ def open_settings(host) -> None:
     # --- Общие ---
     general = build_general_tab(host)
     lang_combo = general.lang_combo
+    close_combo = general.close_combo
     tabs.addTab(general.box, t("general", "Общие"))
 
     # --- Вид ---
@@ -518,6 +519,7 @@ def open_settings(host) -> None:
         selected_language = str(lang_combo.currentData())
         language_changed = selected_language != str(host.settings.value("ui/language", "ru"))
         host.settings.setValue("ui/language", selected_language)
+        host.settings.setValue("ui/close_action", close_combo.currentData())
         set_language(selected_language)
         if language_changed and hasattr(host, "_retranslate_ui"):
             # Меню и другие статичные подписи создаются один раз в __init__:
