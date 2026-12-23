@@ -455,6 +455,14 @@ class PhotoRepositoryMixin(CatalogBase):
             ).fetchone()
             if row is not None:
                 return row
+        # COLLATE NOCASE в SQLite сворачивает только ASCII: для кириллицы и
+        # других не-ASCII символов регистронезависимый поиск не работает.
+        # Fallback нужен только при промахе точного поиска (реальные переносы
+        # почти всегда находятся выше), поэтому полный проход допустим.
+        folded = _norm(path).casefold()
+        for row in conn.execute("SELECT * FROM photos"):
+            if _norm(row["path"]).casefold() == folded:
+                return row
         return None
 
     def _missing_moved(self, norm_moves: list[tuple[str, str]]) -> list[str]:
