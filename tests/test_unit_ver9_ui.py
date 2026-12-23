@@ -445,6 +445,7 @@ def test_i18n_catalogs_switch_language(tmp_path):
 
 def test_about_dialog_shows_current_version(tmp_path):
     from app.main_window import MainWindow
+    from app.version import APP_VERSION
     from PySide6.QtWidgets import QMessageBox
 
     win = MainWindow(tmp_path / "data")
@@ -461,7 +462,7 @@ def test_about_dialog_shows_current_version(tmp_path):
     finally:
         QMessageBox.about = original
         win.close()
-    assert "0.9" in captured["text"]
+    assert APP_VERSION in captured["text"]
     assert "Сборка:" in captured["text"] and "Дата:" in captured["text"]
 
 

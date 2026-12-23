@@ -448,6 +448,9 @@ class MainWindow(
         """Пересоздать части UI с фиксированными строками после смены языка."""
         # QMenuBar.clear() делает build_main_menu идемпотентным.
         self._build_menu()
+        tray = getattr(self, "_tray", None)
+        if tray is not None:
+            tray.refresh_language()
         self.setWindowTitle(APP_TITLE)
         if hasattr(self, "search"):
             self.search.setPlaceholderText(t('ui_9fbeb9103feb', "Поиск по имени файла или папке…"))

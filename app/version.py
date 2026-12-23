@@ -10,7 +10,7 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-APP_VERSION = "0.9"
+APP_VERSION = "0.10"
 RELEASE_DATE = "2026-12-20"
 
 

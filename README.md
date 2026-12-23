@@ -1,4 +1,4 @@
-# PhotoDesk 0.9
+# PhotoDesk 0.10
 
 Photo manager for Debian/Ubuntu: tagging, 1–10 star ratings, file-type
 filtering, photo editing, video playback and duplicate search (exact copies

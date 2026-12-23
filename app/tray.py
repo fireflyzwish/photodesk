@@ -51,15 +51,19 @@ class PhotoDeskTray(QSystemTrayIcon):
     def __init__(self, host, icon, parent=None):
         super().__init__(icon, parent)
         self._host = host
+        self.activated.connect(self._on_activated)
+        self.refresh_language()
+
+    def refresh_language(self):
+        """Пересоздать контекстное меню и подсказку после смены языка."""
         menu = QMenu()
         show_act = menu.addAction(t("tray_show", "Показать PhotoDesk"))
         show_act.triggered.connect(self.show_window)
         menu.addSeparator()
         quit_act = menu.addAction(t("tray_quit", "Выйти"))
-        quit_act.triggered.connect(host._quit_app)
+        quit_act.triggered.connect(self._host._quit_app)
         self.setContextMenu(menu)
         self.setToolTip(t("tray_tooltip", "PhotoDesk"))
-        self.activated.connect(self._on_activated)
 
     def _on_activated(self, reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger,

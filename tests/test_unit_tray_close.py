@@ -90,3 +90,30 @@ def test_menu_exit_bypasses_tray(qapp, tmp_path, monkeypatch):
     win.show()
     win._quit_app()
     assert win._closing is True
+
+
+def test_tray_menu_retranslates_on_language_change(qapp, tmp_path):
+    from app.i18n import get_language, set_language
+    from app.tray import PhotoDeskTray
+
+    prev = get_language()
+    win = MainWindow(tmp_path / "data")
+    icon = qapp.style().standardIcon(
+        __import__("PySide6.QtWidgets", fromlist=["QStyle"]).QStyle.StandardPixmap.SP_ComputerIcon
+    )
+    tray = PhotoDeskTray(win, icon)
+    try:
+        set_language("ru")
+        tray.refresh_language()
+        assert [a.text() for a in tray.contextMenu().actions() if a.text()] == [
+            "Показать PhotoDesk", "Выйти",
+        ]
+        set_language("en")
+        tray.refresh_language()
+        assert [a.text() for a in tray.contextMenu().actions() if a.text()] == [
+            "Show PhotoDesk", "Exit",
+        ]
+    finally:
+        tray.hide()
+        set_language(prev)
+        win.close()

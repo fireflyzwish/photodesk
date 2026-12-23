@@ -121,7 +121,7 @@
   "tip_feature_cache": "Maximum on-disk size of the feature cache.",
   "tip_video_preview": "Percentage of a video frame used as its preview.",
   "prefetch_files": "Prefetch files:",
-  "about_text": "PhotoDesk 0.9\nBuild: {commit}\nDate: {date}\n\nPhoto manager with tags, ratings, duplicate search and editing.",
+  "about_text": "PhotoDesk 0.10\nBuild: {commit}\nDate: {date}\n\nPhoto manager with tags, ratings, duplicate search and editing.",
   "ui_69a6684a1e47": "Verification of the database",
   "ui_d149582cec59": "Open the folder...",
   "ui_81fe5bce7000": "Remove selected",
