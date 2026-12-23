@@ -18,15 +18,16 @@ fi
 # 1b. Метаданные сборки: AppImage не содержит .git, поэтому без них
 # «О программе» показывало «Сборка: dev» и старую дату из RELEASE_DATE.
 "$PY" - <<'META'
+import os
 from datetime import date
 from pathlib import Path
 import subprocess
 
-commit = subprocess.run(
+commit = os.environ.get("PD_BUILD_COMMIT") or subprocess.run(
     ["git", "rev-parse", "--short", "HEAD"],
     capture_output=True, text=True, check=True,
 ).stdout.strip()
-stamp = subprocess.run(
+stamp = os.environ.get("PD_BUILD_DATE") or subprocess.run(
     ["git", "log", "-1", "--format=%cs"],
     capture_output=True, text=True, check=True,
 ).stdout.strip() or date.today().isoformat()
