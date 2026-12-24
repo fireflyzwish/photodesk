@@ -287,3 +287,28 @@ def test_ann_candidates_handles_missing_first_embedding():
         paths=paths, loader=lambda p: embeddings.get(p), bands=4, bits=4
     )
     assert ("/b.jpg", "/c.jpg") in pairs
+
+
+def test_collapsed_task_queue_fits_title_and_buttons(tmp_path):
+    from app.main_window import MainWindow
+    from app.ui.task_queue import TaskPriority
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow(tmp_path / "data")
+    try:
+        q = win._task_queue
+        q.add_task("a", "Задача A", priority=TaskPriority.NORMAL)
+        q.add_task("b", "Задача B", priority=TaskPriority.LOW)
+        q.add_task("c", "Задача C", priority=TaskPriority.LOW)
+        q._expanded = False
+        q._toggle.setText("▸")
+        q._fit()
+        win._position_task_queue()
+        app.processEvents()
+        title_needed = q._title.sizeHint().width()
+        assert q._title.width() >= title_needed, (q._title.width(), title_needed)
+        # и панель остаётся компактной, а не разворачивается на 420+
+        assert q.width() < 300, q.width()
+    finally:
+        win.close()

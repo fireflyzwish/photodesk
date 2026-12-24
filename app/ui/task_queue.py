@@ -285,9 +285,9 @@ class _TaskQueuePanel(QFrame):
         self._header = QHBoxLayout()
         self._header.setContentsMargins(0, 0, 0, 0)
         self._header.setSpacing(8)
-        title = QLabel(t('ui_a8a991a2f003', "Очередь задач"))
-        title.setStyleSheet("font-weight: 600;")
-        self._header.addWidget(title, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._title = QLabel(t('ui_a8a991a2f003', "Очередь задач"))
+        self._title.setStyleSheet("font-weight: 600;")
+        self._header.addWidget(self._title, 0, Qt.AlignmentFlag.AlignVCenter)
         self._count = QLabel("")
         self._header.addWidget(self._count, 0, Qt.AlignmentFlag.AlignVCenter)
         self._header.addStretch(1)
@@ -404,15 +404,29 @@ class _TaskQueuePanel(QFrame):
             return
 
     def collapsedWidth(self) -> int:
-        """Natural width of the collapsed header: label, count and two buttons."""
+        """Natural width of the collapsed header: title, count and two buttons.
+
+        Раньше заголовок не учитывался (считались только счётчик и кнопки),
+        поэтому панель сжималась до ~120 px и текст «Очередь задач» обрезался
+        до «Оче…». Учитываем фактическую ширину заголовка и все 3 промежутка
+        между 4 виджетами строки заголовка.
+        """
+        title_w = max(
+            self._title.sizeHint().width(),
+            self._title.fontMetrics().horizontalAdvance(self._title.text()),
+        )
         widths = [
+            title_w,
             self._count.sizeHint().width(),
             self._toggle.sizeHint().width(),
             self._close_btn.sizeHint().width(),
         ]
         margins = self._root.contentsMargins()
-        spacing = self._header.spacing() * 2
-        return int(sum(widths) + margins.left() + margins.right() + spacing + 8)
+        spacing = self._header.spacing() * 3
+        return int(
+            sum(widths) + margins.left() + margins.right()
+            + spacing + self.frameWidth() * 2 + 8
+        )
 
     def _on_toggle(self):
         self._expanded = not self._expanded
