@@ -37,6 +37,10 @@ class MlIndexer(QObject):
     def running(self) -> bool:
         return self._running
 
+    @property
+    def paused(self) -> bool:
+        return not self._pause.is_set()
+
     def start(self):
         if self._running:
             return
@@ -93,7 +97,7 @@ class MlIndexer(QObject):
                 self._pause.wait()
                 total += 1
                 if not is_image(path):
-                    # видео/документы не индексируются моделью изображений;
+                    # видео не индексируется моделью изображений;
                     # старые записи об ошибках для них больше не актуальны
                     non_images.append(path)
                     continue

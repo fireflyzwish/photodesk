@@ -129,6 +129,7 @@ class BackgroundCoordinatorMixin(MixinBase):
             # Duplicates search cancelled - resume any paused high-priority tasks
             self._task_queue.set_status("duplicates", "cancelled")
         elif key == "ml":
+            self._ml_rescan_requested = False
             indexer = getattr(self, "_ml_indexer", None)
             if indexer is not None:
                 indexer.stop()
@@ -160,6 +161,15 @@ class BackgroundCoordinatorMixin(MixinBase):
                 else:
                     self._worker.pause_scan()
                     self._task_queue.set_status("scan", "paused")
+        elif key == "ml":
+            indexer = getattr(self, "_ml_indexer", None)
+            if indexer is not None and getattr(indexer, "running", False):
+                if getattr(indexer, "paused", False):
+                    indexer.resume()
+                    self._task_queue.set_status("ml", "running")
+                else:
+                    indexer.pause()
+                    self._task_queue.set_status("ml", "paused")
     def _on_task_queue_closed(self):
         """Панель скрыта пользователем; автоскрытие при пустой очереди остаётся включённым."""
         self._task_queue.hide()
@@ -249,6 +259,7 @@ class BackgroundCoordinatorMixin(MixinBase):
         roots = self.catalog.list_roots()
         if not roots:
             return
+        started = 0
         for r in roots:
             # Автоскан при запуске касается только режима «сканировать всегда»:
             # once/off не должны обновляться сами (off вообще не должен
@@ -256,12 +267,25 @@ class BackgroundCoordinatorMixin(MixinBase):
             if r.get("mode", "always") != "always":
                 continue
             # фоновый автопрогон не должен «открывать» папку в ленте
+            if self._is_scanning(r["path"]):
+                continue
             self._scan_root(r["path"], full, select=False)
+            started += 1
             if full:
                 scan_settings.mark_full_done(self.settings, r["path"])
         if full:
             self.settings.sync()
-        self._task_queue.add_task("scan", t("full_scan", "Полное сканирование") if full else t("fast_scan", "Быстрое сканирование"), priority=TaskPriority.HIGH, pausable=True)
+        if started:
+            self._task_queue.add_task(
+                "scan",
+                t("full_scan", "Полное сканирование") if full else t("fast_scan", "Быстрое сканирование"),
+                priority=TaskPriority.HIGH, pausable=True,
+            )
+        else:
+            # Нет корней в режиме «сканировать всегда»: скан не запустится,
+            # но это не должно оставлять «вечную» строку scan и мешать
+            # обработке уже ожидающих хешей.
+            QTimer.singleShot(0, self._maybe_start_hashing)
     def _on_folder_scanned(self, root: str, folders: dict[str, int]):
         self.catalog.replace_root_scan(root, folders)
         self._scan_visited[root] = len(folders)
@@ -292,6 +316,28 @@ class BackgroundCoordinatorMixin(MixinBase):
             # обзор открыт — подтянуть новые фото из просканированного корня.
             # На чистой стартовой странице не «автокликаем» по корню.
             self._load_overview()
+    def _on_scan_changes(self, root: str, added: int, updated: int, removed: int):
+        """Запомнить, что скан изменил состав библиотеки (нужны hash/ML)."""
+        if self._closing:
+            return
+        if added or updated or removed:
+            self._scan_had_changes = True
+
+    def _request_new_photo_processing(self):
+        """Пересчитать хеши и ML-эмбеддинги для новых/изменённых фото."""
+        if self._closing:
+            return
+        if self._hash_enabled() and not self._hash_cancel_requested:
+            if self._hash_svc.running:
+                # start() у HashService выставляет _restart: после текущего
+                # прохода будет ещё один и захватит только что добавленные строки
+                self._hash_svc.start()
+            else:
+                self._maybe_start_hashing()
+        request_ml = getattr(self, "_request_ml_index_update", None)
+        if callable(request_ml):
+            request_ml()
+
     def _on_root_folders_scanned(self, root: str):
         if self._closing:
             return
@@ -311,10 +357,19 @@ class BackgroundCoordinatorMixin(MixinBase):
                 # отслеживаемых корней) — показать её содержимое напрямую
                 self._on_folder_selected(pending)
         if not self._scanning_roots_snapshot():
+            changed = bool(getattr(self, "_scan_had_changes", False))
+            self._scan_had_changes = False
             if self._hash_cancel_requested or not self._hash_enabled():
                 self._task_queue.remove_task("hash")
             elif not self._hash_svc.running:
                 self._maybe_start_hashing()
+            elif changed:
+                # Текущий проход уже мог пройти новые строки; просим ещё один
+                self._hash_svc.start()
+            if changed:
+                request_ml = getattr(self, "_request_ml_index_update", None)
+                if callable(request_ml):
+                    request_ml()
     def _on_photos_scanned(self, root: str, photos: list):
         count = len(photos or [])
         self._task_queue.update_task("scan", count, 0, t("scanning_photos_fmt", "Сканирование: {root} · фото: {count}").format(root=root, count=count))

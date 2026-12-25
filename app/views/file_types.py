@@ -1,15 +1,11 @@
 """Константы групп типов файлов для отображения в библиотеке."""
 
-from app.imaging import IMAGE_EXTS
+from app.imaging import IMAGE_EXTS, VIDEO_EXTS
 
-# группы типов файлов: подпись -> список расширений
+# Только фото и видео; документы в библиотеке не поддерживаются.
 FILE_TYPE_GROUPS = {
     "Изображения": sorted(IMAGE_EXTS),
-    "Видео": [".mp4", ".avi", ".mkv", ".mov", ".wmv", ".flv"],
-    "Документы": [
-        ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
-        ".odt", ".ods", ".odp", ".txt", ".rtf",
-    ],
+    "Видео": sorted(VIDEO_EXTS),
 }
 
 ALL_FILE_EXTS = {ext for exts in FILE_TYPE_GROUPS.values() for ext in exts}

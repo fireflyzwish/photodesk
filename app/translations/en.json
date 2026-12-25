@@ -531,5 +531,12 @@
   "lazy_semantic_note": " · Large library: the “similar” threshold is automatically tightened to 0.95 (otherwise there would be billions of pairs). For a softer threshold, select a specific folder.",
   "folder_scope_fmt": "Folder: {path}",
   "tab_disabled_fmt": "{base} (off)",
-  "to_trash_button_fmt": "Move to Trash ({count})"
+  "to_trash_button_fmt": "Move to Trash ({count})",
+  "folder_no_photos": "Selected folders contain no photos",
+  "folder_rating_status_fmt": "Rating for {count} photos: {label}",
+  "folder_move_conflict_fmt": "Could not move folders (already exists or nested): {names}",
+  "folder_move_failed_fmt": "Could not move folders: {count}",
+  "folder_move_catalog_failed_fmt": "Could not update catalog. Folders restored: {restored} of {total}.",
+  "folders_moved_status_fmt": "Folders moved: {count} → {folder}",
+  "move_failed_count_fmt": ", failed: {count}"
 }

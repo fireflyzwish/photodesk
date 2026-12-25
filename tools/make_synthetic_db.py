@@ -25,8 +25,7 @@ from app.catalog import Catalog
 
 IMAGE_EXTS = [".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"]
 VIDEO_EXTS = [".mp4", ".mov", ".mkv", ".avi"]
-DOC_EXTS = [".pdf", ".txt", ".docx"]
-ALL_EXTS = IMAGE_EXTS + VIDEO_EXTS + DOC_EXTS
+ALL_EXTS = IMAGE_EXTS + VIDEO_EXTS
 TAGS = ["семья", "отпуск", "работа", "природа", "город", "портрет", "ночь", "лето", "зима", "животные"]
 
 

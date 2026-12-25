@@ -661,6 +661,7 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
                 "updated_at INTEGER NOT NULL)"
             )),
             Migration(13, "tag_color", add_column("tags", "color", "TEXT")),
+            Migration(14, "drop_documents", lambda c: self._prune_unsupported_photos_conn(c)),
         ]
 
     @staticmethod

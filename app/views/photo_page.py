@@ -273,6 +273,7 @@ class PhotoPage(QWidget):
         # Navigation buttons will be placed next to the thumb strip
         self.strip = ThumbStrip()
         self.strip.photoChosen.connect(self._on_strip_chosen)
+        self.strip.stepRequested.connect(self.navigate)
 
         # Create a container for strip + nav buttons
         strip_container = QWidget()

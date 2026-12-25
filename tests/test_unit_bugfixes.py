@@ -312,3 +312,555 @@ def test_collapsed_task_queue_fits_title_and_buttons(tmp_path):
         assert q.width() < 300, q.width()
     finally:
         win.close()
+
+
+def test_new_photo_after_scan_is_hashed_and_ml_indexed(tmp_path, monkeypatch):
+    """Новое фото, появившееся после скана, подхватывают hash и ML-индексатор."""
+    import time
+
+    import numpy as np
+    from app import onnx_embeddings as ml
+    from app.main_window import MainWindow
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(ml, "is_available", lambda *a, **k: True)
+    monkeypatch.setattr(ml, "model_version", lambda *a, **k: "scan-test")
+    monkeypatch.setattr(
+        ml, "encode_images",
+        lambda images, threads=4: [np.ones(ml.DIM, dtype=np.float32) for _ in images],
+    )
+    root = tmp_path / "lib"
+    root.mkdir()
+    a = root / "a.jpg"
+    b = root / "b.jpg"
+    from PIL import Image
+    Image.new("RGB", (12, 12), (10, 20, 30)).save(a, "JPEG")
+
+    def pump_until(pred, timeout=10.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            app.processEvents()
+            if pred():
+                return True
+            time.sleep(0.01)
+        return False
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        win.catalog.add_root(str(root))
+        win._scan_root(str(root), select=False)
+        assert pump_until(
+            lambda: not win._scanning_roots_snapshot()
+            and not win._ml_active
+            and not win._hash_svc.running
+            and str(a) in win.catalog.embedding_mtimes(ml.SPACE, "scan-test", ml.DIM)
+            and win.catalog.hash_cache_get(str(a)) is not None
+        ), "первый скан не завершил hash/ML"
+
+        Image.new("RGB", (14, 14), (200, 100, 50)).save(b, "JPEG")
+        win._scan_root(str(root), select=False)
+        assert pump_until(
+            lambda: not win._scanning_roots_snapshot()
+            and not win._ml_active
+            and not win._hash_svc.running
+            and str(b) in win.catalog.embedding_mtimes(ml.SPACE, "scan-test", ml.DIM)
+            and win.catalog.hash_cache_get(str(b)) is not None
+        ), "новое фото после скана не получило hash/ML-вектор"
+    finally:
+        win.close()
+
+
+def test_scan_change_restarts_running_hash_and_requests_ml_rescan(tmp_path, monkeypatch):
+    from app.main_window import MainWindow
+
+    win = MainWindow(tmp_path / "data")
+    original_hash = win._hash_svc
+    original_ml = win._ml_indexer
+    try:
+        class FakeHash:
+            running = True
+
+            def __init__(self):
+                self.starts = 0
+
+            def start(self):
+                self.starts += 1
+
+        class FakeML:
+            running = True
+
+            def __init__(self):
+                self.starts = 0
+
+            def start(self):
+                self.starts += 1
+
+        fake_hash = FakeHash()
+        fake_ml = FakeML()
+        win._hash_svc = fake_hash
+        win._ml_indexer = fake_ml
+        win._ml_active = True
+        import app.onnx_embeddings as ml
+        monkeypatch.setattr(ml, "is_available", lambda *a, **k: True)
+        win._scan_had_changes = True
+        win._on_root_folders_scanned(str(tmp_path / "lib"))
+        assert fake_hash.starts == 1, "работающий hash не получил запрос на доп. проход"
+        assert win._ml_rescan_requested, "ML-индексатору не выставлен запрос на повторный проход"
+        # завершение текущего ML-прохода должно запустить отложенный
+        fake_ml.running = False
+        win._on_ml_finished(False)
+        assert fake_ml.starts == 1
+    finally:
+        win._hash_svc = original_hash
+        win._ml_indexer = original_ml
+        win._ml_rescan_requested = False
+        win._ml_active = False
+        win.close()
+
+
+def test_scan_all_without_always_roots_does_not_leave_stuck_scan_task(tmp_path):
+    from app.main_window import MainWindow
+
+    root = tmp_path / "lib"
+    root.mkdir()
+    win = MainWindow(tmp_path / "data")
+    try:
+        win.catalog.add_root(str(root), "once")
+        win._scan_all(False)
+        assert "scan" not in win._task_queue._tasks
+        assert not win._scanning_roots_snapshot()
+    finally:
+        win.close()
+
+
+def test_only_photos_and_videos_supported_and_old_docs_stripped(tmp_path):
+    from app import imaging
+    from app.views.file_types import FILE_TYPE_GROUPS
+
+    assert set(FILE_TYPE_GROUPS) == {"Изображения", "Видео"}
+    assert ".pdf" not in imaging.ALL_SUPPORTED_EXTS
+    assert ".txt" not in imaging.ALL_SUPPORTED_EXTS
+    assert not hasattr(imaging, "is_document")
+    prev = imaging._allowed_exts()
+    try:
+        imaging.set_allowed_exts([".jpg", ".pdf", ".txt"])
+        assert imaging.is_supported("a.jpg")
+        assert not imaging.is_supported("a.pdf")
+        assert not imaging.is_supported("a.txt")
+    finally:
+        imaging.set_allowed_exts(prev)
+
+    # старый INI с включёнными документами очищается при запуске
+    from app.config import settings
+    from app.main_window import MainWindow
+    s = settings()
+    s.setValue("file_types/enabled", ".jpg,.pdf,.txt,.mp4")
+    s.setValue("file_types/migrated_v2", "true")
+    s.sync()
+    win = MainWindow(tmp_path / "data")
+    try:
+        enabled = {x for x in str(win.settings.value("file_types/enabled", "")).split(",") if x}
+        assert ".jpg" in enabled and ".mp4" in enabled
+        assert ".pdf" not in enabled and ".txt" not in enabled
+        assert not imaging.is_supported("doc.pdf")
+        assert imaging.is_supported("photo.jpg")
+    finally:
+        win.close()
+
+
+def test_external_file_move_updates_size_and_mtime_immediately(tmp_path):
+    import shutil
+
+    from app.main_window import MainWindow
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        src_dir = tmp_path / "src"
+        dst_dir = tmp_path / "dst"
+        src_dir.mkdir()
+        dst_dir.mkdir()
+        src = src_dir / "photo.jpg"
+        src.write_bytes(b"photo-bytes-12345")
+        dst = dst_dir / "photo.jpg"
+        shutil.move(str(src), str(dst))
+        assert win._commit_file_moves([(str(src), str(dst))]) is True
+        row = win.catalog.get_photo(str(dst))
+        assert row is not None
+        assert row["size"] == dst.stat().st_size > 0
+        assert row["mtime"] == int(dst.stat().st_mtime)
+    finally:
+        win.close()
+
+
+def test_ml_indexer_can_pause_and_resume_from_task_queue(tmp_path):
+    from app.main_window import MainWindow
+    from app.ui.task_queue import TaskPriority
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        win._task_queue.add_task(
+            "ml", "ML", cancellable=True, pausable=True, priority=TaskPriority.LOW
+        )
+        idx = win._ml_indexer
+        idx._running = True
+        try:
+            win._on_task_pause_requested("ml")
+            assert idx.paused
+            assert win._task_queue._tasks["ml"].is_paused()
+            win._on_task_pause_requested("ml")
+            assert not idx.paused
+            assert not win._task_queue._tasks["ml"].is_paused()
+        finally:
+            idx._pause.set()
+            idx._running = False
+    finally:
+        win.close()
+
+
+def test_thumb_strip_mouse_wheel_emits_navigation_steps():
+    from app.views.thumb_strip import ThumbStrip
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    strip = ThumbStrip()
+    strip.resize(420, 88)
+    strip.addPhoto(None, "a")
+    strip.addPhoto(None, "b")
+    strip.show()
+    app.processEvents()
+    steps = []
+    strip.stepRequested.connect(steps.append)
+    try:
+        def wheel(dy):
+            ev = QWheelEvent(
+                QPointF(10, 10), QPointF(10, 10), QPoint(0, 0), QPoint(0, dy),
+                Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                Qt.ScrollPhase.NoScrollPhase, False,
+            )
+            QApplication.sendEvent(strip._buttons[0], ev)
+
+        wheel(-120)
+        wheel(120)
+        assert steps == [1, -1]
+    finally:
+        strip.deleteLater()
+
+
+def _folder_entry(path: Path, name: str, count: int = 1, parent: Path | None = None) -> dict:
+    return {
+        "path": str(path),
+        "parent": str(parent) if parent is not None else None,
+        "name": name,
+        "photo_count": count,
+    }
+
+
+def test_folder_tree_multi_selection_and_context_menu_keeps_selection(tmp_path):
+    from app.views.folder_tree import FolderTree
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QTreeWidget
+
+    app = QApplication.instance() or QApplication([])
+    root = tmp_path / "lib"
+    a = root / "a"
+    b = root / "b"
+    for d in (root, a, b):
+        d.mkdir(parents=True)
+    tree = FolderTree()
+    tree.resize(320, 400)
+    tree.rebuild([
+        _folder_entry(root, "lib", 2),
+        _folder_entry(a, "a", 1, root),
+        _folder_entry(b, "b", 1, root),
+    ])
+    tree.materialize_all()
+    tree.show()
+    app.processEvents()
+    try:
+        assert tree.selectionMode() == QTreeWidget.SelectionMode.ExtendedSelection
+        item_a = next(it for it in tree._iter_items() if it.text(0) == "a")
+        item_b = next(it for it in tree._iter_items() if it.text(0) == "b")
+        item_a.setSelected(True)
+        item_b.setSelected(True)
+        assert set(tree.selected_folder_paths()) == {str(a), str(b)}
+
+        # правый клик по одной из выделенных папок сохраняет группу
+        item_a.parent().setExpanded(True)
+        tree.scrollToItem(item_a)
+        tree.doItemsLayout()
+        app.processEvents()
+        got = []
+        tree.folderContextMenuRequested.connect(lambda _pos, p: got.append(p))
+        tree._on_context_menu(tree.visualItemRect(item_a).center())
+        assert got and got[-1] == str(a)
+        assert set(tree.selected_folder_paths()) == {str(a), str(b)}
+
+        # правый клик по невыделенной папке выбирает только её
+        item_b.setSelected(False)
+        assert tree.selected_folder_paths() == [str(a)]
+        tree._on_context_menu(tree.visualItemRect(item_b).center())
+        assert tree.selected_folder_paths() == [str(b)]
+    finally:
+        tree.deleteLater()
+
+
+def test_folder_tree_internal_drag_move_emits_folders_dropped(tmp_path):
+    from app.views.folder_tree import FolderTree
+    from PySide6.QtCore import QEvent, QPoint, Qt
+    from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    base = tmp_path / "base"
+    parent = base / "parent"
+    a = parent / "a"
+    b = parent / "b"
+    target = base / "target"
+    for d in (parent, a, b, target):
+        d.mkdir(parents=True)
+    tree = FolderTree()
+    tree.resize(320, 400)
+    tree.rebuild([
+        _folder_entry(base, "base", 4),
+        _folder_entry(parent, "parent", 4, base),
+        _folder_entry(a, "a", 1, parent),
+        _folder_entry(b, "b", 1, parent),
+        _folder_entry(target, "target", 1, base),
+    ])
+    tree.materialize_all()
+    tree.show()
+    app.processEvents()
+    try:
+        # a и b — источники, target — цель (видимые строки)
+        base_item = next(it for it in tree._iter_items() if it.text(0) == "base")
+        base_item.setExpanded(True)
+        target_item = next(it for it in tree._iter_items() if it.text(0) == "target")
+        parent_item = next(it for it in tree._iter_items() if it.text(0) == "parent")
+        parent_item.setExpanded(True)
+        tree.doItemsLayout()
+        app.processEvents()
+        pos = tree.visualItemRect(target_item).center()
+        actions = Qt.DropAction.MoveAction | Qt.DropAction.CopyAction
+        mime = tree._folder_mime([str(a), str(b)])
+        enter = QDragEnterEvent(
+            pos, actions, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+        )
+        move = QDragMoveEvent(
+            pos, actions, mime, Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier, QEvent.Type.DragMove,
+        )
+        drop = QDropEvent(
+            pos, actions, mime, Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        got = []
+        tree.foldersMoved.connect(lambda srcs, t: got.append((srcs, t)))
+        tree.dragEnterEvent(enter)
+        assert enter.isAccepted()
+        tree.dragMoveEvent(move)
+        assert move.isAccepted()
+        tree.dropEvent(drop)
+        assert drop.isAccepted()
+        assert got and got[0][1] == str(target)
+        assert set(got[0][0]) == {os.path.normpath(str(a)), os.path.normpath(str(b))}
+
+        # в себя/потомка и с конфликтом имён переносить нельзя
+        assert tree._folder_drop_sources([str(a)], str(a)) == []
+        sub = a / "sub"
+        sub.mkdir()
+        assert tree._folder_drop_sources([str(a)], str(sub)) == []
+        conflict = target / "a"
+        conflict.mkdir()
+        assert tree._folder_drop_sources([str(a)], str(target)) == []
+    finally:
+        tree.deleteLater()
+
+
+def test_move_folders_physical_catalog_and_current_folder(tmp_path):
+    from app.main_window import MainWindow
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        base = tmp_path / "base"
+        src = base / "src"
+        sub = src / "sub"
+        target = base / "target"
+        for d in (sub, target):
+            d.mkdir(parents=True)
+        photo = sub / "a.jpg"
+        photo.write_bytes(b"x")
+        _add(win.catalog, photo, folder=sub)
+        win._current_folder = str(sub)
+
+        win._move_folders([str(src)], str(target))
+
+        moved = target / "src"
+        assert moved.is_dir() and not src.exists()
+        assert (moved / "sub" / "a.jpg").is_file()
+        assert win.catalog.get_photo(str(photo)) is None
+        assert win.catalog.get_photo(str(moved / "sub" / "a.jpg")) is not None
+        assert win._current_folder == str(moved / "sub")
+    finally:
+        win.close()
+
+
+def test_move_folders_rolls_back_on_catalog_error(tmp_path):
+    from app.main_window import MainWindow
+    from PySide6.QtWidgets import QMessageBox
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        base = tmp_path / "base"
+        src = base / "src"
+        target = base / "target"
+        src.mkdir(parents=True)
+        target.mkdir(parents=True)
+        photo = src / "a.jpg"
+        photo.write_bytes(b"x")
+        _add(win.catalog, photo, folder=src)
+
+        orig_warning = QMessageBox.warning
+        QMessageBox.warning = lambda *a, **k: None  # type: ignore[method-assign]
+        orig_rename = win.catalog.rename_folder
+        win.catalog.rename_folder = lambda old, new: (_ for _ in ()).throw(  # type: ignore[method-assign]
+            RuntimeError("db locked")
+        )
+        try:
+            win._move_folders([str(src)], str(target))
+        finally:
+            win.catalog.rename_folder = orig_rename  # type: ignore[method-assign]
+            QMessageBox.warning = orig_warning  # type: ignore[method-assign]
+
+        assert src.is_dir() and (src / "a.jpg").is_file()
+        assert not (target / "src").exists()
+        assert win.catalog.get_photo(str(photo)) is not None
+    finally:
+        win.close()
+
+
+def test_folder_bulk_tags_and_rating_include_nested_folders(tmp_path):
+    from app.main_window import MainWindow
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        lib = tmp_path / "lib"
+        folder = lib / "trip"
+        nested = folder / "day1"
+        other = lib / "other"
+        for d in (nested, other):
+            d.mkdir(parents=True)
+        p1 = folder / "a.jpg"
+        p2 = nested / "b.jpg"
+        p3 = other / "c.jpg"
+        for p in (p1, p2, p3):
+            p.write_bytes(b"x")
+            _add(win.catalog, p, folder=p.parent)
+
+        captured = []
+        orig_open = win._open_tags_dialog
+        win._open_tags_dialog = lambda paths: captured.append(list(paths))  # type: ignore[method-assign]
+        try:
+            win._open_tags_for_folders([str(folder)])
+            win._rate_folders(7, [str(folder)])
+        finally:
+            win._open_tags_dialog = orig_open  # type: ignore[method-assign]
+
+        assert len(captured) == 1
+        for paths in captured:
+            assert set(paths) == {str(p1), str(p2)}
+            assert str(p3) not in paths
+        assert win.catalog.rating_for_photo(str(p1)) == 7
+        assert win.catalog.rating_for_photo(str(p2)) == 7
+        assert win.catalog.rating_for_photo(str(p3)) == 0
+
+        # оценка 0 снимает оценку у всего содержимого папок
+        win._rate_folders(0, [str(folder)])
+        assert win.catalog.rating_for_photo(str(p1)) == 0
+        assert win.catalog.rating_for_photo(str(p2)) == 0
+    finally:
+        win.close()
+
+
+def test_folder_context_menu_has_bulk_tags_and_rating():
+    from app.ui.context_menus import ContextMenuFactory
+    from PySide6.QtWidgets import QApplication, QMenu
+
+    app = QApplication.instance() or QApplication([])
+    called = []
+    menu = ContextMenuFactory.create_folder_tree_menu(
+        None,
+        "/tmp/folder",
+        on_scan=lambda: None,
+        on_remove=lambda: None,
+        on_rename=lambda: None,
+        on_delete=lambda: None,
+        on_tags=lambda: called.append("tags"),
+        on_rating=lambda stars: called.append(("rating", stars)),
+    )
+    try:
+        assert isinstance(menu, QMenu)
+        texts = [a.text() for a in menu.actions()]
+        assert any("Тег" in x for x in texts)
+        assert any("Оценка" in x for x in texts)
+        rating_menu = next(a.menu() for a in menu.actions() if a.menu() is not None)
+        rating_menu.actions()[1].trigger()  # 1 ★
+        tags_action = next(a for a in menu.actions() if "Тег" in a.text())
+        tags_action.trigger()
+        assert "tags" in called
+        assert ("rating", 1) in called
+    finally:
+        menu.deleteLater()
+
+
+def test_search_from_start_page_can_be_cleared(tmp_path):
+    """Поиск со стартовой страницы не должен блокировать сброс фильтра."""
+    from app.i18n import t
+    from app.main_window import MainWindow
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        win._startup_load()
+        assert win.stack.currentWidget() is win.empty
+        assert win._start_page_active and not win._user_navigated
+
+        calls: list = []
+        win._search_ctrl.schedule = lambda text, *a, **k: calls.append(("search", text))  # type: ignore[method-assign]
+        win._lib_ctrl.load_overview = lambda *a, **k: calls.append(("overview",))  # type: ignore[method-assign]
+        win.search.setText("img")
+        win._flush_search()
+        assert not win._start_page_active and win._user_navigated
+        assert ("search", "img") in calls
+        assert win.stack.currentWidget() is win.grid
+        assert win._panel_title.text() == t("search_title_fmt", "Поиск: {text}").format(text="img")
+
+        calls.clear()
+        win.search.setText("")  # очистка поля / кнопка очистки
+        assert calls == [("overview",)]
+        assert win._search_text == ""
+        assert win._panel_title.text() == t("all_photos", "Все фото")
+        assert win.stack.currentWidget() is win.grid
+        # отложенная защита стартовой страницы не должна вернуть пустую
+        win._enforce_start_page()
+        assert win.stack.currentWidget() is win.grid
+    finally:
+        win.close()
+
+
+def test_search_enter_runs_immediately(tmp_path):
+    from app.main_window import MainWindow
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        calls: list = []
+        win._search_ctrl.run_now = lambda text, *a, **k: calls.append(("now", text))  # type: ignore[method-assign]
+        win._search_ctrl.schedule = lambda text, *a, **k: calls.append(("later", text))  # type: ignore[method-assign]
+        win.search.setText("img")
+        assert win._search_timer.isActive()
+        win.search.returnPressed.emit()
+        assert calls == [("now", "img")]
+        assert not win._search_timer.isActive()
+    finally:
+        win.close()

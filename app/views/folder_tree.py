@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import time
@@ -7,6 +8,7 @@ from PySide6.QtCore import QMimeData, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
+    QDrag,
     QDragEnterEvent,
     QDragMoveEvent,
     QDropEvent,
@@ -20,11 +22,12 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QHeaderView, QTreeWidget, QTreeWidgetItem
 
 from app import theme
-from app.paths import _norm  # noqa: E402
+from app.paths import _is_under, _norm  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
 _PLACEHOLDER_ROLE = int(Qt.ItemDataRole.UserRole) + 10
+FOLDER_MIME = "application/x-photodesk-folders"
 LIST_CHUNK = 300  # строк плоского списка за одну порцию
 
 
@@ -172,6 +175,7 @@ def rating_icon() -> QIcon:
 class FolderTree(QTreeWidget):
     folderSelected = Signal(str)
     filesDropped = Signal(list, str)  # (file paths, target folder path)
+    foldersMoved = Signal(list, str)  # (source folder paths, target folder path)
     folderContextMenuRequested = Signal(object, str)  # (global pos, path)
 
     def __init__(self, parent=None):
@@ -181,7 +185,9 @@ class FolderTree(QTreeWidget):
         self.setIndentation(16)
         self.setRootIsDecorated(True)
         self.setAnimated(True)
-        self.setSelectionMode(QTreeWidget.SelectionMode.SingleSelection)
+        # Ctrl/Shift позволяют выбрать несколько папок для массовых операций
+        # (теги/оценка) и перетаскивания сразу группы папок.
+        self.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
         header = self.header()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -219,8 +225,11 @@ class FolderTree(QTreeWidget):
         self._sort_key = "name"  # name | count | size | date
         self._sort_desc = False
         # принимаем перетаскиваемые файлы (drag&drop из сетки в папку)
+        # и умеем сами перетаскивать папки внутри дерева
         self.setAcceptDrops(True)
-        self.setDragDropMode(QTreeWidget.DragDropMode.DropOnly)
+        self.setDragEnabled(True)
+        self.setDragDropMode(QTreeWidget.DragDropMode.DragDrop)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
         self.setDropIndicatorShown(True)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._on_context_menu)
@@ -243,6 +252,7 @@ class FolderTree(QTreeWidget):
         count = self._count_of.get(path, 0)
         item = QTreeWidgetItem([f["name"], f"({count})"])
         item.setData(0, int(Qt.ItemDataRole.UserRole), path)
+        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsDragEnabled)
         item.setToolTip(0, path)
         item.setIcon(0, self._icon)
         item.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -639,13 +649,43 @@ class FolderTree(QTreeWidget):
 
         return None, None
 
+    def selected_folder_paths(self) -> list[str]:
+        """Пути всех выделенных папок (в порядке дерева)."""
+        out: list[str] = []
+        seen: set[str] = set()
+        for item in self._iter_items():
+            if not item.isSelected():
+                continue
+            path = item.data(0, int(Qt.ItemDataRole.UserRole))
+            if path and str(path) not in seen:
+                seen.add(str(path))
+                out.append(str(path))
+        if not out:
+            cur = self.currentItem()
+            if cur is not None:
+                path = cur.data(0, int(Qt.ItemDataRole.UserRole))
+                if path:
+                    out.append(str(path))
+        return out
+
     def _on_context_menu(self, pos):
         item = self.itemAt(pos)
-        if item is None:
+        if item is None or item.data(0, _PLACEHOLDER_ROLE):
             return
         path = item.data(0, int(Qt.ItemDataRole.UserRole))
         if not path:
             return
+        # Правый клик по невыделенной строке делает её единственной
+        # выбранной; по одной из группы — сохраняет групповое выделение.
+        if not item.isSelected():
+            self.blockSignals(True)
+            try:
+                self.clearSelection()
+                item.setSelected(True)
+                self.setCurrentItem(item)
+            finally:
+                self.blockSignals(False)
+            self._selected_path = str(path)
         self.folderContextMenuRequested.emit(self.viewport().mapToGlobal(pos), str(path))
 
     def _iter_items(self):
@@ -708,6 +748,71 @@ class FolderTree(QTreeWidget):
                     files.append(p)
         return files
 
+    @staticmethod
+    def _folder_mime(paths: list[str]) -> QMimeData:
+        mime = QMimeData()
+        mime.setData(FOLDER_MIME, json.dumps(list(paths), ensure_ascii=False).encode("utf-8"))
+        return mime
+
+    @staticmethod
+    def _extract_folders(mime: QMimeData) -> list[str]:
+        if not mime.hasFormat(FOLDER_MIME):
+            return []
+        try:
+            raw = bytes(mime.data(FOLDER_MIME)).decode("utf-8")
+            data = json.loads(raw)
+        except (TypeError, ValueError, UnicodeDecodeError):
+            return []
+        if not isinstance(data, list):
+            return []
+        out: list[str] = []
+        for p in data:
+            if not isinstance(p, str) or not p:
+                continue
+            if p not in out:
+                out.append(p)
+        return out
+
+    @staticmethod
+    def _folder_drop_sources(sources: list[str], target: str) -> list[str]:
+        """Отфильтровать источники, которые можно перенести в target.
+
+        Нельзя переносить папку в саму себя или в своего потомка, а также
+        поверх уже существующей папки с тем же именем. Если выделены и
+        родитель, и его потомок — переносим только родителя.
+        """
+        if not sources or not target:
+            return []
+        target_n = os.path.normpath(os.path.abspath(target))
+        unique: list[str] = []
+        for src in sources:
+            src_n = os.path.normpath(os.path.abspath(src))
+            if src_n not in unique:
+                unique.append(src_n)
+        # убрать вложенные в другой выбранный источник
+        top = [
+            src for src in unique
+            if not any(
+                other != src and _is_under(src, other)
+                for other in unique
+            )
+        ]
+        out: list[str] = []
+        for src in top:
+            if src == target_n or _is_under(target_n, src):
+                continue
+            if os.path.normpath(os.path.dirname(src)) == target_n:
+                continue
+            dest = os.path.join(target_n, os.path.basename(src))
+            if os.path.exists(dest):
+                continue
+            out.append(src)
+        # если среди выбранных был конфликт (цель внутри источника или
+        # совпадение имён) — не переносим частично, просим выбрать иначе
+        if len(out) != len(top):
+            return []
+        return out
+
     def _folder_at(self, pos) -> QTreeWidgetItem | None:
         item = self.itemAt(pos)
         if item is None:
@@ -717,22 +822,45 @@ class FolderTree(QTreeWidget):
         # папка — это элемент с UserRole-путём; всё, что перетаскиваем, — файлы
         return item
 
+    def startDrag(self, supportedActions):  # noqa: N802
+        """Перетаскивание выбранных папок: свой MIME, чтобы не путать с фото."""
+        paths = [p for p in self.selected_folder_paths() if os.path.isdir(p)]
+        if not paths:
+            return
+        drag = QDrag(self)
+        drag.setMimeData(self._folder_mime(paths))
+        drag.exec(Qt.DropAction.MoveAction)
+
     def dragEnterEvent(self, event: QDragEnterEvent):
-        if self._extract_files(event.mimeData()):
+        mime = event.mimeData()
+        if self._extract_folders(mime) or self._extract_files(mime):
             event.acceptProposedAction()
         else:
             event.ignore()
 
-    def dragMoveEvent(self, event: QDragMoveEvent):
+    def _accept_drag_move(self, event: QDragMoveEvent) -> bool:
+        mime = event.mimeData()
         item = self._folder_at(event.position().toPoint())
-        if item is not None and self._extract_files(event.mimeData()):
+        target = item.data(0, int(Qt.ItemDataRole.UserRole)) if item is not None else None
+        if not target:
+            return False
+        folders = self._extract_folders(mime)
+        if folders:
+            if not self._folder_drop_sources(folders, str(target)):
+                return False
+        elif not self._extract_files(mime):
+            return False
+        # подсветка папки-цели; сигналы блокируем, иначе folderSelected
+        # перезагрузит сетку прямо во время drag
+        if item is not None and self.currentItem() is not item:
+            self.blockSignals(True)
+            self.setCurrentItem(item)
+            self.blockSignals(False)
+        return True
+
+    def dragMoveEvent(self, event: QDragMoveEvent):
+        if self._accept_drag_move(event):
             event.acceptProposedAction()
-            if self.currentItem() is not item:
-                # подсветка папки-цели; сигналы блокируем, иначе
-                # folderSelected перезагрузит сетку прямо во время drag
-                self.blockSignals(True)
-                self.setCurrentItem(item)
-                self.blockSignals(False)
         else:
             event.ignore()
 
@@ -748,13 +876,26 @@ class FolderTree(QTreeWidget):
         super().dragLeaveEvent(event)
 
     def dropEvent(self, event: QDropEvent):
-        files = self._extract_files(event.mimeData())
+        mime = event.mimeData()
         item = self._folder_at(event.position().toPoint())
-        if not files or item is None:
+        if item is None:
             event.ignore()
             return
         target = item.data(0, int(Qt.ItemDataRole.UserRole))
         if not target:
+            event.ignore()
+            return
+        folders = self._extract_folders(mime)
+        if folders:
+            sources = self._folder_drop_sources(folders, str(target))
+            if not sources:
+                event.ignore()
+                return
+            self.foldersMoved.emit(sources, str(target))
+            event.acceptProposedAction()
+            return
+        files = self._extract_files(mime)
+        if not files:
             event.ignore()
             return
         self.filesDropped.emit(files, str(target))

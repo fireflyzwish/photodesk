@@ -46,6 +46,43 @@ class PhotoRepositoryMixin(CatalogBase):
                 )
 
     @staticmethod
+    def _prune_unsupported_photos_conn(conn) -> int:
+        """Удалить из каталога строки документов/неподдерживаемых файлов.
+
+        Вызывается миграцией: после отказа от документов старые записи
+        (.pdf/.docx/.txt и т.п.) не должны оставаться в ленте, поиске, хешах
+        и ML-очереди. Фото и видео не затрагиваются.
+        """
+        from app.imaging import IMAGE_EXTS, VIDEO_EXTS
+
+        media = IMAGE_EXTS | VIDEO_EXTS
+        rows = conn.execute("SELECT path, folder, name FROM photos").fetchall()
+        stale: list[tuple[str, str]] = []
+        for r in rows:
+            suffix = os.path.splitext(r["name"] or r["path"])[1].lower()
+            if suffix not in media:
+                stale.append((r["path"], r["folder"]))
+        if not stale:
+            return 0
+        paths = [p for p, _folder in stale]
+        PhotoRepositoryMixin._delete_photo_dependents(conn, paths)
+        for start in range(0, len(paths), 400):
+            part = paths[start:start + 400]
+            conn.executemany("DELETE FROM photos WHERE path=?", [(p,) for p in part])
+        folders = sorted({folder for _p, folder in stale})
+        for folder in folders:
+            n = conn.execute(
+                "SELECT COUNT(*) AS n FROM photos WHERE folder=?", (folder,)
+            ).fetchone()["n"]
+            conn.execute(
+                "UPDATE folders SET photo_count=? WHERE path=?", (int(n), folder)
+            )
+            # быстрый скан не должен взять старый счётчик из folder_scan
+            # (там могли учитываться документы) — заставим перечитать папку
+            conn.execute("DELETE FROM folder_scan WHERE path=?", (folder,))
+        return len(stale)
+
+    @staticmethod
     def _migrate_photo_dependents(conn, old: str, new: str) -> None:
         """Перенести оценки/semantic/embeddings/ошибки со старого пути на новый."""
         old_n, new_n = _norm(old), _norm(new)

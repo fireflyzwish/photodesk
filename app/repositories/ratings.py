@@ -28,6 +28,34 @@ class RatingRepositoryMixin:
         finally:
             conn.close()
 
+    def set_ratings(self, paths: list[str], stars: int):
+        """Массово выставить одну оценку списку фото (0 снимает оценку)."""
+        stars = int(stars)
+        if stars not in range(0, 11):
+            raise ValueError("rating must be 0..10")
+        if not paths:
+            return
+        keys = [_norm(p) for p in paths if p]
+        if not keys:
+            return
+        conn = self._conn()
+        try:
+            if stars == 0:
+                conn.executemany(
+                    "DELETE FROM photo_ratings WHERE path=?",
+                    [(p,) for p in keys],
+                )
+            else:
+                now = int(time.time())
+                conn.executemany(
+                    "INSERT INTO photo_ratings(path, stars, updated) VALUES(?,?,?) "
+                    "ON CONFLICT(path) DO UPDATE SET stars=excluded.stars, updated=excluded.updated",
+                    [(p, stars, now) for p in keys],
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
     def rating_for_photo(self, path: str) -> int:
         conn = self._conn()
         try:

@@ -291,6 +291,7 @@ class InlineViewer(QWidget):
 
             self._strip = ThumbStrip()
             self._strip.photoChosen.connect(self._on_strip_chosen)
+            self._strip.stepRequested.connect(self._step)
             # ThumbStrip имеет фиксированную высоту (88px) — не даём ему растягиваться по вертикали
             self._strip.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 

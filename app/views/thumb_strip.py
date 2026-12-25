@@ -19,6 +19,7 @@ STRIP_BTN = QSize(92, 72)
 
 class ThumbStrip(QWidget):
     photoChosen = Signal(int)
+    stepRequested = Signal(int)  # +1 — следующее фото, -1 — предыдущее
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -41,15 +42,37 @@ class ThumbStrip(QWidget):
         self._scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
         self._scroll.viewport().installEventFilter(self)
+        self._row.installEventFilter(self)
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self._scroll)
 
     def eventFilter(self, obj, event):
-        if obj is self._scroll.viewport() and event.type() == event.Type.Resize:
+        if event.type() == event.Type.Resize and obj is self._scroll.viewport():
             self._update_row_width()
+        elif event.type() == event.Type.Wheel:
+            if self._handle_wheel(event):
+                return True
         return super().eventFilter(obj, event)
+
+    def _handle_wheel(self, event) -> bool:
+        delta = event.angleDelta()
+        if delta.isNull():
+            return False
+        if abs(delta.y()) >= abs(delta.x()):
+            # колесо вниз — следующее фото, вверх — предыдущее
+            step = -1 if delta.y() > 0 else 1
+        else:
+            step = 1 if delta.x() > 0 else -1
+        self.stepRequested.emit(step)
+        event.accept()
+        return True
+
+    def wheelEvent(self, event):  # noqa: N802
+        if self._handle_wheel(event):
+            return
+        super().wheelEvent(event)
 
     def _update_row_width(self):
         # Ряд ровно по содержимому: тогда QHBoxLayout не разбрасывает пустое
@@ -99,6 +122,7 @@ class ThumbStrip(QWidget):
             btn.setIconSize(STRIP_ICON)
         row = len(self._buttons)
         btn.clicked.connect(lambda _=False, i=row: self.photoChosen.emit(i))
+        btn.installEventFilter(self)
         self._group.addButton(btn)
         self._buttons.append(btn)
         self._row_l.addWidget(btn)

@@ -21,6 +21,7 @@ MAX_QUEUED_THUMBS = 300  # ожидающих задач генерации ми
 
 class Worker(QObject):
     folderScanned = Signal(str, dict)
+    scanChanges = Signal(str, int, int, int)  # root, added, updated, removed
     scanCancelled = Signal(str)
     foldersScanned = Signal(str, int)  # (корень, сколько папок пройдено) — прогресс скана
     photosScanned = Signal(str, list)
@@ -177,6 +178,7 @@ class Worker(QObject):
                 self._active_scans.discard(root)
             self.progress.emit(t("progress_folder_unavailable_fmt", "Папка недоступна, пропуск: {root}").format(root=root))
             self.folderScanned.emit(root, {})
+            self.foldersScanned.emit(root, 0)
             return
 
         self.progress.emit(
@@ -312,6 +314,7 @@ class Worker(QObject):
             # _scanning_roots только по нему, иначе повторный скан этой папки
             # (F5, авто-обновление) молча подавляется до перезапуска
             counts.setdefault(root, 0)
+            self.scanChanges.emit(root, total_new, total_upd, total_rem)
             # сначала запись состава папок в БД, затем сигнал «скан завершён»:
             # к моменту выбора папки дерево/подпапки уже должны существовать
             self.folderScanned.emit(root, counts)
@@ -416,13 +419,10 @@ class Worker(QObject):
     def _process_thumb_task(self, src: str, dest: str, max_side: int, preview_pct: int = 10):
         """Внутренняя задача для пула потоков (выполняется параллельно)."""
         try:
-            from app.imaging import is_document, is_video
+            from app.imaging import is_video
             exif_dt: str | None = ""
             if is_video(src):
                 w, h, duration = self._video_thumb(src, dest, max_side, preview_pct)
-            elif is_document(src):
-                w, h = self._document_thumb(src, dest, max_side)
-                duration = 0
             else:
                 w, h, exif_dt = process_image(src, dest, max_side)
                 duration = 0
@@ -496,41 +496,6 @@ class Worker(QObject):
         # фото), а не размер уменьшенной миниатюры — иначе карточка/свойства
         # показывали бы 256×144 вместо реального кадра.
         return orig_w, orig_h, duration
-
-    @staticmethod
-    def _document_thumb(src, dest, max_side):
-        from PIL import Image, ImageDraw, ImageFont
-        ext = os.path.splitext(src)[1].lower().lstrip(".").upper() or "FILE"
-        im = Image.new("RGB", (max_side, max_side), (230, 230, 230))
-        draw = ImageDraw.Draw(im)
-        text = ext[:6]
-        try:
-            font = ImageFont.load_default()
-        except Exception:
-            logger.debug("swallowed exception", exc_info=True)
-            font = None
-        bbox = draw.textbbox((0, 0), text, font=font)
-        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        draw.text(((max_side - tw) / 2, (max_side - th) / 2), text, fill=(80, 80, 80), font=font)
-        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
-        ext = os.path.splitext(dest)[1].lower()
-        if ext == ".webp":
-            fmt = "WEBP"
-            kw = {"quality": 80, "method": 4}
-        else:
-            fmt = "JPEG"
-            kw = {"quality": 86, "optimize": True}
-        tmp = f"{dest}.part.{os.getpid()}.{threading.get_ident()}"
-        try:
-            im.save(tmp, fmt, **kw)
-            os.replace(tmp, dest)
-        finally:
-            if os.path.exists(tmp):
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
-        return max_side, max_side
 
     @staticmethod
     def _safe_emit(signal, *args):

@@ -202,8 +202,14 @@ class LibraryStateMixin(MixinBase):
             self._search_timer.stop()
             self._flush_search()
         else:
+            # Поиск — осознанный уход со стартовой страницы; иначе после
+            # очистки поля _load_overview() игнорируется защитой стартовой
+            # страницы и результаты поиска/заголовок «Поиск: …» не сбрасываются.
+            self._user_navigated = True
+            self._start_page_active = False
             self._search_timer.start()
-    def _flush_search(self):
+    def _flush_search(self, immediate: bool = False):
+        self._search_timer.stop()
         text = self._search_text.strip()
         if not text:
             self._search_folders = set()
@@ -211,6 +217,9 @@ class LibraryStateMixin(MixinBase):
             self._load_overview()
             self._rebuild_tree()
             return
+        # Прямой вызов (скрипты/Enter) тоже выводит со стартовой страницы
+        self._user_navigated = True
+        self._start_page_active = False
         self._current_folder = None
         self._current_tag = ""
         self._all_tags_view = False
@@ -219,7 +228,10 @@ class LibraryStateMixin(MixinBase):
         self._panel_title.setText(t("search_title_fmt", "Поиск: {text}").format(text=text))
         self.stack.setCurrentWidget(self.grid)
         self.stats_bar.show()
-        self._search_ctrl.schedule(text, self._sort, self._sort_desc, self._min_rating)
+        if immediate:
+            self._search_ctrl.run_now(text, self._sort, self._sort_desc, self._min_rating)
+        else:
+            self._search_ctrl.schedule(text, self._sort, self._sort_desc, self._min_rating)
     def _on_search(self, text: str):
         """Совместимость: делегирует в контроллер."""
         self._search_text = (text or "").strip()

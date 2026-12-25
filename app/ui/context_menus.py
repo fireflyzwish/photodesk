@@ -282,6 +282,8 @@ class ContextMenuFactory:
         on_remove: Callable,
         on_rename: Callable,
         on_delete: Callable,
+        on_tags: Callable | None = None,
+        on_rating: Callable[[int], None] | None = None,
     ) -> BaseContextMenu:
         """Меню для дерева папок (левая панель главного окна)."""
         menu = BaseContextMenu(parent)
@@ -293,7 +295,14 @@ class ContextMenuFactory:
         # 2. Сканирование (одна кнопка) и переименование
         cls.add_scan(menu, on_scan)
         cls.add_rename(menu, on_rename)
-        cls._add_separator(menu)
+        if on_tags is not None or on_rating is not None:
+            # Массовые операции применяются ко всем фото выбранных папок
+            # (включая вложенные) — удобно для одной или нескольких папок.
+            if on_tags is not None:
+                cls.add_tags(menu, on_tags)
+            if on_rating is not None:
+                cls.add_rating(menu, on_rating)
+            cls._add_separator(menu)
 
         # 3. Удалить папку в корзину / из отслеживаемых
         cls.add_delete_folder(menu, on_delete)

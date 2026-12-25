@@ -161,20 +161,26 @@ class MainWindow(
         # в _build_menu/_restore_state, которые идут до _build_ui.
         self.app_state = AppState(self)
         try:
-            from app.imaging import ALL_SUPPORTED_EXTS, DOCUMENT_EXTS, VIDEO_EXTS
+            from app.imaging import ALL_SUPPORTED_EXTS, VIDEO_EXTS
             raw = self.settings.value("file_types/enabled", "")
             if raw:
                 exts = [x.strip().lower() for x in str(raw).split(",") if x.strip()]
-                # миграция: старые настройки не содержали видео/документы — добавить их
+                supported = set(ALL_SUPPORTED_EXTS)
+                had_media = bool(set(exts) & supported)
+                # миграция: старые настройки не содержали видео — добавить их
                 # (только один раз, чтобы не затирать пользовательский выбор)
                 migrated = str(self.settings.value("file_types/migrated_v2", "false")).lower() == "true"
                 if not migrated:
                     if not (set(exts) & set(VIDEO_EXTS)):
                         exts = exts + sorted(VIDEO_EXTS)
-                    if not (set(exts) & set(DOCUMENT_EXTS)):
-                        exts = exts + sorted(DOCUMENT_EXTS)
                     self.settings.setValue("file_types/migrated_v2", "true")
-                self.settings.setValue("file_types/enabled", ",".join(sorted(set(exts))))
+                # Документы больше не поддерживаются: вычищаем их (и любые
+                # неизвестные расширения) из старого выбора.
+                exts = sorted(set(exts) & supported)
+                if not exts or not had_media:
+                    # в старой настройке были только документы — показываем все фото/видео
+                    exts = sorted(ALL_SUPPORTED_EXTS)
+                self.settings.setValue("file_types/enabled", ",".join(exts))
                 self.settings.sync()
                 imaging.set_allowed_exts(exts)
             else:
@@ -250,6 +256,7 @@ class MainWindow(
         )
         self._worker.moveToThread(self._thread)
         self._worker.folderScanned.connect(self._on_folder_scanned)
+        self._worker.scanChanges.connect(self._on_scan_changes)
         self._worker.foldersScanned.connect(self._on_root_folders_scanned)
         self._worker.photosScanned.connect(self._on_photos_scanned)
         self._worker.thumbReady.connect(self._on_thumb_ready)
@@ -716,6 +723,11 @@ class MainWindow(
         except Exception:
             logger.debug("catalog stat update failed for %s", path, exc_info=True)
         self._update_stats_label()
+        # Экспортированный файл уже добавлен в каталог, поэтому скан не сочтёт
+        # его новым — хеши и ML-вектор нужно запросить явно.
+        request = getattr(self, "_request_new_photo_processing", None)
+        if callable(request):
+            request()
         if self._current_folder and not self._search_text.strip():
             self._lib_ctrl.reload_current_folder(self._sort, self._sort_desc, self._min_rating)
 
@@ -903,6 +915,22 @@ class MainWindow(
                         os.remove(thumb)
                     except OSError:
                         pass
+            # Для файлов, принесённых извне (их ещё не было в каталоге),
+            # move_photos вставляет строку с size=0/mtime=0. Сразу подтягиваем
+            # реальные размер и mtime, иначе карточка показывает 0 Б, а hash
+            # не сможет обработать файл до следующего скана.
+            for _old, dest in moves:
+                try:
+                    st = os.stat(dest)
+                    self.catalog.upsert_photos([{
+                        "path": dest,
+                        "folder": os.path.dirname(dest),
+                        "name": os.path.basename(dest),
+                        "size": int(st.st_size),
+                        "mtime": int(st.st_mtime),
+                    }])
+                except Exception:
+                    logger.debug("moved file stat/upsert failed: %s", dest, exc_info=True)
             return True
         except Exception:
             logger.warning(
@@ -1099,6 +1127,9 @@ class MainWindow(
         if removed:
             status += t("removed_empty_folders_fmt", ", удалено пустых папок: {count}").format(count=len(removed))
         self.statusBar().showMessage(status, 8000)
+        request = getattr(self, "_request_new_photo_processing", None)
+        if callable(request):
+            request()
 
         if self._current_folder:
             self._reload_current_folder()

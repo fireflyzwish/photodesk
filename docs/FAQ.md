@@ -39,9 +39,9 @@ disk are untouched.
 **Which formats are supported?**
 
 - Images: `.jpg`, `.jpeg`, `.png`, `.webp`, `.bmp`, `.gif`, `.tif`, `.tiff`;
-- Video: `.mp4`, `.avi`, `.mkv`, `.mov`, `.wmv`, `.flv`;
-- Documents (listed and openable): `.pdf`, `.doc(x)`, `.xls(x)`, `.ppt(x)`,
-  `.odt`, `.ods`, `.odp`, `.txt`, `.rtf`.
+- Video: `.mp4`, `.avi`, `.mkv`, `.mov`, `.wmv`, `.flv`.
+- Documents (`.pdf`, `.doc(x)`, `.xls(x)`, `.ppt(x)`, `.odt`, `.ods`, `.odp`,
+  `.txt`, `.rtf`) are not supported and are not scanned or shown.
 
 **Why is my AVIF file not shown?**
 AVIF is not supported: Qt (PySide6) cannot decode it into a `QPixmap`, and

@@ -1,4 +1,4 @@
-"""Тест миграции старой БД (v7) → текущая (v13)."""
+"""Тест миграции старой БД (v7) → текущая (v14)."""
 
 import sqlite3
 from pathlib import Path
@@ -6,7 +6,7 @@ from pathlib import Path
 from app.catalog import Catalog
 
 
-def test_migration_v7_to_v13(tmp_path: Path):
+def test_migration_v7_to_v14(tmp_path: Path):
     db = tmp_path / "old.db"
     sim = tmp_path / "similarity" / "old_similarity.db"
     sim.parent.mkdir(parents=True, exist_ok=True)
@@ -32,6 +32,14 @@ def test_migration_v7_to_v13(tmp_path: Path):
     """)
     sconn.commit()
     sconn.close()
+    conn.execute(
+        "INSERT INTO photos(path,folder,name,size,mtime) VALUES(?,?,?,?,?)",
+        ("/lib/a.jpg", "/lib", "a.jpg", 10, 1),
+    )
+    conn.execute(
+        "INSERT INTO photos(path,folder,name,size,mtime) VALUES(?,?,?,?,?)",
+        ("/lib/doc.pdf", "/lib", "doc.pdf", 10, 1),
+    )
     conn.execute("PRAGMA user_version=7")
     conn.commit()
     conn.close()
@@ -43,7 +51,7 @@ def test_migration_v7_to_v13(tmp_path: Path):
         ver = conn.execute("PRAGMA user_version").fetchone()[0]
     finally:
         conn.close()
-    assert ver == 13, f"expected 13, got {ver}"
+    assert ver == 14, f"expected 14, got {ver}"
 
     # Проверяем колонку color в tags (миграция 13)
     conn = sqlite3.connect(str(db))
@@ -63,6 +71,14 @@ def test_migration_v7_to_v13(tmp_path: Path):
     assert "photo_ratings" in tables
     assert "ml_errors" in tables
 
+    # Документы вычищены миграцией 14, фото осталось
+    conn = sqlite3.connect(str(db))
+    try:
+        paths = {r[0] for r in conn.execute("SELECT path FROM photos")}
+    finally:
+        conn.close()
+    assert paths == {"/lib/a.jpg"}
+
     # Проверяем колонку block_sha256 в similarity.db
     sconn = sqlite3.connect(str(sim))
     try:
@@ -81,8 +97,8 @@ def test_migrations_are_recorded_per_version(tmp_path: Path):
             )
         ]
         # миграция 10 (legacy clip_embedding) удалена вместе с CLIP/SigLIP-полем
-        assert versions == [2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13]
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert versions == [2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14]
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
     finally:
         conn.close()
 

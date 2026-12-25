@@ -208,6 +208,7 @@ class MainWindowUIMixin(MixinBase):
         self.tree.setObjectName("folderTree")
         self.tree.folderSelected.connect(self._on_folder_selected)
         self.tree.filesDropped.connect(self._on_files_dropped)
+        self.tree.foldersMoved.connect(self._move_folders)
         self.tree.folderContextMenuRequested.connect(self._on_folder_context_menu)
         self.tag_panel = TagPanel(self.catalog)
         self.tag_panel.tagSelected.connect(self._on_tag_selected)
@@ -257,6 +258,8 @@ class MainWindowUIMixin(MixinBase):
         self._search_timer.setInterval(SEARCH_DEBOUNCE_MS)
         self._search_timer.timeout.connect(self._flush_search)
         self.search.textChanged.connect(self._on_search_text_changed)
+        # Enter запускает поиск сразу, не дожидаясь двухсекундной паузы
+        self.search.returnPressed.connect(lambda: self._flush_search(immediate=True))
         toolbar_l.addWidget(self.search, 1)
         right_l.addWidget(toolbar)
 
@@ -373,6 +376,7 @@ class MainWindowUIMixin(MixinBase):
         # фильтрация дерева по результатам поиска
         # фоновое авто-обновление базы
         self._pending_select_root: str | None = None
+        self._scan_had_changes = False
         self._scanning_roots: set[str] = set()
         # К _OpThread обращается из фонового QThread: обычный set между
         # потоками — логическая гонка при отмене скана.

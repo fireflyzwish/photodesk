@@ -179,7 +179,6 @@ ruff check .
 - File reveal uses `xdg-open` (QDesktopServices).
 - Build artifacts (`PhotoDesk-x86_64.AppImage`, `PhotoDesk.exe`) are ignored by
   Git; build them locally or download from Actions and attach them to a Release.
-- Documents open via the system default application.
 - Default data directory follows the application's working directory (`~/.photodesk`); override with `PHOTODESK_HOME`.
 - OpenCV (`opencv-python`) is optional: without it the app works, but the second pass of similar-photo search (ORB features) is disabled.
 - Настройки хранятся в `photodesk.ini` рядом с исполняемым файлом (или корнем проекта при запуске из исходников); при первом запуске переносятся из старого расположения `~/.config/PhotoDesk`. Начните с `photodesk.ini.example` — этот файл не содержит локальных путей.

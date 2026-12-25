@@ -21,11 +21,8 @@ from pathlib import Path
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
 VIDEO_EXTS = {".mp4", ".avi", ".mkv", ".mov", ".wmv", ".flv"}
-DOCUMENT_EXTS = {
-    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
-    ".odt", ".ods", ".odp", ".txt", ".rtf",
-}
-ALL_SUPPORTED_EXTS = IMAGE_EXTS | VIDEO_EXTS | DOCUMENT_EXTS
+# Библиотека работает только с фото и видео; документы не поддерживаются.
+ALL_SUPPORTED_EXTS = IMAGE_EXTS | VIDEO_EXTS
 
 # какие расширения сейчас разрешены для показа (по умолчанию — все)
 logger = logging.getLogger(__name__)
@@ -36,8 +33,12 @@ ALLOWED_EXTS: frozenset[str] = frozenset(ALL_SUPPORTED_EXTS)
 
 def set_allowed_exts(exts):
     global ALLOWED_EXTS
+    supported = frozenset(ALL_SUPPORTED_EXTS)
     with _ALLOWED_EXTS_LOCK:
-        ALLOWED_EXTS = frozenset(e.lower() for e in exts) if exts else frozenset(ALL_SUPPORTED_EXTS)
+        clean = frozenset(str(e).lower() for e in exts) & supported if exts else supported
+        # Пустой выбор (например, в старом INI были только документы) — все
+        # поддерживаемые фото/видео; документы отфильтровываются всегда.
+        ALLOWED_EXTS = clean or supported
 
 
 def _allowed_exts() -> frozenset[str]:
@@ -51,10 +52,6 @@ def is_image(name: str) -> bool:
 
 def is_video(name: str) -> bool:
     return Path(name).suffix.lower() in VIDEO_EXTS
-
-
-def is_document(name: str) -> bool:
-    return Path(name).suffix.lower() in DOCUMENT_EXTS
 
 
 def is_supported(name: str) -> bool:
