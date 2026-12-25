@@ -864,3 +864,116 @@ def test_search_enter_runs_immediately(tmp_path):
         assert not win._search_timer.isActive()
     finally:
         win.close()
+
+
+def test_photo_page_reset_after_delete_selects_next_photo(tmp_path):
+    from app.models import PhotoListModel
+    from app.views.photo_page import PhotoPage
+    from PIL import Image
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    folder = tmp_path / "lib"
+    folder.mkdir()
+    photos = []
+    for name in ("a.jpg", "b.jpg", "c.jpg"):
+        p = folder / name
+        Image.new("RGB", (8, 8), (10, 20, 30)).save(p)
+        photos.append({
+            "path": str(p), "folder": str(folder), "name": name,
+            "size": p.stat().st_size, "mtime": int(p.stat().st_mtime),
+        })
+    model = PhotoListModel(str(tmp_path / "thumbs"))
+    model.setPhotos(photos)
+    page = PhotoPage(model)
+    page.resize(800, 600)
+    page.show()
+    app.processEvents()
+    back: list[int] = []
+    page.backRequested.connect(lambda: back.append(1))
+    try:
+        page.open(1)
+        assert page._pos == 1 and page._current_path == photos[1]["path"]
+
+        # удалили текущее (b) — остаёмся в просмотрщике на следующем (c)
+        model.setPhotos([photos[0], photos[2]])
+        assert back == []
+        assert page._pos == 1
+        assert page._current_path == photos[2]["path"]
+
+        # удалили последнее (c) — выбираем предыдущее (a)
+        model.setPhotos([photos[0]])
+        assert back == []
+        assert page._pos == 0
+        assert page._current_path == photos[0]["path"]
+
+        # фото не осталось — только тогда возвращаемся в библиотеку
+        model.setPhotos([])
+        assert back == [1]
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+def test_delete_current_photo_in_viewer_keeps_viewer_and_selects_next(tmp_path, monkeypatch):
+    import time
+
+    from app.main_window import MainWindow
+    from PIL import Image
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow(tmp_path / "data")
+    try:
+        folder = tmp_path / "lib"
+        folder.mkdir()
+        paths: list[str] = []
+        photos: list[dict] = []
+        for name in ("a.jpg", "b.jpg", "c.jpg"):
+            p = folder / name
+            Image.new("RGB", (8, 8), (10, 20, 30)).save(p)
+            _add(win.catalog, p, folder=folder)
+            paths.append(str(p))
+            photos.append({
+                "path": str(p), "folder": str(folder), "name": name,
+                "size": p.stat().st_size, "mtime": int(p.stat().st_mtime),
+            })
+
+        win._start_page_active = False
+        win._user_navigated = True
+        win._current_folder = str(folder)
+        win._lib_ctrl.current_folder = str(folder)
+        win.model.setPhotos(photos)
+        win._open_photo(1)
+        assert win.pages.currentWidget() is win.photo_page
+        assert win.photo_page._current_path == paths[1]
+
+        def fake_recycle(items):
+            removed: list[str] = []
+            for item in items:
+                os.remove(item)
+                removed.append(item)
+            return removed, []
+
+        monkeypatch.setattr("app.main_window.move_to_recycle_bin", fake_recycle)
+        monkeypatch.setattr(
+            QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes
+        )
+        win._delete_paths([paths[1]])
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            app.processEvents()
+            if (
+                win.model.photoCount() == 2
+                and win.photo_page._current_path == paths[2]
+            ):
+                break
+            time.sleep(0.01)
+
+        assert win.pages.currentWidget() is win.photo_page, "просмотрщик не должен закрываться"
+        assert win.model.photoCount() == 2
+        assert win.photo_page._current_path == paths[2]
+        assert win.catalog.get_photo(paths[1]) is None
+    finally:
+        win.close()

@@ -3,9 +3,11 @@
 import logging
 import zlib
 
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QColor,
+    QCursor,
+    QFont,
     QIcon,
     QPainter,
     QPainterPath,
@@ -97,23 +99,98 @@ def tag_label_icon(name: str) -> QIcon:
     return icon
 
 
+class _TagRow(QWidget):
+    """Карточка-строка тега: цветной ярлык + кастомный чекбокс.
+
+    Рисует мягкую подложку, которая меняется при наведении и при выборе,
+    чтобы список выглядел как современные карточки, а не системные чекбоксы.
+    """
+
+    def __init__(self, box: "_TagCheckBox"):
+        super().__init__()
+        self._box = box
+        self._hover = False
+        self.setObjectName("tagRow")
+        self.setMinimumHeight(38)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 4, 10, 4)
+        lay.setSpacing(8)
+
+        chip = QLabel()
+        chip.setPixmap(tag_label_icon(box.text()).pixmap(18, 18))
+        chip.setFixedSize(22, 22)
+        chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        chip.setStyleSheet("background: transparent; border: none;")
+        chip.setToolTip(t('ui_d71b1dff8ff4', "Цвет тега"))
+        lay.addWidget(chip)
+        lay.addWidget(box, 1)
+        self._chip = chip
+        for w in (self, box, chip):
+            w.installEventFilter(self)
+        box.stateChanged.connect(self._on_state_changed)
+
+    def _on_state_changed(self, *_args):
+        self.update()
+
+    def _inside(self) -> bool:
+        return self.rect().contains(self.mapFromGlobal(QCursor.pos()))
+
+    def _refresh_hover(self):
+        hover = self._inside()
+        if hover != self._hover:
+            self._hover = hover
+            self.update()
+
+    def eventFilter(self, obj, event):
+        et = event.type()
+        if et in (QEvent.Type.Enter, QEvent.Type.HoverEnter):
+            if not self._hover:
+                self._hover = True
+                self.update()
+        elif et in (QEvent.Type.Leave, QEvent.Type.HoverLeave):
+            self._refresh_hover()
+        return super().eventFilter(obj, event)
+
+    def enterEvent(self, event):  # noqa: N802
+        self._hover = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):  # noqa: N802
+        self._hover = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):  # noqa: N802
+        pal = theme.current()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 9, 9)
+        state = self._box.checkState()
+        if state == Qt.CheckState.Checked:
+            fill = QColor(pal["accent"])
+            fill.setAlpha(54 if self._hover else 38)
+            border = QColor(pal["accent"])
+            border.setAlpha(175 if self._hover else 135)
+        elif state == Qt.CheckState.PartiallyChecked:
+            fill = QColor(pal["accent"])
+            fill.setAlpha(28 if self._hover else 18)
+            border = QColor(pal["accent"])
+            border.setAlpha(110 if self._hover else 75)
+        else:
+            fill = QColor(pal["btn_hover"] if self._hover else pal["btn_bg"])
+            border = QColor(pal["btn_border"])
+        p.fillPath(path, fill)
+        p.setPen(QPen(border, 1.0))
+        p.drawPath(path)
+        p.end()
+
+
 def _tag_row_widget(box: "_TagCheckBox") -> QWidget:
     """Строка тега: цветной ярлык отдельно от чекбокса, чтобы не накладываться."""
-    row = QWidget()
-    lay = QHBoxLayout(row)
-    lay.setContentsMargins(0, 0, 0, 0)
-    lay.setSpacing(6)
-    chip = QLabel()
-    chip.setPixmap(tag_label_icon(box.text()).pixmap(16, 16))
-    chip.setFixedWidth(24)
-    chip.setStyleSheet("padding-left: 2px; padding-right: 6px;")
-    chip.setToolTip(t('ui_d71b1dff8ff4', "Цвет тега"))
-    lay.addWidget(chip)
-    # Отступ между индикатором и текстом: цветной ярлык не должен визуально
-    # сливаться с первой буквой тега в узкой колонке диалога.
-    box.setStyleSheet("QCheckBox { spacing: 10px; }")
-    lay.addWidget(box, 1)
-    return row
+    return _TagRow(box)
 
 
 class _TagCheckBox(QCheckBox):
@@ -129,6 +206,115 @@ class _TagCheckBox(QCheckBox):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.siblings = []
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setStyleSheet("QCheckBox { background: transparent; border: none; }")
+
+    def sizeHint(self):  # noqa: N802
+        fm = self.fontMetrics()
+        return QSize(fm.horizontalAdvance(self.text()) + 48, 30)
+
+    def paintEvent(self, event):  # noqa: N802
+        pal = theme.current()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        h = float(self.height())
+        size = 18.0
+        x = 2.0
+        y = max(0.0, (h - size) / 2.0)
+        box = QRectF(x, y, size, size)
+        path = QPainterPath()
+        path.addRoundedRect(box, 5, 5)
+        state = self.checkState()
+
+        if state == Qt.CheckState.Checked:
+            accent = QColor(pal["accent"])
+            p.fillPath(path, accent)
+            if self.hasFocus():
+                focus = QPainterPath()
+                focus.addRoundedRect(box.adjusted(-3, -3, 3, 3), 7, 7)
+                fc = QColor(accent)
+                fc.setAlpha(120)
+                p.setPen(QPen(fc, 1.2))
+                p.drawPath(focus)
+            p.setPen(
+                QPen(
+                    QColor(pal["accent_dark"]),
+                    2.2,
+                    Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap,
+                    Qt.PenJoinStyle.RoundJoin,
+                )
+            )
+            p.drawLine(
+                QPointF(box.left() + 4.4, box.center().y() + 0.2),
+                QPointF(box.left() + 7.5, box.bottom() - 4.6),
+            )
+            p.drawLine(
+                QPointF(box.left() + 7.5, box.bottom() - 4.6),
+                QPointF(box.right() - 4.0, box.top() + 4.8),
+            )
+        elif state == Qt.CheckState.PartiallyChecked:
+            accent = QColor(pal["accent"])
+            fill = QColor(accent)
+            fill.setAlpha(48)
+            p.fillPath(path, fill)
+            if self.hasFocus():
+                focus = QPainterPath()
+                focus.addRoundedRect(box.adjusted(-3, -3, 3, 3), 7, 7)
+                fc = QColor(accent)
+                fc.setAlpha(120)
+                p.setPen(QPen(fc, 1.2))
+                p.drawPath(focus)
+            p.setPen(QPen(accent, 1.4))
+            p.drawPath(path)
+            p.setPen(
+                QPen(
+                    accent,
+                    2.1,
+                    Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap,
+                )
+            )
+            p.drawLine(
+                QPointF(box.left() + 4.6, box.center().y()),
+                QPointF(box.right() - 4.6, box.center().y()),
+            )
+        else:
+            if self.hasFocus():
+                focus = QPainterPath()
+                focus.addRoundedRect(box.adjusted(-3, -3, 3, 3), 7, 7)
+                fc = QColor(pal["accent"])
+                fc.setAlpha(120)
+                p.setPen(QPen(fc, 1.2))
+                p.drawPath(focus)
+            p.fillPath(path, QColor(pal["panel_bg"]))
+            p.setPen(QPen(QColor(pal["muted"]), 1.4))
+            p.drawPath(path)
+
+        text_rect = QRectF(
+            box.right() + 10.0, 0.0, max(0.0, self.width() - box.right() - 10.0), h
+        )
+        if not self.isEnabled():
+            color = QColor(pal["disabled"])
+        elif state != Qt.CheckState.Unchecked:
+            color = QColor(pal["text_bright"])
+        else:
+            color = QColor(pal["text"])
+        p.setPen(color)
+        font = QFont(self.font())
+        if state != Qt.CheckState.Unchecked:
+            font.setWeight(QFont.Weight.DemiBold)
+        p.setFont(font)
+        fm = p.fontMetrics()
+        elided = fm.elidedText(
+            self.text(), Qt.TextElideMode.ElideRight, int(text_rect.width())
+        )
+        p.drawText(
+            text_rect,
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            elided,
+        )
+        p.end()
 
     def mousePressEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton:
@@ -380,48 +566,122 @@ class TagsDialog(QDialog):
         self._paths = list(paths)
         _TagCheckBox._last_index = None
         self.setWindowTitle(t('ui_8802065ad955', "Теги выделенных фото"))
-        self.setStyleSheet(theme.build_dialog_qss())
-        self.resize(520, 340)
-        self.setMinimumSize(460, 300)
+        pal = theme.current()
+        accent = QColor(pal["accent"])
+        accent_hover = accent.lighter(112).name()
+        accent_pressed = accent.darker(112).name()
+        extra_qss = f"""
+QDialog {{ background: {pal["window"]}; }}
+QLabel#tagsCountPill {{
+    background: {pal["panel_bg"]};
+    color: {pal["muted"]};
+    border: 1px solid {pal["border"]};
+    border-radius: 11px;
+    padding: 4px 10px;
+}}
+QLineEdit {{
+    background: {pal["card_bg"]};
+    color: {pal["text_bright"]};
+    border: 1px solid {pal["btn_border"]};
+    border-radius: 9px;
+    padding: 8px 12px;
+    min-height: 20px;
+    selection-background-color: {pal["accent"]};
+    selection-color: {pal["accent_dark"]};
+}}
+QLineEdit:focus {{ border: 1px solid {pal["accent"]}; }}
+QScrollArea#tagScroll {{
+    background: {pal["card_bg"]};
+    border: 1px solid {pal["border"]};
+    border-radius: 12px;
+}}
+QScrollArea#tagScroll > QWidget > QWidget {{ background: transparent; }}
+QScrollBar:vertical {{
+    background: transparent;
+    width: 10px;
+    margin: 4px 2px 4px 2px;
+}}
+QScrollBar::handle:vertical {{
+    background: {pal["check_hover"]};
+    min-height: 28px;
+    border-radius: 4px;
+}}
+QScrollBar::handle:vertical:hover {{ background: {pal["accent"]}; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+QPushButton#tagPrimaryButton {{
+    background: {pal["accent"]};
+    color: {pal["accent_dark"]};
+    border: none;
+    border-radius: 9px;
+    padding: 8px 18px;
+    font-weight: 600;
+    min-height: 20px;
+}}
+QPushButton#tagPrimaryButton:hover {{ background: {accent_hover}; }}
+QPushButton#tagPrimaryButton:pressed {{ background: {accent_pressed}; }}
+QPushButton#tagSecondaryButton {{
+    background: transparent;
+    color: {pal["text"]};
+    border: 1px solid {pal["btn_border"]};
+    border-radius: 9px;
+    padding: 8px 20px;
+    min-height: 20px;
+    min-width: 64px;
+}}
+QPushButton#tagSecondaryButton:hover {{ background: {pal["btn_hover"]}; }}
+QLabel#tagEmptyHint {{ color: {pal["muted"]}; padding: 28px 12px; }}
+"""
+        self.setStyleSheet(theme.build_dialog_qss() + extra_qss)
+        self.resize(560, 420)
+        self.setMinimumSize(500, 360)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 14, 16, 14)
-        root.setSpacing(10)
+        root.setContentsMargins(20, 18, 20, 18)
+        root.setSpacing(12)
 
-        muted = f"color: {theme.current()['muted']};"
+        head_row = QHBoxLayout()
+        head_row.setContentsMargins(0, 0, 0, 0)
         head = QLabel(t("selected_photos", "Фотографий выделено: {}").format(len(self._paths)))
-        head.setStyleSheet(muted)
-        root.addWidget(head)
+        head.setObjectName("tagsCountPill")
+        head_row.addWidget(head)
+        head_row.addStretch(1)
+        root.addLayout(head_row)
 
         # поле нового тега
         new_row = QHBoxLayout()
-        new_row.setSpacing(6)
+        new_row.setSpacing(8)
         self._new_edit = QLineEdit()
         self._new_edit.setPlaceholderText(t('ui_2731b88613cb', "Новый тег…"))
+        self._new_edit.setClearButtonEnabled(True)
         new_row.addWidget(self._new_edit, 1)
         add_btn = QPushButton(t('ui_559a87f7cc13', "Добавить"))
+        add_btn.setObjectName("tagPrimaryButton")
+        add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         add_btn.clicked.connect(self._on_add_new)
         new_row.addWidget(add_btn)
         root.addLayout(new_row)
 
-        # чек-список существующих тегов: две колонки, до 5 строк в колонке,
-        # остальное — через полосу прокрутки
+        # чек-список существующих тегов: две колонки, остальное — прокруткой
         counts = catalog.tag_counts_for(self._paths)
         self._counts = counts
         self._checks: list[_TagCheckBox] = []
+        self._empty_hint: QLabel | None = None
         tags = [name for name, _n in catalog.list_tags()]
         set_custom_tag_colors(catalog.colors_for_tags(tags))
         scroll = QScrollArea()
+        scroll.setObjectName("tagScroll")
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         container = QWidget()
         grid = QGridLayout(container)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(4)
+        grid.setContentsMargins(10, 10, 10, 10)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
         scroll.setWidget(container)
-        # высота под ~7 строк чекбоксов с запасом
-        scroll.setFixedHeight(5 * 30 + 10)
+        scroll.setMinimumHeight(180)
         self._tag_grid = grid
         for i, tag in enumerate(tags):
             n = counts.get(tag, 0)
@@ -442,17 +702,24 @@ class TagsDialog(QDialog):
             b.siblings = self._checks
         if not tags:
             hint = QLabel(t('ui_8fbd5906a4bd', "Тегов пока нет — введите новый выше."))
-            hint.setStyleSheet(muted)
-            grid.addWidget(hint, 0, 0)
-        root.addWidget(scroll)
-        root.addStretch(1)
+            hint.setObjectName("tagEmptyHint")
+            hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._empty_hint = hint
+            grid.addWidget(hint, 0, 0, 1, 2)
+            grid.setRowStretch(1, 1)
+        root.addWidget(scroll, 1)
 
         btns = QHBoxLayout()
-        btns.setContentsMargins(0, 8, 0, 0)
+        btns.setContentsMargins(0, 4, 0, 0)
+        btns.setSpacing(8)
         btns.addStretch(1)
         cancel = QPushButton(t('ui_0ec753be8df9', "Отмена"))
+        cancel.setObjectName("tagSecondaryButton")
+        cancel.setCursor(Qt.CursorShape.PointingHandCursor)
         cancel.clicked.connect(self.reject)
         ok = QPushButton("OK")
+        ok.setObjectName("tagPrimaryButton")
+        ok.setCursor(Qt.CursorShape.PointingHandCursor)
         ok.setDefault(True)
         ok.clicked.connect(self.accept)
         btns.addWidget(cancel)
@@ -472,6 +739,10 @@ class TagsDialog(QDialog):
                 box.setCheckState(Qt.CheckState.Checked)
                 self._new_edit.clear()
                 return
+        if getattr(self, "_empty_hint", None) is not None:
+            self._tag_grid.removeWidget(self._empty_hint)
+            self._empty_hint.deleteLater()
+            self._empty_hint = None
         box = _TagCheckBox(name)
         box.setCheckState(Qt.CheckState.Checked)
         self._checks.append(box)

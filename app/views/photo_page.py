@@ -1356,6 +1356,7 @@ class PhotoPage(QWidget):
 
     def _on_model_reset(self):
         path = self._current_path
+        old_pos = self._pos
         self.strip.clear()
         self._pos = -1
         if path is None:
@@ -1365,7 +1366,20 @@ class PhotoPage(QWidget):
             self._load(pos)
             self._sync_strip()
             return
-        self.backRequested.emit()
+        photos = self.model.photoList()
+        count = len(photos)
+        if count <= 0:
+            self.backRequested.emit()
+            return
+        # Текущее фото исчезло (например, удалено из просмотрщика): остаёмся
+        # в том же режиме и выбираем следующее фото на его месте, а в конце
+        # списка — предыдущее. В библиотеку выходим только если фото не осталось.
+        fallback = max(0, min(old_pos if old_pos >= 0 else 0, count - 1))
+        if not self._ensure_loaded(fallback):
+            self.backRequested.emit()
+            return
+        self._load(fallback)
+        self._sync_strip()
 
     def _sync_strip(self):
         photos = self.model.photoList()
