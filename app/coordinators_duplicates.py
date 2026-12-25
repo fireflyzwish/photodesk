@@ -11,6 +11,7 @@ import logging
 import os
 
 from app.fsutil import remove_empty_parents
+from app.i18n import t
 from app.mixins_base import MixinBase
 
 logger = logging.getLogger(__name__)
@@ -31,6 +32,7 @@ class DuplicatesCoordinatorMixin(MixinBase):
             page.backRequested.connect(self._close_duplicates)
             page.folderRequested.connect(self._show_duplicates_folder)
             page.photosDeleted.connect(self._on_duplicates_deleted)
+            page.photosMoved.connect(self._on_duplicates_moved)
             self._dup_phase = ""
             page._new_ctrl.phaseChanged.connect(self._on_dup_phase)
             page._new_ctrl.progressChanged.connect(self._on_dup_progress)
@@ -64,6 +66,14 @@ class DuplicatesCoordinatorMixin(MixinBase):
             self._dup_page._stop_search()
             from PySide6.QtCore import QCoreApplication
             QCoreApplication.processEvents()
+        # На странице дубликатов могли менять оценки/теги/файлы — сбрасываем
+        # кэш поиска и обновляем бейджи на карточках библиотеки.
+        self._invalidate_search_cache()
+        try:
+            self.model.refresh_metadata()
+            self.tag_panel.refresh()
+        except Exception:
+            logger.debug("refresh metadata after duplicates failed", exc_info=True)
         if self._page_before_dup is not None:
             self.pages.setCurrentWidget(self._page_before_dup)
         else:
@@ -97,12 +107,33 @@ class DuplicatesCoordinatorMixin(MixinBase):
                 self.catalog.drop_folders(removed)
             except Exception:
                 logger.debug("drop_folders failed after duplicates delete", exc_info=True)
-        self._rebuild_tree()
         msg = f"В Корзину: {len(paths)}"
         if removed:
             msg += f", удалено пустых папок: {len(removed)}"
         if paths or removed:
             self.statusBar().showMessage(msg, 8000)
+        self._refresh_after_duplicates_change()
+
+    def _on_duplicates_moved(self, paths: list[str]):
+        """Файлы перенесены со страницы дубликатов (не удалены!)."""
+        moved = [p for p in (paths or []) if p]
+        if not moved:
+            return
+        self._refresh_after_duplicates_change()
+        self.statusBar().showMessage(
+            t("moved_files_count_fmt", "Перемещено файлов: {count}").format(count=len(moved)),
+            8000,
+        )
+
+    def _refresh_after_duplicates_change(self):
+        """Обновить библиотеку после удаления/переноса на странице дубликатов."""
+        self._invalidate_search_cache()
+        try:
+            self.model.refresh_metadata()
+            self.tag_panel.refresh()
+        except Exception:
+            logger.debug("refresh metadata after duplicates change failed", exc_info=True)
+        self._rebuild_tree()
         # открытая папка могла исчезнуть — вернуться к обзору
         if self._current_folder and not os.path.isdir(self._current_folder):
             self._current_folder = None

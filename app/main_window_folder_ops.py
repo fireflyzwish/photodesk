@@ -37,6 +37,17 @@ class MainWindowFolderOpsMixin:
                         out.append(p)
             return out
 
+        def _refresh_after_folder_change(self):
+            """Обновить текущее представление (папка/поиск/тег/обзор)."""
+            if getattr(self, "_current_folder", None):
+                self._reload_current_folder()
+            elif self._search_text.strip():
+                self._on_search(self._search_text)
+            elif self._current_tag or self._all_tags_view:
+                self._on_tag_selected(self._current_tag)
+            else:
+                self._load_overview()
+
         def _open_tags_for_folders(self, folders: list[str] | None = None):
             """Назначить/снять теги сразу всем фото выбранных папок."""
             if folders is None:
@@ -47,8 +58,8 @@ class MainWindowFolderOpsMixin:
                     t("folder_no_photos", "В выбранных папках нет фото"), 5000
                 )
                 return
-            self._open_tags_dialog(paths)
-            self._refresh_current_view()
+            if self._open_tags_dialog(paths):
+                self._refresh_current_view()
 
         def _rate_folders(self, stars: int, folders: list[str] | None = None):
             """Массово поставить оценку всем фото выбранных папок."""
@@ -61,6 +72,8 @@ class MainWindowFolderOpsMixin:
                 )
                 return
             self.catalog.set_ratings(paths, int(stars))
+            self._invalidate_search_cache()
+            self.model.refresh_metadata(paths)
             if getattr(self.tree, "mode", "tree") == "rating":
                 self._rebuild_tree()
             self._refresh_current_view()
@@ -170,6 +183,7 @@ class MainWindowFolderOpsMixin:
                 self._rebuild_tree()
                 return
 
+            self._invalidate_search_cache()
             if getattr(self, "_current_folder", None):
                 cur = os.path.normpath(os.path.abspath(self._current_folder))
                 for src, dest in physical:
@@ -178,10 +192,7 @@ class MainWindowFolderOpsMixin:
                         self._current_folder = cur
                         break
             self._rebuild_tree()
-            if getattr(self, "_current_folder", None):
-                self._reload_current_folder()
-            else:
-                self._load_overview()
+            self._refresh_after_folder_change()
             msg = t(
                 "folders_moved_status_fmt",
                 "Перемещено папок: {count} → {folder}",
@@ -249,6 +260,11 @@ class MainWindowFolderOpsMixin:
                 "size": int(st.st_size),
                 "mtime": int(st.st_mtime),
             }])
+            self._invalidate_search_cache()
+            page = getattr(self, "photo_page", None)
+            current = getattr(page, "_current_path", None) if page is not None else None
+            if current and os.path.normpath(current) == os.path.normpath(old):
+                page.retarget_path(old, new)
             self._refresh_current_view()
             self.statusBar().showMessage(t("renamed_status_fmt", "Переименовано: {name}").format(name=name), 5000)
 
@@ -288,6 +304,7 @@ class MainWindowFolderOpsMixin:
                     logger.warning("folder rename rollback failed: %s", new, exc_info=True)
                 QMessageBox.warning(self, t('ui_715e8f0c321e', "Переименовать"), f"Не удалось обновить каталог: {exc}")
                 return
+            self._invalidate_search_cache()
             if self._current_folder and _is_under(self._current_folder, old):
                 self._current_folder = new + self._current_folder[len(old):]
             self._rebuild_tree()
@@ -314,13 +331,11 @@ class MainWindowFolderOpsMixin:
                 return
             self.catalog.delete_root_content(path)
             self.catalog.remove_root(path)
+            self._invalidate_search_cache()
             if self._current_folder and _is_under(self._current_folder, path):
                 self._current_folder = None
             self._rebuild_tree()
-            if self._current_folder:
-                self._reload_current_folder()
-            else:
-                self._load_overview()
+            self._refresh_after_folder_change()
             msg = t("deleted_to_trash_fmt", "Удалено в Корзину: {name}").format(name=os.path.basename(path))
             if failed:
                 msg += t("not_deleted_count_fmt", " (не удалось: {count})").format(count=len(failed))
@@ -343,14 +358,8 @@ class MainWindowFolderOpsMixin:
                 )
                 self.catalog.delete_root_content(path)
                 self.catalog.remove_root(path)
+                self._invalidate_search_cache()
                 if removed_current:
                     self._current_folder = None
                 self._rebuild_tree()
-                if self._current_folder:
-                    self._reload_current_folder()
-                elif self._search_text.strip():
-                    self._on_search(self._search_text)
-                elif self._current_tag or self._all_tags_view:
-                    self._on_tag_selected(self._current_tag)
-                else:
-                    self._load_overview()
+                self._refresh_after_folder_change()

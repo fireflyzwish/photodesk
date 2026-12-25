@@ -235,6 +235,7 @@ class PhotoPage(QWidget):
     currentIndexChanged = Signal(int)
     photoEdited = Signal(str)
     ratingChanged = Signal()
+    tagsChanged = Signal(str)
 
     def __init__(self, model: PhotoListModel, parent=None):
         super().__init__(parent)
@@ -255,6 +256,7 @@ class PhotoPage(QWidget):
         self._undo_stack: UndoStack | None = None
         self._suppress_angle = False
         self._strip_positions: list[int] = []
+        self._pending_reset_pos: int | None = None
 
         # --- TOP BAR ---
         top = QWidget()
@@ -641,6 +643,7 @@ class PhotoPage(QWidget):
         self.video_controls.hide()
 
         self.model.modelReset.connect(self._on_model_reset)
+        self.model.rowsInserted.connect(self._on_rows_inserted)
         self.model.dataChanged.connect(self._on_model_data_changed)
 
     def _undo(self):
@@ -798,6 +801,7 @@ class PhotoPage(QWidget):
 
     def open(self, index: int):
         """Открыть фото по номеру строки модели (переводится в позицию фото)."""
+        self._pending_reset_pos = None
         pos = self._pos_from_row(index)
         if pos < 0:
             return
@@ -829,6 +833,7 @@ class PhotoPage(QWidget):
         return 0 <= pos < self.model.photoCount()
 
     def navigate(self, delta: int):
+        self._pending_reset_pos = None
         cur = self._pos
         new_pos = cur + delta
         if delta > 0:
@@ -1065,6 +1070,8 @@ class PhotoPage(QWidget):
         if dlg.exec() == QDialog.DialogCode.Accepted:
             dlg.apply()
             self._refresh_tags_current()
+            self.model.refresh_metadata([path])
+            self.tagsChanged.emit(path)
 
     def _load_exif_info(self, path: str):
         """Показать EXIF, GPS-координаты и метаданные файла."""
@@ -1142,9 +1149,18 @@ class PhotoPage(QWidget):
             return
         self._show_rating(stars)
         self.ratingChanged.emit()
-        self.model.dataChanged.emit(
-            self.model.index(self._pos, 0), self.model.index(self._pos, 0)
-        )
+        # Модель может содержать заголовки секций, поэтому row != _pos;
+        # обновляем словарь фото и шлём dataChanged на правильную строку.
+        if not self.model.refresh_metadata([self._current_path]):
+            photos = self.model.photoList()
+            if 0 <= self._pos < len(photos) and isinstance(photos[self._pos], dict):
+                photos[self._pos]["rating"] = int(stars)
+            row = self._row_from_pos(self._pos)
+            if row >= 0:
+                idx = self.model.index(row, 0)
+                self.model.dataChanged.emit(
+                    idx, idx, [PhotoListModel.RatingRole]
+                )
 
     def _rotate(self, steps: int):
         photo = self._current_photo()
@@ -1354,11 +1370,38 @@ class PhotoPage(QWidget):
 
             QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(path)))
 
+    def retarget_path(self, old: str, new: str) -> None:
+        """Переименованный файл остаётся текущим в просмотрщике.
+
+        Нужно вызывать до перезагрузки модели: иначе старый ``_current_path``
+        не найдётся после reset и просмотрщик переключится на соседнее фото.
+        """
+        if not old or not new:
+            return
+        for mapping in (
+            self._rotations,
+            self._rot_bases,
+            self._rot_fines,
+            self._flips,
+            self._crops,
+        ):
+            if old in mapping:
+                mapping[new] = mapping.pop(old)
+        stack = self._undo_stacks.pop(old, None)
+        if stack is not None:
+            self._undo_stacks[new] = stack
+        if (
+            self._current_path
+            and os.path.normpath(self._current_path) == os.path.normpath(old)
+        ):
+            self._current_path = new
+
     def _on_model_reset(self):
         path = self._current_path
         old_pos = self._pos
         self.strip.clear()
         self._pos = -1
+        self._pending_reset_pos = None
         if path is None:
             return
         pos = self.model.indexOfPath(path)
@@ -1368,18 +1411,53 @@ class PhotoPage(QWidget):
             return
         photos = self.model.photoList()
         count = len(photos)
-        if count <= 0:
+        total = self.model.totalCount()
+        if total <= 0:
+            total = count
+        if total <= 0:
             self.backRequested.emit()
             return
         # Текущее фото исчезло (например, удалено из просмотрщика): остаёмся
         # в том же режиме и выбираем следующее фото на его месте, а в конце
         # списка — предыдущее. В библиотеку выходим только если фото не осталось.
-        fallback = max(0, min(old_pos if old_pos >= 0 else 0, count - 1))
+        fallback = max(0, min(old_pos if old_pos >= 0 else 0, total - 1))
+        if fallback >= count and self.model.canFetchMore():
+            # Большая папка: после reset загружена только первая страница.
+            # Догружаем до нужной позиции и выберем фото после rowsInserted.
+            self._pending_reset_pos = fallback
+            self.model.fetchMore()
+            return
+        fallback = max(0, min(fallback, count - 1))
         if not self._ensure_loaded(fallback):
             self.backRequested.emit()
             return
         self._load(fallback)
         self._sync_strip()
+
+    def _on_rows_inserted(self, _parent, _first, _last):
+        target = self._pending_reset_pos
+        if target is None:
+            return
+        if target < self.model.photoCount():
+            self._pending_reset_pos = None
+            if self._ensure_loaded(target):
+                self._load(target)
+                self._sync_strip()
+            return
+        if self.model.canFetchMore():
+            self.model.fetchMore()
+            return
+        self._pending_reset_pos = None
+        count = self.model.photoCount()
+        if count <= 0:
+            self.backRequested.emit()
+            return
+        fallback = min(target, count - 1)
+        if self._ensure_loaded(fallback):
+            self._load(fallback)
+            self._sync_strip()
+        else:
+            self.backRequested.emit()
 
     def _sync_strip(self):
         photos = self.model.photoList()

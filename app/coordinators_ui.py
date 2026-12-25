@@ -256,7 +256,9 @@ class MainWindowUIMixin(MixinBase):
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
         self._search_timer.setInterval(SEARCH_DEBOUNCE_MS)
-        self._search_timer.timeout.connect(self._flush_search)
+        # После паузы ввода запускаем поиск сразу: у SearchController тоже
+        # есть свой таймер для прямых schedule(), и двойное ожидание давало 4 с.
+        self._search_timer.timeout.connect(self._on_search_debounce_elapsed)
         self.search.textChanged.connect(self._on_search_text_changed)
         # Enter запускает поиск сразу, не дожидаясь двухсекундной паузы
         self.search.returnPressed.connect(lambda: self._flush_search(immediate=True))
@@ -342,6 +344,7 @@ class MainWindowUIMixin(MixinBase):
         self.photo_page.currentIndexChanged.connect(self._on_photo_index_changed)
         self.photo_page.photoEdited.connect(self._on_photo_edited)
         self.photo_page.ratingChanged.connect(self._on_photo_rated)
+        self.photo_page.tagsChanged.connect(self._on_photo_tags_changed)
         self.pages.addWidget(self.photo_page)
 
         self._current_folder: str | None = None
@@ -376,6 +379,7 @@ class MainWindowUIMixin(MixinBase):
         # фильтрация дерева по результатам поиска
         # фоновое авто-обновление базы
         self._pending_select_root: str | None = None
+        self._library_refresh_pending = False
         self._scan_had_changes = False
         self._scanning_roots: set[str] = set()
         # К _OpThread обращается из фонового QThread: обычный set между

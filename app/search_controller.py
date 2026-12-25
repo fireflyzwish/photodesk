@@ -73,6 +73,10 @@ class SearchController(QObject):
         self._pending_text = ""
         self._token += 1
 
+    def invalidate_cache(self):
+        """Сбросить кэш результатов: каталог изменился (файлы/теги/оценки)."""
+        self.cache.clear()
+
     def _flush(self):
         text = self._pending_text.strip()
         if not text:

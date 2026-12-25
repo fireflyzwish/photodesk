@@ -226,7 +226,7 @@ class BackgroundCoordinatorMixin(MixinBase):
             return list(self._scanning_roots)
     def _scan_root(self, root: str, full: bool = False, select: bool = True):
         if self._closing or self._is_scanning(root):
-            return
+            return False
         if select:
             # открытие папки пользователем делает её отслеживаемым корнем;
             # это осознанный переход, снимаем защиту стартовой страницы
@@ -250,6 +250,7 @@ class BackgroundCoordinatorMixin(MixinBase):
             Q_ARG(str, root), Q_ARG(bool, full),
         )
         self._task_queue.add_task("scan", t("scanning_fmt", "Сканирование: {root}").format(root=root), priority=TaskPriority.HIGH, pausable=True)
+        return True
     def _auto_scan(self):
         """Фоновое обновление корней в режиме «сканировать всегда»."""
         self._scan_ctrl.auto_scan()
@@ -359,6 +360,7 @@ class BackgroundCoordinatorMixin(MixinBase):
         if not self._scanning_roots_snapshot():
             changed = bool(getattr(self, "_scan_had_changes", False))
             self._scan_had_changes = False
+            self._invalidate_search_cache()
             if self._hash_cancel_requested or not self._hash_enabled():
                 self._task_queue.remove_task("hash")
             elif not self._hash_svc.running:

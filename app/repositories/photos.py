@@ -7,6 +7,12 @@ import time
 
 logger = logging.getLogger(__name__)
 
+
+def _pd_casefold(value):
+    """Unicode-регистронезависимый ключ для LIKE (SQLite lower() только ASCII)."""
+    return "" if value is None else str(value).casefold()
+
+
 from app.paths import _is_under, _like_prefix, _norm
 from app.repositories.base import CatalogBase
 
@@ -836,6 +842,13 @@ class PhotoRepositoryMixin(CatalogBase):
         # спецсимволов (например «100%» и «a_b»); длинные — через FTS5.
         conn = self._conn()
         q = (query or "").strip()
+        # SQLite LIKE не сворачивает регистр кириллицы; для коротких запросов
+        # (<3 символов, без trigram-FTS) и LIKE-фолбэка сравниваем через
+        # Python casefold. Ведущий % всё равно не даёт использовать индекс.
+        use_casefold = any(ord(ch) > 127 for ch in q)
+        if use_casefold:
+            conn.create_function("pd_casefold", 1, _pd_casefold)
+
         try:
             if not q:
                 rate_sql, rate_params = self._rating_clause(min_rating)
@@ -846,15 +859,19 @@ class PhotoRepositoryMixin(CatalogBase):
                     params = params + (limit, offset)
                 rows = conn.execute(sql, params).fetchall()
             elif len(q) < 3:
-                esc = q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+                base_q = q.casefold() if use_casefold else q
+                esc = base_q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
                 like = f"%{esc}%"
                 rate_sql, rate_params = self._rating_clause(min_rating)
+                name_col = "pd_casefold(name)" if use_casefold else "name"
+                folder_col = "pd_casefold(folder)" if use_casefold else "folder"
+                tag_col = "pd_casefold(pt.tag)" if use_casefold else "pt.tag"
                 # скобки вокруг OR-группы обязательны: условие оценки
                 # присоединяется через AND и не должно «съедаться» приоритетом
                 sql = like_sql(
-                    "(name LIKE ? ESCAPE '!' OR folder LIKE ? ESCAPE '!' "
+                    f"({name_col} LIKE ? ESCAPE '!' OR {folder_col} LIKE ? ESCAPE '!' "
                     "OR EXISTS(SELECT 1 FROM photo_tags pt "
-                    "          WHERE pt.path = photos.path AND pt.tag LIKE ? ESCAPE '!')"
+                    f"          WHERE pt.path = photos.path AND {tag_col} LIKE ? ESCAPE '!')"
                     f"){rate_sql}"
                 )
                 params = (like, like, like) + tuple(rate_params) + ext_params
@@ -885,13 +902,17 @@ class PhotoRepositoryMixin(CatalogBase):
                     # Ошибку логируем — иначе неисправный индекс невозможно
                     # заметить по медленному поиску на большой базе.
                     logger.warning("FTS-поиск недоступен, fallback на LIKE: %s", exc, exc_info=True)
-                    esc = q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+                    base_q = q.casefold() if use_casefold else q
+                    esc = base_q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
                     like = f"%{esc}%"
                     rate_sql, rate_params = self._rating_clause(min_rating)
+                    name_col = "pd_casefold(name)" if use_casefold else "name"
+                    folder_col = "pd_casefold(folder)" if use_casefold else "folder"
+                    tag_col = "pd_casefold(pt.tag)" if use_casefold else "pt.tag"
                     sql = like_sql(
-                        "(name LIKE ? ESCAPE '!' OR folder LIKE ? ESCAPE '!' "
+                        f"({name_col} LIKE ? ESCAPE '!' OR {folder_col} LIKE ? ESCAPE '!' "
                         "OR EXISTS(SELECT 1 FROM photo_tags pt "
-                        "          WHERE pt.path = photos.path AND pt.tag LIKE ? ESCAPE '!')"
+                        f"          WHERE pt.path = photos.path AND {tag_col} LIKE ? ESCAPE '!')"
                         f"){rate_sql}"
                     )
                     params = (like, like, like) + tuple(rate_params) + ext_params

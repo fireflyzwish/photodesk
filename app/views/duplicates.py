@@ -231,6 +231,7 @@ class DuplicatesPage(DuplicatesCacheMixin, DuplicatesClusteringMixin, Duplicates
     backRequested = Signal()
     folderRequested = Signal(str)  # перейти к папке в основной библиотеке
     photosDeleted = Signal(list)
+    photosMoved = Signal(list)
     searchingChanged = Signal(bool)  # True — поиск begun, False — завершён
     _thumbReady = Signal(str, str, int, int, str)
 
@@ -800,6 +801,7 @@ class DuplicatesPage(DuplicatesCacheMixin, DuplicatesClusteringMixin, Duplicates
         dlg = TagsDialog(self.catalog, [path], self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             dlg.apply()
+            self._rebuild_feed()
 
     def _open_compare_dialog(self):
         index = self._grid.currentIndex()

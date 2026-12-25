@@ -5,8 +5,17 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import pytest
 from app.catalog import Catalog
 from app.duplicate_search import DuplicateSearchController, SearchConfig
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _qt_app():
+    """QApplication для тестов с виджетами (в т.ч. при запуске файла отдельно)."""
+    from PySide6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication([])
 
 
 def _add(cat: Catalog, path: Path, *, folder: Path | None = None, size: int | None = None, mtime: int | None = None):
@@ -977,3 +986,479 @@ def test_delete_current_photo_in_viewer_keeps_viewer_and_selects_next(tmp_path, 
         assert win.catalog.get_photo(paths[1]) is None
     finally:
         win.close()
+
+
+def test_search_cache_invalidated_after_library_changes(tmp_path, monkeypatch):
+    from app.main_window import MainWindow
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from PySide6.QtWidgets import QMessageBox
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        folder = tmp_path / "lib"
+        folder.mkdir()
+        a = folder / "img_a.jpg"
+        b = folder / "img_b.jpg"
+        for p in (a, b):
+            p.write_bytes(b"x")
+            _add(win.catalog, p, folder=folder)
+        photos = [
+            {"path": str(p), "folder": str(folder), "name": p.name,
+             "size": p.stat().st_size, "mtime": int(p.stat().st_mtime)}
+            for p in (a, b)
+        ]
+        win.model.catalog = win.catalog
+        win.model.setPhotos(photos, force=True)
+
+        key = ("img", "name", False, 0)
+        win._search_ctrl.cache[key] = list(photos)
+        def fake_recycle(items):
+            for item in items:
+                os.remove(item)
+            return list(items), []
+        monkeypatch.setattr("app.main_window.move_to_recycle_bin", fake_recycle)
+        monkeypatch.setattr(
+            QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes
+        )
+        win._delete_paths([str(a)])
+        assert win._search_ctrl.cache == {}
+
+        # смена тегов через панель/менеджер тоже сбрасывает кэш и обновляет карточки
+        win.catalog.apply_tags([str(b)], add=["trip"])
+        win._search_ctrl.cache[key] = list(photos)
+        win._on_tags_changed()
+        assert win._search_ctrl.cache == {}
+        row_b = next(p for p in win.model.photoList() if p["path"] == str(b))
+        assert row_b["tags"] == "trip"
+    finally:
+        win.close()
+
+
+def test_photo_page_rating_updates_correct_model_row_with_sections(tmp_path):
+    from app.catalog import Catalog
+    from app.models import PhotoListModel
+    from app.views.photo_page import PhotoPage
+    from PIL import Image
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    cat = Catalog(tmp_path / "c.db", tmp_path / "s.db")
+    folder = tmp_path / "lib"
+    folder.mkdir()
+    photos = []
+    for name in ("a.jpg", "b.jpg"):
+        p = folder / name
+        Image.new("RGB", (8, 8), (10, 20, 30)).save(p)
+        _add(cat, p, folder=folder)
+        photos.append({"path": str(p), "folder": str(folder), "name": name,
+                       "size": p.stat().st_size, "mtime": int(p.stat().st_mtime)})
+    model = PhotoListModel(str(tmp_path / "thumbs"))
+    model.catalog = cat
+    model.current_mode = "tree"
+    model.overlay_modes = {"tree"}
+    model.show_rating_badges = True
+    model.setPhotos(photos)
+    # секция перед вторым фото: строка фото != позиция в photoList
+    model.setSections({1: {"path": str(folder), "name": "lib"}})
+    page = PhotoPage(model)
+    page.resize(800, 600)
+    page.show()
+    app.processEvents()
+    try:
+        photo_rows = model.photoRows()
+        assert len(photo_rows) == 2 and photo_rows[1] > 1
+        page.open(photo_rows[1])
+        assert page._pos == 1 and page._current_path == str(folder / "b.jpg")
+        page._on_star_clicked(7)
+        assert cat.rating_for_photo(str(folder / "b.jpg")) == 7
+        row_b = photo_rows[1]
+        assert model.data(model.index(row_b, 0), model.RatingRole) == 7
+        assert model.data(model.index(photo_rows[0], 0), model.RatingRole) == 0
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+def test_rename_current_photo_in_viewer_keeps_renamed_photo(tmp_path, monkeypatch):
+    import time
+
+    from app.main_window import MainWindow
+    from PIL import Image
+    from PySide6.QtWidgets import QApplication, QInputDialog
+
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow(tmp_path / "data")
+    try:
+        folder = tmp_path / "lib"
+        folder.mkdir()
+        paths = []
+        photos = []
+        for name in ("a.jpg", "z.jpg"):
+            p = folder / name
+            Image.new("RGB", (8, 8), (10, 20, 30)).save(p)
+            _add(win.catalog, p, folder=folder)
+            paths.append(str(p))
+            photos.append({"path": str(p), "folder": str(folder), "name": name,
+                           "size": p.stat().st_size, "mtime": int(p.stat().st_mtime)})
+        win._start_page_active = False
+        win._user_navigated = True
+        win.stack.setCurrentWidget(win.grid)
+        win._current_folder = str(folder)
+        win._lib_ctrl.current_folder = str(folder)
+        win.model.catalog = win.catalog
+        win.model.setPhotos(photos)
+        win._open_photo(0)
+        assert win.photo_page._current_path == paths[0]
+
+        monkeypatch.setattr(
+            QInputDialog, "getText",
+            staticmethod(lambda *a, **k: ("z2.jpg", True)),
+        )
+        new_path = str(folder / "z2.jpg")
+        win._rename_photo(paths[0])
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            app.processEvents()
+            if (
+                win.model.photoCount() == 2
+                and win.photo_page._current_path == new_path
+            ):
+                break
+            time.sleep(0.01)
+        assert win.pages.currentWidget() is win.photo_page
+        assert win.photo_page._current_path == new_path
+        assert os.path.isfile(new_path) and not os.path.exists(paths[0])
+    finally:
+        win.close()
+
+
+def test_photo_page_fallback_after_delete_beyond_first_page(tmp_path):
+    from app.catalog import Catalog
+    from app.models import PhotoListModel
+    from app.views.photo_page import PhotoPage
+    from PIL import Image
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    cat = Catalog(tmp_path / "c.db", tmp_path / "s.db")
+    folder = tmp_path / "lib"
+    folder.mkdir()
+    photos = []
+    for i in range(5):
+        p = folder / f"{i}.jpg"
+        Image.new("RGB", (8, 8), (10, 20, 30)).save(p)
+        _add(cat, p, folder=folder)
+        photos.append({"path": str(p), "folder": str(folder), "name": p.name,
+                       "size": p.stat().st_size, "mtime": int(p.stat().st_mtime)})
+    model = PhotoListModel(str(tmp_path / "thumbs"))
+    model.catalog = cat
+    model.setVirtualSource(lambda off, lim: photos[off:off + lim], len(photos), page_size=2)
+    while model.canFetchMore():
+        model.fetchMore()
+    page = PhotoPage(model)
+    page.resize(800, 600)
+    page.show()
+    app.processEvents()
+    try:
+        page.open(model.photoRows()[4])
+        assert page._pos == 4 and page._current_path == photos[4]["path"]
+
+        # удалили последнее фото в папке из 5 (первая страница новой модели — 2)
+        remaining = photos[:4]
+        model.setVirtualSource(
+            lambda off, lim: remaining[off:off + lim], len(remaining), page_size=2
+        )
+        deadline = 0
+        while page._pending_reset_pos is not None and deadline < 50:
+            app.processEvents()
+            deadline += 1
+        assert page._current_path == remaining[3]["path"]
+        assert page._pos == 3
+    finally:
+        page.close()
+        page.deleteLater()
+
+
+def test_duplicates_move_keeps_catalog_rows_and_emits_moved_signal(tmp_path):
+    from app.main_window import MainWindow
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        src = tmp_path / "src"
+        dst = tmp_path / "dst"
+        src.mkdir()
+        dst.mkdir()
+        p = src / "a.jpg"
+        p.write_bytes(b"x" * 10)
+        _add(win.catalog, p, folder=src)
+        win.catalog.add_root(str(tmp_path))
+        win.catalog.replace_root_scan(str(tmp_path), {str(src): 1, str(dst): 1})
+
+        win._open_duplicates()
+        page = win._dup_page
+        assert page is not None
+        path_s = str(p)
+        page._info = {
+            path_s: {
+                "path": path_s, "folder": str(src), "name": "a.jpg",
+                "size": 10, "mtime": 1, "thumb": None,
+                "width": 100, "height": 100, "exif_dt": None, "duration": 0,
+            }
+        }
+        page._searched_once = False
+        emitted_deleted = []
+        page.photosDeleted.connect(emitted_deleted.append)
+        page._on_feed_drop([path_s], str(dst))
+
+        new_path = str(dst / "a.jpg")
+        assert os.path.isfile(new_path) and not p.exists()
+        # перенос не должен удалять строку перемещённого файла из каталога
+        assert win.catalog.get_photo(new_path) is not None
+        assert emitted_deleted == []
+        assert "Перемещено файлов: 1" in win.statusBar().currentMessage()
+    finally:
+        win.close()
+
+
+def test_search_after_typing_runs_after_one_debounce(tmp_path):
+    from app.main_window import MainWindow
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    win = MainWindow(tmp_path / "data")
+    try:
+        calls: list = []
+        win._search_ctrl.run_now = lambda text, *a, **k: calls.append(("now", text))  # type: ignore[method-assign]
+        win._search_ctrl.schedule = lambda text, *a, **k: calls.append(("later", text))  # type: ignore[method-assign]
+        win.search.setText("img")
+        assert calls == []
+        assert win._search_timer.isActive()
+        win._search_timer.timeout.emit()
+        assert calls == [("now", "img")]
+        assert not win._search_timer.isActive()
+    finally:
+        win.close()
+
+
+def test_duplicates_move_rolls_back_files_on_catalog_error(tmp_path):
+    from app.catalog import Catalog
+    from app.views.duplicates import DuplicatesPage
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    QApplication.instance() or QApplication([])
+    cat = Catalog(tmp_path / "c.db", tmp_path / "s.db")
+    src = tmp_path / "src"
+    dst = tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    p = src / "a.jpg"
+    p.write_bytes(b"x" * 10)
+    page = DuplicatesPage(cat, str(tmp_path / "thumbs"))
+    page._info = {
+        str(p): {
+            "path": str(p), "folder": str(src), "name": "a.jpg",
+            "size": 10, "mtime": 1, "thumb": None,
+            "width": 100, "height": 100, "exif_dt": None, "duration": 0,
+        }
+    }
+    warnings = []
+    orig_warning = QMessageBox.warning
+    orig_move = cat.move_photos
+    QMessageBox.warning = lambda *a, **k: warnings.append(str(a[2]))  # type: ignore[method-assign]
+    cat.move_photos = lambda moves: (_ for _ in ()).throw(RuntimeError("db locked"))  # type: ignore[method-assign]
+    try:
+        page._on_feed_drop([str(p)], str(dst))
+    finally:
+        cat.move_photos = orig_move  # type: ignore[method-assign]
+        QMessageBox.warning = orig_warning  # type: ignore[method-assign]
+
+    assert p.is_file() and p.read_bytes() == b"x" * 10
+    assert not (dst / "a.jpg").exists()
+    assert warnings, "должно быть предупреждение о возврате файлов"
+
+
+def test_edited_export_does_not_reset_viewer_and_refreshes_on_return(tmp_path):
+    import time
+
+    from app.main_window import MainWindow
+    from PIL import Image
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow(tmp_path / "data")
+    try:
+        folder = tmp_path / "lib"
+        folder.mkdir()
+        src = folder / "a.jpg"
+        Image.new("RGB", (8, 8), (10, 20, 30)).save(src)
+        _add(win.catalog, src, folder=folder)
+        photo = {"path": str(src), "folder": str(folder), "name": "a.jpg",
+                 "size": src.stat().st_size, "mtime": int(src.stat().st_mtime)}
+        win._start_page_active = False
+        win._user_navigated = True
+        win.stack.setCurrentWidget(win.grid)
+        win._current_folder = str(folder)
+        win._lib_ctrl.current_folder = str(folder)
+        win.catalog.add_root(str(folder))
+        win.catalog.replace_root_scan(str(folder), {str(folder): 1})
+        win.model.catalog = win.catalog
+        win.model.setPhotos([photo])
+        win._rebuild_tree()
+        win._open_photo(0)
+        assert win.pages.currentWidget() is win.photo_page
+
+        edited = folder / "a_edited.jpg"
+        Image.new("RGB", (8, 8), (200, 30, 30)).save(edited)
+        win._on_photo_edited(str(edited))
+        assert win._library_refresh_pending is True
+        assert win.model.photoCount() == 1, "модель под открытым просмотрщиком не должна сбрасываться"
+
+        win._back_to_library()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            app.processEvents()
+            if win.model.photoCount() == 2:
+                break
+            time.sleep(0.01)
+        assert win.model.photoCount() == 2
+        assert str(edited) in win.model.paths()
+        assert not win._library_refresh_pending
+        item = next(it for it in win.tree._iter_items() if it.text(0) == "lib")
+        assert item.text(1) == "(2)", "счётчик папки в дереве должен обновиться"
+    finally:
+        win.close()
+
+
+def test_external_drop_ignores_unsupported_files(tmp_path):
+    from app.main_window import MainWindow
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    win = MainWindow(tmp_path / "data")
+    try:
+        src = tmp_path / "src"
+        target = tmp_path / "target"
+        src.mkdir()
+        target.mkdir()
+        doc = src / "note.txt"
+        doc.write_bytes(b"text")
+        photo = src / "a.jpg"
+        photo.write_bytes(b"x" * 10)
+
+        win._on_files_dropped([str(doc)], str(target))
+        assert doc.is_file() and not (target / "note.txt").exists()
+        assert win.catalog.get_photo(str(target / "note.txt")) is None
+        assert "Пропущено" in win.statusBar().currentMessage()
+
+        win._on_files_dropped([str(doc), str(photo)], str(target))
+        assert doc.is_file(), "неподдерживаемый файл не должен переноситься"
+        assert (target / "a.jpg").is_file()
+        assert win.catalog.get_photo(str(target / "a.jpg")) is not None
+        assert win.catalog.get_photo(str(doc)) is None
+    finally:
+        win.close()
+
+
+def test_short_cyrillic_search_is_case_insensitive(tmp_path):
+    from app.catalog import Catalog
+
+    cat = Catalog(tmp_path / "c.db", tmp_path / "s.db")
+    img_dir = tmp_path / "images"
+    folder = tmp_path / "Фото"
+    img_dir.mkdir()
+    folder.mkdir()
+    a = img_dir / "Отпуск.jpg"
+    b = folder / "a.jpg"
+    c = img_dir / "100%_x.jpg"
+    for p in (a, b, c):
+        p.write_bytes(b"x")
+    cat.upsert_photos([
+        {"path": str(p), "folder": str(p.parent), "name": p.name,
+         "size": 1, "mtime": 1}
+        for p in (a, b, c)
+    ])
+    cat.apply_tags([str(a)], add=["Семья"])
+
+    # короткие запросы (<3) идут через LIKE — регистр кириллицы должен сворачиваться
+    assert [r["name"] for r in cat.search_photos("пу")] == ["Отпуск.jpg"]
+    assert [r["name"] for r in cat.search_photos("ПУ")] == ["Отпуск.jpg"]
+    assert [r["name"] for r in cat.search_photos("пУ")] == ["Отпуск.jpg"]
+    assert [r["name"] for r in cat.search_photos("фо")] == ["a.jpg"]  # папка «Фото»
+    assert [r["name"] for r in cat.search_photos("сем")] == ["Отпуск.jpg"]  # тег «Семья»
+    assert [r["name"] for r in cat.search_photos("%_")] == ["100%_x.jpg"]
+
+
+def test_folder_manager_removal_resets_untracked_current_folder(tmp_path, monkeypatch):
+    from app.main_window import MainWindow
+    from app.views.folder_manager import FolderManagerDialog
+    from PySide6.QtWidgets import QApplication, QDialog
+
+    QApplication.instance() or QApplication([])
+    win = MainWindow(tmp_path / "data")
+    try:
+        root = tmp_path / "lib"
+        root.mkdir()
+        win.catalog.add_root(str(root))
+        win.catalog.replace_root_scan(str(root), {str(root): 1})
+        win._start_page_active = False
+        win._user_navigated = True
+        win.stack.setCurrentWidget(win.grid)
+        win._current_folder = str(root)
+        win._search_ctrl.cache[("x", "name", False, 0)] = []
+
+        def fake_exec(dlg):
+            dlg.catalog.delete_root_content(str(root))
+            dlg.catalog.remove_root(str(root))
+            return QDialog.DialogCode.Accepted
+
+        monkeypatch.setattr(FolderManagerDialog, "exec", fake_exec)
+        win._open_folder_manager()
+        assert win._current_folder is None
+        assert win._panel_title.text() == "Все фото"
+        assert win._search_ctrl.cache == {}
+    finally:
+        win.close()
+
+
+def test_refresh_tags_preserves_selected_folder_in_tag_mode(tmp_path):
+    from app.main_window import MainWindow
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    win = MainWindow(tmp_path / "data")
+    try:
+        folder = str(tmp_path / "lib" / "sub")
+        win.tree._mode = "tag"
+        win._current_folder = folder
+        calls = []
+        win._lib_ctrl.load_tagged = lambda *a, **k: calls.append(a)  # type: ignore[method-assign]
+        win._refresh_tags()
+        assert calls and calls[-1][0] == folder
+    finally:
+        win.close()
+
+
+def test_scan_controller_does_not_mark_full_done_when_scan_not_started(tmp_path):
+    from app import scan_settings
+    from app.scan_controller import ScanController
+    from PySide6.QtCore import QSettings
+
+    class FakeCatalog:
+        def list_roots(self):
+            return [{"path": str(tmp_path / "photos"), "mode": "always"}]
+
+    settings = QSettings(str(tmp_path / "t.ini"), QSettings.Format.IniFormat)
+    calls = []
+    ctrl = ScanController(
+        settings, FakeCatalog(),
+        lambda path, select=False, full=False: calls.append((path, full)) or False,
+    )
+    ctrl.scan_all(None)
+    assert calls and calls[0][1] is True
+    assert scan_settings.last_full_times(settings) == {}

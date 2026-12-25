@@ -538,5 +538,7 @@
   "folder_move_failed_fmt": "Could not move folders: {count}",
   "folder_move_catalog_failed_fmt": "Could not update catalog. Folders restored: {restored} of {total}.",
   "folders_moved_status_fmt": "Folders moved: {count} → {folder}",
-  "move_failed_count_fmt": ", failed: {count}"
+  "move_failed_count_fmt": ", failed: {count}",
+  "moved_files_count_fmt": "Files moved: {count}",
+  "unsupported_drop_fmt": "Ignored unsupported files: {count}"
 }

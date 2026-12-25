@@ -52,8 +52,11 @@ class ScanController(QObject):
                 due = every > 0 and now - last.get(root["path"], 0.0) >= every
             else:
                 due = full
-            self._scan_root(root["path"], select=False, full=due)
-            if due:
+            started = self._scan_root(root["path"], select=False, full=due)
+            # started is False — скан не запущен (уже идёт другой/закрытие):
+            # нельзя отмечать полный скан выполненным, иначе он будет пропущен
+            # до следующего интервала. None — совместимость со старыми колбэками.
+            if due and started is not False:
                 # Отметить запуск полного скана: без этой записи last_full_times()
                 # всегда пуст и полный скан стартовал при каждом автозапуске.
                 # Отметка ставится на момент запуска — скан может идти минуты,

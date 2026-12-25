@@ -180,8 +180,10 @@ class LibraryStateMixin(MixinBase):
         self.stats_bar.show()
         self._lib_ctrl.on_tag_selected(tag, self._sort, self._sort_desc, self._all_tags_view, self._min_rating)
     def _on_tags_changed(self):
-        # перерисовать дерево тегов
+        # перерисовать дерево тегов и бейджи тегов на карточках
         self.tag_panel.refresh()
+        self._invalidate_search_cache()
+        self.model.refresh_metadata()
         # активный тег мог быть удалён/переименован — вернуться к обзору
         if self._current_tag:
             names = {name for name, _count in self.catalog.list_tags()}
@@ -190,6 +192,11 @@ class LibraryStateMixin(MixinBase):
                 self._all_tags_view = False
                 self.tag_panel.selectTagSilently("")
                 self._load_overview()
+                return
+        # поиск ищет и по тегам — после переименования/удаления тега
+        # результаты нужно пересчитать (кэш уже сброшен выше)
+        if self._search_text.strip():
+            self._refresh_current_view()
     def _reload_current_folder(self):
         """Перечитать фото открытой папки, сохранив состояние поиска/тегов."""
         if self._closing or not self._current_folder:
@@ -208,6 +215,10 @@ class LibraryStateMixin(MixinBase):
             self._user_navigated = True
             self._start_page_active = False
             self._search_timer.start()
+    def _on_search_debounce_elapsed(self):
+        """Пауза после ввода истекла — выполнить поиск без второй задержки."""
+        self._flush_search(immediate=True)
+
     def _flush_search(self, immediate: bool = False):
         self._search_timer.stop()
         text = self._search_text.strip()
@@ -255,6 +266,7 @@ class LibraryStateMixin(MixinBase):
 
     def _on_photo_rated(self):
         """Оценка изменилась — обновляем динамическое дерево оценённых папок."""
+        self._invalidate_search_cache()
         if getattr(self.tree, "mode", "tree") != "rating":
             return
         self._rebuild_tree()
@@ -284,6 +296,8 @@ class LibraryStateMixin(MixinBase):
             return
         for path in paths:
             self.catalog.set_rating(path, stars)
+        self._invalidate_search_cache()
+        self.model.refresh_metadata(paths)
         self._refresh_current_view()
         label = t("prop_no_rating", "без оценки") if not stars else t("rating_of_10", "{stars} из 10").format(stars=stars)
         self.statusBar().showMessage(t("rating_status_fmt", "Оценка: {label}").format(label=label), 5000)

@@ -178,9 +178,21 @@ class DuplicatesFileOpsMixin(MixinBase):
                     except OSError:
                         pass
         except Exception:
-            # Файлы уже перемещены на диск, но каталог не обновился.
-            # Следующий скан приведёт их в соответствие.
-            logger.debug("move_photos failed for %d moves", len(moves), exc_info=True)
+            logger.warning("move_photos failed for %d moves — rollback files", len(moves), exc_info=True)
+            restored = 0
+            for src, dest in reversed(moves):
+                try:
+                    if os.path.exists(dest) and not os.path.exists(src):
+                        shutil.move(dest, src)
+                        restored += 1
+                except OSError:
+                    logger.warning("could not roll back %s -> %s", dest, src, exc_info=True)
+            QMessageBox.warning(
+                self, t('ui_3c79fb960320', "Перемещение"),
+                f"Не удалось обновить каталог. Файлы возвращены: {restored} из {len(moves)}. "
+                "Повторите операцию.",
+            )
+            return
         gone = {s for s, _ in moves}
         for p in gone:
             self._info.pop(p, None)
@@ -188,7 +200,7 @@ class DuplicatesFileOpsMixin(MixinBase):
         self.exact_groups = self._filter_groups(self.exact_groups, gone)
         self.similar_groups = self._filter_groups(self.similar_groups, gone)
         self._rebuild_groups()
-        self.photosDeleted.emit([d for _, d in moves])
+        self.photosMoved.emit([d for _, d in moves])
 
     @staticmethod
     def _filter_groups(groups: list[list[str]], gone: set[str]) -> list[list[str]]:
@@ -244,16 +256,28 @@ class DuplicatesFileOpsMixin(MixinBase):
                     except OSError:
                         pass
         except Exception:
-            # Файлы уже перемещены на диск, но каталог не обновился.
-            # Следующий скан приведёт их в соответствие.
-            logger.debug("move_photos failed for %d moves", len(moves), exc_info=True)
+            logger.warning("move_photos failed for %d moves — rollback files", len(moves), exc_info=True)
+            restored = 0
+            for src, dest in reversed(moves):
+                try:
+                    if os.path.exists(dest) and not os.path.exists(src):
+                        shutil.move(dest, src)
+                        restored += 1
+                except OSError:
+                    logger.warning("could not roll back %s -> %s", dest, src, exc_info=True)
+            QMessageBox.warning(
+                self, t('ui_3c79fb960320', "Перемещение"),
+                f"Не удалось обновить каталог. Файлы возвращены: {restored} из {len(moves)}. "
+                "Повторите операцию.",
+            )
+            return
         self._rewrite_group_paths(dict(moves))
         if self._searched_once:
             # подпись области изменилась (файлы переехали) — кэш пересчитаем
             self._save_signature = None
             self._save_cache()
         self._rebuild_groups()
-        self.photosDeleted.emit([d for _, d in moves])
+        self.photosMoved.emit([d for _, d in moves])
 
     def _rewrite_group_paths(self, mapping: dict[str, str]) -> None:
         """После перемещения файлов обновить пути во всех структурах страницы.

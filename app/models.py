@@ -16,6 +16,7 @@ from PySide6.QtGui import QPixmap
 
 from app.config import as_bool, settings
 from app.imaging import format_exif_dt, human_size, mtime_str
+from app.paths import _norm
 from app.thumbnail_cache import DEFAULT_BUDGET_MB, ThumbnailManager
 
 logger = logging.getLogger(__name__)
@@ -455,6 +456,59 @@ class PhotoListModel(QAbstractListModel):
                 photo["rating"] = ratings.get(path, 0)
             if "tags" not in photo:
                 photo["tags"] = "|".join(tags.get(path, []))
+
+    def refresh_metadata(self, paths: list[str] | None = None) -> int:
+        """Перечитать оценки и теги у загруженных фото и обновить карточки.
+
+        Нужно после назначения тегов/оценки (в т.ч. из просмотрщика), чтобы
+        бейджи на карточках менялись сразу, без перезагрузки всей ленты.
+        Возвращает число обновлённых загруженных фото.
+        """
+        catalog = getattr(self, "catalog", None)
+        if catalog is None or not self._photos:
+            return 0
+        wanted = (
+            {_norm(str(p)) for p in paths if p}
+            if paths is not None
+            else None
+        )
+        indices: list[int] = []
+        query_paths: list[str] = []
+        for i, photo in enumerate(self._photos):
+            if not isinstance(photo, dict):
+                continue
+            p = photo.get("path")
+            if not p:
+                continue
+            if wanted is not None and _norm(str(p)) not in wanted:
+                continue
+            indices.append(i)
+            query_paths.append(str(p))
+        if not indices:
+            return 0
+        try:
+            ratings = {
+                _norm(k): int(v)
+                for k, v in catalog.ratings_for_paths(query_paths).items()
+            }
+            tags = {
+                _norm(k): v
+                for k, v in catalog.tags_for_paths(query_paths).items()
+            }
+        except Exception:
+            logger.debug("refresh photo metadata failed", exc_info=True)
+            return 0
+        changed = set(indices)
+        for i in indices:
+            photo = self._photos[i]
+            key = _norm(str(photo.get("path") or ""))
+            photo["rating"] = int(ratings.get(key, 0) or 0)
+            photo["tags"] = "|".join(tags.get(key, []))
+        for row, entry in enumerate(self._layout):
+            if entry[0] == ROW_PHOTO and entry[1] in changed:
+                idx = self.index(row, 0)
+                self._emit_data_changed(idx, idx, [self.RatingRole, self.TagsRole])
+        return len(indices)
 
     def _reset_from_source(self, force: bool = False, keep_pixmaps: bool = False, photos=None):
         # инвалидируем все запросы страниц, начатые до сброса источника

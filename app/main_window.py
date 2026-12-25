@@ -584,6 +584,13 @@ class MainWindow(
             if self._current_folder:
                 self.tree.select_path(self._current_folder)
 
+    def _invalidate_search_cache(self):
+        """Сбросить кэш результатов поиска после изменения каталога."""
+        ctrl = getattr(self, "_search_ctrl", None)
+        clear = getattr(ctrl, "invalidate_cache", None)
+        if callable(clear):
+            clear()
+
 
 
 
@@ -679,6 +686,10 @@ class MainWindow(
             # старую (например, свёрнутую) ширину и заголовок обрезается.
             self._position_task_queue()
         self.pages.setCurrentWidget(self.pages.widget(0))
+        if getattr(self, "_library_refresh_pending", False):
+            self._library_refresh_pending = False
+            self._refresh_tree_counts()
+            self._refresh_current_view()
 
     def _on_photo_index_changed(self, idx: int):
         # Move the current item without selecting it: selection is reserved
@@ -722,14 +733,31 @@ class MainWindow(
             self.catalog.update_photo_stat(path, size, mtime)
         except Exception:
             logger.debug("catalog stat update failed for %s", path, exc_info=True)
+        self._invalidate_search_cache()
         self._update_stats_label()
         # Экспортированный файл уже добавлен в каталог, поэтому скан не сочтёт
         # его новым — хеши и ML-вектор нужно запросить явно.
         request = getattr(self, "_request_new_photo_processing", None)
         if callable(request):
             request()
-        if self._current_folder and not self._search_text.strip():
-            self._lib_ctrl.reload_current_folder(self._sort, self._sort_desc, self._min_rating)
+        # В просмотрщике не перезагружаем модель под открытым фото: reset
+        # вернул бы оригинал вместо показанного результата экспорта.
+        # Лента обновится при возврате в библиотеку.
+        if getattr(self, "pages", None) is not None and self.pages.currentWidget() is getattr(self, "photo_page", None):
+            self._library_refresh_pending = True
+        else:
+            self._refresh_tree_counts()
+            self._refresh_current_view()
+
+    def _on_photo_tags_changed(self, path: str):
+        """Теги изменены в просмотрщике — обновить кэш, карточку и панель тегов."""
+        self._invalidate_search_cache()
+        self.model.refresh_metadata([path])
+        self._refresh_tags()
+        if self._search_text.strip():
+            # Поиск ищет и по тегам: обновим результаты при возврате из
+            # просмотрщика, не сбрасывая модель под открытым фото.
+            self._library_refresh_pending = True
 
     def _open_folder_in_explorer(self, path: str):
         path = os.path.normpath(path)
@@ -776,6 +804,7 @@ class MainWindow(
                     logger.debug("could not remove thumb %s", old_thumb, exc_info=True)
         if succeeded:
             self.catalog.delete_embeddings(succeeded)
+            self._invalidate_search_cache()
             self.statusBar().showMessage(t("to_trash_count_fmt", "В Корзину: {count}").format(count=len(succeeded)), 6000)
         if failed:
             self.statusBar().showMessage(
@@ -931,6 +960,7 @@ class MainWindow(
                     }])
                 except Exception:
                     logger.debug("moved file stat/upsert failed: %s", dest, exc_info=True)
+            self._invalidate_search_cache()
             return True
         except Exception:
             logger.warning(
@@ -1009,24 +1039,32 @@ class MainWindow(
             # панель тегов и текущую ленту в любом случае
             self._on_tags_changed()
 
-    def _open_tags_dialog(self, paths):
-        """Диалог тегов для одного или нескольких фото."""
+    def _open_tags_dialog(self, paths) -> bool:
+        """Диалог тегов для одного или нескольких фото. True — изменения применены."""
         if isinstance(paths, str):
             paths = [paths]
         paths = [p for p in (paths or []) if p]
         if not paths:
-            return
+            return False
         dlg = TagsDialog(self.catalog, paths, self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             dlg.apply()
+            self._invalidate_search_cache()
+            self.model.refresh_metadata(paths)
             self._refresh_tags()
+            return True
+        return False
 
     def _refresh_tags(self):
         """Перечитать список тегов (после назначения/удаления/скана)."""
         self.tag_panel.refresh()
         if getattr(self.tree, "mode", "tree") == "tag":
             self._rebuild_tree()
-            self._lib_ctrl.load_tagged(None, self._sort, self._sort_desc, self._min_rating)
+            # сохраняем выбранную папку в режиме «Папки с тегами»:
+            # load_tagged(None) показывал всю библиотеку при выбранной папке
+            self._lib_ctrl.load_tagged(
+                self._current_folder, self._sort, self._sort_desc, self._min_rating
+            )
 
     def _open_folder_manager(self):
         from app.views.folder_manager import FolderManagerDialog
@@ -1036,8 +1074,13 @@ class MainWindow(
             lambda path: self._scan_root(path, full=False, select=False)
         )
         dlg.exec()
-        if self._current_folder and not os.path.isdir(self._current_folder):
-            self._current_folder = None
+        # В менеджере могли удалить папку/файлы из базы или изменить режим скана
+        self._invalidate_search_cache()
+        if self._current_folder:
+            cur = self._current_folder
+            roots = self.catalog.list_roots()
+            if not os.path.isdir(cur) or not any(_is_under(cur, r["path"]) for r in roots):
+                self._current_folder = None
         self._rebuild_tree()
         self._refresh_current_view()
 
@@ -1066,8 +1109,16 @@ class MainWindow(
         for p in paths:
             if os.path.isdir(p):
                 self._add_root(p)
-        files = [p for p in paths if not os.path.isdir(p)]
+        raw_files = [p for p in paths if not os.path.isdir(p)]
+        from app.imaging import is_supported
+        files = [p for p in raw_files if is_supported(p)]
+        skipped = len(raw_files) - len(files)
         if not files:
+            if skipped:
+                self.statusBar().showMessage(
+                    t("unsupported_drop_fmt", "Пропущено неподдерживаемых файлов: {count}").format(count=skipped),
+                    5000,
+                )
             return
         if target is None:
             return
@@ -1131,8 +1182,5 @@ class MainWindow(
         if callable(request):
             request()
 
-        if self._current_folder:
-            self._reload_current_folder()
-        else:
-            self._load_overview()
+        self._refresh_after_folder_change()
 

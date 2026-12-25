@@ -134,6 +134,7 @@ class MaintenanceMixin(MixinBase):
                 self.catalog.drop_folders(removed)
             except Exception:
                 logger.debug("drop_folders failed after cleanup", exc_info=True)
+            self._invalidate_search_cache()
             self._rebuild_tree()
             self.statusBar().showMessage(
                 t("cleanup_removed_status_fmt", "Удалено пустых папок: {count}").format(count=len(removed)), 8000
