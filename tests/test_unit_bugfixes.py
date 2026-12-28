@@ -1335,6 +1335,44 @@ def test_edited_export_does_not_reset_viewer_and_refreshes_on_return(tmp_path):
         win.close()
 
 
+def test_viewer_tag_and_rating_changes_defer_filtered_view_reload(tmp_path, monkeypatch):
+    from app.main_window import MainWindow
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    win = MainWindow(tmp_path / "data")
+    try:
+        win.pages.setCurrentWidget(win.photo_page)
+
+        # Tag-mode reload would reset the shared model beneath the viewer.
+        win.tree._mode = "tag"
+        tagged_calls = []
+        monkeypatch.setattr(
+            win._lib_ctrl,
+            "load_tagged",
+            lambda *args, **kwargs: tagged_calls.append(args),
+        )
+        monkeypatch.setattr(win, "_rebuild_tree", lambda: None)
+        win._on_photo_tags_changed(str(tmp_path / "not-in-library.jpg"))
+        assert tagged_calls == []
+        assert win._library_refresh_pending
+
+        # Rating-mode reload has the same hazard; refresh only after Back.
+        win._library_refresh_pending = False
+        win.tree._mode = "rating"
+        rated_calls = []
+        monkeypatch.setattr(
+            win._lib_ctrl,
+            "load_rated",
+            lambda *args, **kwargs: rated_calls.append(args),
+        )
+        win._on_photo_rated()
+        assert rated_calls == []
+        assert win._library_refresh_pending
+    finally:
+        win.close()
+
+
 def test_external_drop_ignores_unsupported_files(tmp_path):
     from app.main_window import MainWindow
     from PySide6.QtWidgets import QApplication

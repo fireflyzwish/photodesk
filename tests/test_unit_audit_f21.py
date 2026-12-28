@@ -400,7 +400,7 @@ def test_settings_dialog_alignment_and_dependent_fields(tmp_path, monkeypatch):
 def test_settings_choose_search_backend(tmp_path, monkeypatch):
     """Выбор ANN-алгоритма сохраняется в настройках."""
     from app.main_window import MainWindow
-    from PySide6.QtWidgets import QComboBox, QDialog, QMessageBox, QSpinBox
+    from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QMessageBox, QSpinBox
 
     win = MainWindow(tmp_path / "data")
     captured: dict = {}
@@ -412,8 +412,13 @@ def test_settings_choose_search_backend(tmp_path, monkeypatch):
         dialog.show()
         app.processEvents()
         combo = dialog.findChild(QComboBox, "searchBackendCombo")
+        space_combo = dialog.findChild(QComboBox, "embeddingSpaceCombo")
+        ml_enabled = dialog.findChild(QCheckBox, "mlEnabledCb")
         spin = dialog.findChild(QSpinBox, "searchKnnSpin")
-        assert combo is not None and spin is not None
+        assert combo is not None and space_combo is not None and spin is not None
+        assert ml_enabled is not None
+        assert space_combo.currentData() == "dinov2_small"
+        assert "Task Queue" in ml_enabled.toolTip() or "Очереди задач" in ml_enabled.toolTip()
         idx = combo.findData("faiss")
         if idx >= 0:
             combo.setCurrentIndex(idx)

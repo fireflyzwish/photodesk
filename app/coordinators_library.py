@@ -267,9 +267,21 @@ class LibraryStateMixin(MixinBase):
     def _on_photo_rated(self):
         """Оценка изменилась — обновляем динамическое дерево оценённых папок."""
         self._invalidate_search_cache()
-        if getattr(self.tree, "mode", "tree") != "rating":
+        tree_mode = getattr(self.tree, "mode", "tree")
+        viewer_open = (
+            getattr(self, "pages", None) is not None
+            and self.pages.currentWidget() is getattr(self, "photo_page", None)
+        )
+        if tree_mode != "rating":
+            # Оценка может включить/исключить фото при активном фильтре.
+            # Не сбрасываем модель под открытым просмотрщиком.
+            if viewer_open and self._min_rating > 0:
+                self._library_refresh_pending = True
             return
         self._rebuild_tree()
+        if viewer_open:
+            self._library_refresh_pending = True
+            return
         self._lib_ctrl.load_rated(self._current_folder, self._sort, self._sort_desc, self._min_rating)
 
     def _apply_rated_view(self, title, photos):

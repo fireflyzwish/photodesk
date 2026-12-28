@@ -177,9 +177,22 @@ def open_settings(host) -> None:
 
     separator(db_layout)
 
-    # --- Поиск дубликатов: выбор ANN-бэкенда ---
+    # --- Поиск дубликатов: ANN-бэкенд и пространство признаков ---
     section_title(db_layout, t("duplicate_search", "Поиск дубликатов"))
     from app.vector_search import available_backends
+
+    dup_search_hint = QLabel(
+        t(
+            "duplicate_search_hint",
+            "Рекомендуем HNSW + DINOv2. HNSW/FAISS/LSH выбирают кандидатов, "
+            "а DINOv2/OpenCV сравнивают изображения. Для полного поиска DINOv2 "
+            "дождитесь окончания фоновой индексации в «Очереди задач».",
+        )
+    )
+    dup_search_hint.setObjectName("duplicateSearchHint")
+    dup_search_hint.setWordWrap(True)
+    dup_search_hint.setStyleSheet(f"color: {theme.current()['muted']};")
+    db_layout.addWidget(dup_search_hint)
 
     backend_names = {
         "hnsw": t("alg_hnsw", "HNSW (рекомендуется)"),
@@ -194,14 +207,30 @@ def open_settings(host) -> None:
     idx = backend_combo.findData(saved_backend)
     if idx >= 0:
         backend_combo.setCurrentIndex(idx)
+    backend_combo.setToolTip(
+        t(
+            "search_backend_tip",
+            "Способ поиска ближайших кандидатов. Рекомендуется HNSW; "
+            "если он недоступен, приложение может использовать другой backend.",
+        )
+    )
     space_combo = QComboBox()
     space_combo.setObjectName("embeddingSpaceCombo")
-    space_combo.addItem(t("feat_opencv", "OpenCV-дескриптор (по умолчанию)"), "semantic")
-    space_combo.addItem("DINOv2-small ONNX (384)", "dinov2_small")
+    space_combo.addItem(t("feat_opencv", "OpenCV-дескриптор (альтернатива)"), "semantic")
+    space_combo.addItem(
+        t("feat_dinov2", "DINOv2-small ONNX (384, рекомендуется)"), "dinov2_small"
+    )
     saved_space = str(host.settings.value("duplicates/embedding_space", "dinov2_small"))
     space_idx = space_combo.findData(saved_space)
     if space_idx >= 0:
         space_combo.setCurrentIndex(space_idx)
+    space_combo.setToolTip(
+        t(
+            "embedding_space_tip",
+            "Признаки, по которым сравниваются фотографии. DINOv2 обычно находит "
+            "больше визуально похожих кадров, но требует готового фонового индекса.",
+        )
+    )
     view_mode_combo = QComboBox()
     view_mode_combo.setObjectName("dupViewModeCombo")
     view_mode_combo.addItem(t("view_normal", "Обычный просмотр"), "normal")
@@ -212,8 +241,8 @@ def open_settings(host) -> None:
         view_mode_combo.setCurrentIndex(mode_idx)
 
     ann_form = form_layout()
-    form_row(ann_form, t("algorithm", "Алгоритм:"), backend_combo)
-    form_row(ann_form, t("features", "Признаки:"), space_combo)
+    form_row(ann_form, t("candidate_backend", "Поиск кандидатов:"), backend_combo)
+    form_row(ann_form, t("features", "Признаки изображений:"), space_combo)
 
     search_thr_spin = QSpinBox()
     search_thr_spin.setObjectName("dupSearchThresholdSpin")
@@ -248,6 +277,14 @@ def open_settings(host) -> None:
     ml_enabled_cb = QCheckBox(t("ml_index_all", "Индексировать все фото через DINOv2"))
     ml_enabled_cb.setObjectName("mlEnabledCb")
     ml_enabled_cb.setChecked(as_bool(host.settings.value("ml/enabled", True), True))
+    ml_enabled_cb.setToolTip(
+        t(
+            "ml_index_all_tip",
+            "Индекс строится в фоне. Пока индексация не завершена, поиск DINOv2 "
+            "использует только фото с уже готовыми векторами. Следите за прогрессом "
+            "в «Очереди задач».",
+        )
+    )
     db_layout.addWidget(ml_enabled_cb)
     ml_form = form_layout()
     ml_batch_spin = QSpinBox()
@@ -482,12 +519,12 @@ def open_settings(host) -> None:
             "tip_auto_optimize": "Периодически оптимизировать базу данных (VACUUM) для скорости работы.",
             "tip_hash": "Фоновое вычисление SHA-256 и dHash для поиска точных копий.",
             "tip_hash_only_new": "Пересчитывать хеши только для новых или изменённых файлов. Снимите галочку, чтобы при нажатии OK пересчитать хеши всех файлов заново.",
-            "tip_algorithm": "HNSW — быстрый и рекомендуемый алгоритм; LSH работает без дополнительных зависимостей.",
-            "tip_features": "Признаки поиска похожих: OpenCV-дескриптор или DINOv2-эмбеддинги.",
+            "tip_algorithm": "HNSW/FAISS/LSH — способы быстрого отбора кандидатов, а не разные визуальные признаки.",
+            "tip_features": "Признаки, по которым сравниваются фотографии. DINOv2 требует готового фонового индекса.",
             "tip_dup_view": "Обычный просмотр или сравнение с эталоном рядом.",
             "tip_neighbors": "Сколько ближайших соседей искать для каждого фото: больше — выше полнота, но медленнее.",
             "tip_verify_pairs": "Лимит пар для дорогой геометрической проверки; 0 — без ограничения.",
-            "tip_ml_index": "Строить DINOv2-векторы для всех фото: включает семантический поиск похожих.",
+            "tip_ml_index": "Индекс строится в фоне. До завершения поиск DINOv2 видит только фото с готовыми векторами; прогресс показан в «Очереди задач».",
             "tip_batch": "Сколько фото за раз обрабатывает модель: больше — быстрее, но больше памяти.",
             "tip_threads": "Число потоков CPU для модели DINOv2.",
             "tip_rebuild_ml": "Удалить все DINOv2-векторы и вычислить их заново (в фоне, несколько часов).",

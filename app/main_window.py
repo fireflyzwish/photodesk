@@ -753,11 +753,24 @@ class MainWindow(
         """Теги изменены в просмотрщике — обновить кэш, карточку и панель тегов."""
         self._invalidate_search_cache()
         self.model.refresh_metadata([path])
-        self._refresh_tags()
-        if self._search_text.strip():
-            # Поиск ищет и по тегам: обновим результаты при возврате из
-            # просмотрщика, не сбрасывая модель под открытым фото.
+        self.tag_panel.refresh()
+        viewer_open = (
+            getattr(self, "pages", None) is not None
+            and self.pages.currentWidget() is getattr(self, "photo_page", None)
+        )
+        tree_mode = getattr(self.tree, "mode", "tree")
+        if tree_mode == "tag":
+            self._rebuild_tree()
+            if not viewer_open:
+                self._lib_ctrl.load_tagged(
+                    self._current_folder, self._sort, self._sort_desc, self._min_rating
+                )
+        if viewer_open and (self._search_text.strip() or tree_mode == "tag"):
+            # Поиск ищет и по тегам; теговый фильтр тоже мог измениться.
+            # Обновляем ленту при возврате, не сбрасывая модель под просмотрщиком.
             self._library_refresh_pending = True
+        elif not viewer_open and self._search_text.strip():
+            self._refresh_current_view()
 
     def _open_folder_in_explorer(self, path: str):
         path = os.path.normpath(path)
