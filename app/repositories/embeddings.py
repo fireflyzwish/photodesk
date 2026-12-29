@@ -126,13 +126,19 @@ class EmbeddingRepositoryMixin(CatalogBase):
 
         Только для живых строк каталога: осиротевшие embeddings удалённых
         файлов не должны участвовать в поиске дубликатов.
+        И свежесть на поиске: если каталог уже знает, что файл изменился
+        (photos.mtime новее), старый вектор не подхватываем — иначе поиск
+        использует устаревшие признаки до прогона ML-индексатора.
         """
         conn = self._conn()
         try:
             rows = conn.execute(
                 "SELECT path, mtime, embedding FROM sim.photo_embeddings "
                 "WHERE space=? AND model_version=? AND dim=? "
-                "AND path IN (SELECT path FROM photos)",
+                "AND path IN (SELECT path FROM photos) "
+                "AND NOT EXISTS (SELECT 1 FROM photos p "
+                "               WHERE p.path = sim.photo_embeddings.path "
+                "               AND p.mtime > sim.photo_embeddings.mtime)",
                 (space, model_version, dim),
             ).fetchall()
         finally:
@@ -141,7 +147,10 @@ class EmbeddingRepositoryMixin(CatalogBase):
             {
                 "path": r["path"],
                 "mtime": int(r["mtime"]),
-                "embedding": np.frombuffer(r["embedding"], dtype=np.float32).copy(),
+                # без .copy(): frombuffer-view ссылается на bytes строки,
+                # которые и так держатся в rows; лишнего удвоения памяти нет.
+                # все потребители (ANN-матрица, косинус) только читают.
+                "embedding": np.frombuffer(r["embedding"], dtype=np.float32),
             }
             for r in rows
         ]

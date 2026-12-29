@@ -23,6 +23,26 @@ class MlErrorRepositoryMixin:
         finally:
             conn.close()
 
+    def record_ml_errors(self, items: list[tuple[str, str]]):
+        """Пакетная запись ошибок ML (одна транзакция на всю пачку).
+
+        Раньше каждая ошибка писалась отдельным INSERT+commit — на библиотеке
+        с десятками битых файлов это десятки транзакций на проход."""
+        if not items:
+            return
+        now = int(time.time())
+        conn = self._conn()
+        try:
+            conn.executemany(
+                "INSERT INTO ml_errors(path, reason, updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(path) DO UPDATE SET reason=excluded.reason, "
+                "updated_at=excluded.updated_at",
+                [(_norm(p), str(r)[:500], now) for p, r in items],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
     def clear_ml_errors(self, paths: list[str] | None = None) -> int:
         """Убрать ошибки: для списка путей или все сразу."""
         conn = self._conn()
