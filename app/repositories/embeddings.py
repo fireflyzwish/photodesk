@@ -17,18 +17,29 @@ from app.repositories.base import CatalogBase
 
 class EmbeddingRepositoryMixin(CatalogBase):
     def upsert_embeddings(self, rows: Iterable[tuple]) -> None:
-        """row = (path, space, model_id, model_version, dim, mtime, blob)."""
-        items = [(_norm(r[0]), str(r[1]), str(r[2]), str(r[3]), int(r[4]),
-                  int(r[5] or 0), r[6]) for r in rows]
+        """row = (path, space, model_id, model_version, dim, mtime, blob)
+        или (path, space, model_id, model_version, dim, mtime, size, blob).
+
+        size добавлен (finding 3) для инвалидации кэша по (mtime, size);
+        7-элементный формат поддержан для обратной совместимости (size=0).
+        """
+        items = []
+        for r in rows:
+            if len(r) == 8:
+                items.append((_norm(r[0]), str(r[1]), str(r[2]), str(r[3]),
+                              int(r[4]), int(r[5] or 0), int(r[6] or 0), r[7]))
+            else:
+                items.append((_norm(r[0]), str(r[1]), str(r[2]), str(r[3]),
+                              int(r[4]), int(r[5] or 0), 0, r[6]))
         if not items:
             return
         conn = self._conn()
         try:
             conn.executemany(
                 "INSERT INTO sim.photo_embeddings"
-                "(path,space,model_id,model_version,dim,mtime,embedding) "
-                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(path,space,model_id,model_version) DO UPDATE SET "
-                "dim=excluded.dim, mtime=excluded.mtime, embedding=excluded.embedding",
+                "(path,space,model_id,model_version,dim,mtime,size,embedding) "
+                "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(path,space,model_id,model_version) DO UPDATE SET "
+                "dim=excluded.dim, mtime=excluded.mtime, size=excluded.size, embedding=excluded.embedding",
                 items,
             )
             conn.commit()
@@ -108,16 +119,21 @@ class EmbeddingRepositoryMixin(CatalogBase):
         finally:
             conn.close()
 
-    def embedding_mtimes(self, space: str, model_version: str, dim: int) -> dict[str, int]:
-        """path → mtime, для которого уже построен актуальный вектор."""
+    def embedding_mtimes(self, space: str, model_version: str, dim: int) -> dict[str, tuple[int, int]]:
+        """path → (mtime, size), для которого уже построен актуальный вектор.
+
+        size добавлен (finding 3): перезапись файла на месте с сохранением
+        mtime больше не обманывает инвалидацию — differing size триггерит
+        переиндексацию.
+        """
         conn = self._conn()
         try:
             rows = conn.execute(
-                "SELECT path, mtime FROM sim.photo_embeddings "
+                "SELECT path, mtime, size FROM sim.photo_embeddings "
                 "WHERE space=? AND model_version=? AND dim=?",
                 (space, model_version, dim),
             ).fetchall()
-            return {r["path"]: int(r["mtime"] or 0) for r in rows}
+            return {r["path"]: (int(r["mtime"] or 0), int(r["size"] or 0)) for r in rows}
         finally:
             conn.close()
 
@@ -127,18 +143,23 @@ class EmbeddingRepositoryMixin(CatalogBase):
         Только для живых строк каталога: осиротевшие embeddings удалённых
         файлов не должны участвовать в поиске дубликатов.
         И свежесть на поиске: если каталог уже знает, что файл изменился
-        (photos.mtime новее), старый вектор не подхватываем — иначе поиск
-        использует устаревшие признаки до прогона ML-индексатора.
+        (photos.mtime новее ИЛИ photos.size отличается), старый вектор
+        не подхватываем — иначе поиск использует устаревшие признаки до
+        прогона ML-индексатора.
+        Для старых строк (size=0) обратной совместимости применяется
+        только mtime-проверка.
         """
         conn = self._conn()
         try:
             rows = conn.execute(
-                "SELECT path, mtime, embedding FROM sim.photo_embeddings "
+                "SELECT path, mtime, size, embedding FROM sim.photo_embeddings "
                 "WHERE space=? AND model_version=? AND dim=? "
                 "AND path IN (SELECT path FROM photos) "
                 "AND NOT EXISTS (SELECT 1 FROM photos p "
                 "               WHERE p.path = sim.photo_embeddings.path "
-                "               AND p.mtime > sim.photo_embeddings.mtime)",
+                "               AND (p.mtime > sim.photo_embeddings.mtime "
+                "                    OR (sim.photo_embeddings.size > 0 "
+                "                        AND p.size != sim.photo_embeddings.size)))",
                 (space, model_version, dim),
             ).fetchall()
         finally:
@@ -147,6 +168,7 @@ class EmbeddingRepositoryMixin(CatalogBase):
             {
                 "path": r["path"],
                 "mtime": int(r["mtime"]),
+                "size": int(r["size"] or 0),
                 # без .copy(): frombuffer-view ссылается на bytes строки,
                 # которые и так держатся в rows; лишнего удвоения памяти нет.
                 # все потребители (ANN-матрица, косинус) только читают.

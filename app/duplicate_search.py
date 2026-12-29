@@ -76,6 +76,32 @@ ORB_MIN_INLIERS = 15               # минимум согласованных �
 MAX_SEMANTIC_FALLBACK = 3000
 
 
+def _vector_set_signature(items: list[dict]) -> bytes:
+    """Подпись множества векторов (path, mtime, size) для кэша ANN-индекса.
+
+    Считается по уже загруженным записям; blake2b быстрой на ~100k+ путей.
+    Любая смена пути/времени/размера (новая фото, правка, переиндексация)
+    меняет подпись — кэш ANN инвалидируется сам, без явного сброса.
+    """
+    import hashlib
+
+    h = hashlib.blake2b(digest_size=16)
+    for r in items:
+        h.update(str(r.get("path") or "").encode("utf-8", "surrogateescape"))
+        h.update(b"\x00")
+        try:
+            m = int(r.get("mtime") or 0)
+        except (TypeError, ValueError):
+            m = 0
+        h.update(m.to_bytes(8, "little", signed=True))
+        try:
+            s = int(r.get("size") or 0)
+        except (TypeError, ValueError):
+            s = 0
+        h.update(s.to_bytes(8, "little", signed=True))
+    return h.digest()
+
+
 def semantic_threshold_from_similarity(percent: float) -> float:
     """Перевести порог ползунка (сходство dHash в %) в косинусный порог этапа Б.
 
@@ -530,16 +556,26 @@ class DuplicateSearchController(DuplicateSearchPersistenceMixin, DuplicateSearch
                  if r.get("embedding") is not None}
             )
             vector_dim = None
+            model_version = None
+            from app import onnx_embeddings as ml
             if config.embedding_space != "semantic":
-                from app import onnx_embeddings as ml
-
                 vector_dim = ml.DIM
+            else:
+                model_version = ml.model_version()
+            # Кэш ANN-кандидатов: ключ по (пространство, бэкенд, k, dim,
+            # версия модели, подпись множества path+mtime). Пока состав
+            # векторов не менялся — индекс не перестраивается (finding 2/10).
+            cache_key = (
+                config.embedding_space, backend, k, vector_dim,
+                model_version, _vector_set_signature(items),
+            )
             ann_pairs = topk_pairs(
                 all_paths,
                 self._embedding if self._lazy_semantic else embedding_map.get,
                 backend=backend,
                 k=k,
                 dim=vector_dim,
+                cache_key=cache_key,
             )
             self._ann_candidates = ann_pairs
             phash_pairs |= ann_pairs

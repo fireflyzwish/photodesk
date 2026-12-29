@@ -662,6 +662,18 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
             )),
             Migration(13, "tag_color", add_column("tags", "color", "TEXT")),
             Migration(14, "drop_documents", lambda c: self._prune_unsupported_photos_conn(c)),
+            Migration(15, "embedding_size", lambda c: (
+                # finding 3: инвалидация кэша эмбеддингов только по mtime —
+                # перезапись файла на месте с сохранением mtime отравляла бы
+                # кэш вечно. Добавляем size и бэкфиллим из photos, чтобы
+                # существующие векторы не переиндексировались заново.
+                add_column("sim.photo_embeddings", "size", "INTEGER NOT NULL DEFAULT 0")(c),
+                c.execute(
+                    "UPDATE sim.photo_embeddings SET size="
+                    "(SELECT size FROM photos WHERE photos.path=sim.photo_embeddings.path) "
+                    "WHERE size=0"
+                ),
+            )),
         ]
 
     @staticmethod
