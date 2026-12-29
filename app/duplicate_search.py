@@ -188,14 +188,26 @@ class DuplicateSearchController(DuplicateSearchPersistenceMixin, DuplicateSearch
         self._lazy_semantic = False
         self._emb_cache: OrderedDict[str, object] = OrderedDict()
         self._emb_cache_max = 4096
+        # Пространство поиска для lazy-загрузки (semantic vs dinov2_small).
+        self._search_space = "semantic"
 
     def _embedding(self, path: str):
-        """Ленивый доступ к эмбеддингу с маленьким LRU-кэшем."""
+        """Ленивый доступ к эмбеддингу с маленьким LRU-кэшем.
+
+        Для semantic-пространства uses photo_semantic.get_embedding,
+        для DINOv2 — photo_embeddings.get_space_embedding.
+        """
         cached = self._emb_cache.get(path)
         if cached is not None:
             self._emb_cache.move_to_end(path)
             return cached
-        value = self.catalog.get_embedding(path)
+        if self._search_space == "semantic":
+            value = self.catalog.get_embedding(path)
+        else:
+            from app import onnx_embeddings as ml
+            value = self.catalog.get_space_embedding(
+                path, self._search_space, ml.model_version()
+            )
         self._emb_cache[path] = value
         if len(self._emb_cache) > self._emb_cache_max:
             self._emb_cache.popitem(last=False)
@@ -289,6 +301,7 @@ class DuplicateSearchController(DuplicateSearchPersistenceMixin, DuplicateSearch
     def _run(self, config: SearchConfig):
         self._last_scope = config.scope
         self._last_threshold = config.phash_tolerance
+        self._search_space = config.embedding_space
         finished_emitted = False
 
         def finish(cancelled: bool):

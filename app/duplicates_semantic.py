@@ -52,7 +52,16 @@ class DuplicateSearchSemanticMixin(MixinBase):
             if scope:
                 allowed = {r["path"] for r in self.catalog.get_paths_in_scope(scope)}
                 items = [i for i in items if i["path"] in allowed]
-            self._lazy_semantic = False
+            # Большие библиотеки: lazy-путь как для semantic-пространства,
+            # чтобы не держать все DINOv2-вектора в памяти (>20k × 232 × 4 ≈ 18 МБ
+            # на 20k, ~800 МБ на 900k).
+            lazy = len(items) > 20_000
+            self._lazy_semantic = lazy
+            if lazy:
+                self._emb_cache_max = max(self._emb_cache_max, len(items) + 1000)
+                # Снимаем вектора — прийдётся по get_space_embedding по мере надобности.
+                for item in items:
+                    item.pop("embedding", None)
             return items
 
         # Загружаем только пути с phash (без embedding — экономим память).
