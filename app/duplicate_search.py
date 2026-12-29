@@ -82,11 +82,14 @@ def _vector_set_signature(items: list[dict]) -> bytes:
     Считается по уже загруженным записям; blake2b быстрой на ~100k+ путей.
     Любая смена пути/времени/размера (новая фото, правка, переиндексация)
     меняет подпись — кэш ANN инвалидируется сам, без явного сброса.
+
+    Сортировка по path гарантирует стабильную подпись независимо от
+    порядка строк в БД (ORDER BY не гарантирован).
     """
     import hashlib
 
     h = hashlib.blake2b(digest_size=16)
-    for r in items:
+    for r in sorted(items, key=lambda x: str(x.get("path") or "")):
         h.update(str(r.get("path") or "").encode("utf-8", "surrogateescape"))
         h.update(b"\x00")
         try:
