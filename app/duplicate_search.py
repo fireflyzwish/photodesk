@@ -301,6 +301,11 @@ class DuplicateSearchController(DuplicateSearchPersistenceMixin, DuplicateSearch
     def _run(self, config: SearchConfig):
         self._last_scope = config.scope
         self._last_threshold = config.phash_tolerance
+        # Смена пространства поиска — сбрасываем LRU-кэш эмбеддингов,
+        # иначе записи из прошлого поиска (semantic vs DINOv2) будут
+        # использованы с неправильным загрузчиком.
+        if self._search_space != config.embedding_space:
+            self._emb_cache.clear()
         self._search_space = config.embedding_space
         finished_emitted = False
 
