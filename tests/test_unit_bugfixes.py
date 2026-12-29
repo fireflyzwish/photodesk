@@ -218,7 +218,10 @@ def test_ml_embedding_mtimes_detects_changed_file(tmp_path, monkeypatch):
     indexer._run()
 
     assert indexer.indexed == 1
-    assert cat.embedding_mtimes(ml_mod.SPACE, "v1", ml_mod.DIM)[str(p)] == int(p.stat().st_mtime)
+    # finding 3: embedding_mtimes теперь возвращает (mtime, size)
+    assert cat.embedding_mtimes(ml_mod.SPACE, "v1", ml_mod.DIM)[str(p)] == (
+        int(p.stat().st_mtime), p.stat().st_size,
+    )
 
 
 def test_scan_keeps_catalog_rows_for_unreadable_subfolder(tmp_path, monkeypatch):

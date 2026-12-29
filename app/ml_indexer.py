@@ -15,6 +15,12 @@ from app.imaging import is_image
 
 logger = logging.getLogger(__name__)
 
+# Потолок разрешения декодируемых изображений: DINOv2 всё равно ужимает
+# короткую сторону до 518 px и обрезает по центру, поэтому декодировать
+# full-res батчи не нужно — это главная статья RAM-пика индексатора.
+# 1024 по длинной стороне с запасом больше 518, на поле зрения не сказывается.
+MAX_DECODE_EDGE = 1024
+
 
 class MlIndexer(QObject):
     progressChanged = Signal(int, int, str)
@@ -46,6 +52,12 @@ class MlIndexer(QObject):
             return
         if not ml.is_available():
             self.statusChanged.emit("Модель DINOv2 не найдена")
+            self.finished.emit(True)
+            return
+        if not ml.is_readable():
+            # файлы есть, но весы не читаются / пустые — фоновый поток бы
+            # упал на загрузке сессии; сообщаем сразу и не плодим ошибок
+            self.statusChanged.emit("Модель DINOv2 нечитаема (битый файл или нет доступа)")
             self.finished.emit(True)
             return
         self._cancel.clear()
@@ -87,7 +99,7 @@ class MlIndexer(QObject):
                 "ML-индексация: версия %s, уже готово %d, batch=%d",
                 version, len(existing), batch_size,
             )
-            pending: list[tuple[str, int]] = []
+            pending: list[tuple[str, int, int]] = []
             total = 0
             non_images: list[str] = []
 
@@ -103,14 +115,17 @@ class MlIndexer(QObject):
                     continue
                 try:
                     mtime = int(os.path.getmtime(path))
+                    size = os.path.getsize(path)
                 except OSError as exc:
                     self.failed += 1
                     self._record_error(path, f"нет доступа к файлу: {exc}")
                     continue
-                if existing.get(path) == mtime:
+                # finding 3: инвалидируем по (mtime, size), а не только по mtime —
+                # перезапись на месте с сохранением mtime ловится по size.
+                if existing.get(path) == (mtime, size):
                     self.skipped += 1
                     continue
-                pending.append((path, mtime))
+                pending.append((path, mtime, size))
                 if len(pending) >= batch_size:
                     self._flush(pending, version, threads)
                     pending.clear()
@@ -143,36 +158,52 @@ class MlIndexer(QObject):
         except Exception:
             logger.debug("не удалось записать ошибку ML для %s", path, exc_info=True)
 
-    def _flush(self, pending: list[tuple[str, int]], version: str, threads: int):
+    def _record_errors(self, items: list[tuple[str, str]]):
+        """Пакетная запись ошибок декодирования (один commit на пачку)."""
+        if not items:
+            return
+        try:
+            self.catalog.record_ml_errors(items)
+        except Exception:
+            logger.debug("не удалось записать пакет ошибок ML (%d)", len(items), exc_info=True)
+
+    def _flush(self, pending: list[tuple[str, int, int]], version: str, threads: int):
         from PIL import Image, ImageOps
 
-        good: list[tuple[str, int]] = []
+        good: list[tuple[str, int, int]] = []
         images = []
-        for path, mtime in pending:
+        decode_errors: list[tuple[str, str]] = []
+        for path, mtime, size in pending:
             try:
                 with Image.open(path) as opened:
-                    images.append(ImageOps.exif_transpose(opened).convert("RGB"))
-                good.append((path, mtime))
+                    img = ImageOps.exif_transpose(opened)
+                    # срез разрешения до инференса: модель сама ужимает до 518 px,
+                    # так что full-res батч не нужен — основной прирост RAM.
+                    img.thumbnail((MAX_DECODE_EDGE, MAX_DECODE_EDGE), Image.Resampling.BILINEAR)
+                    images.append(img.convert("RGB"))
+                good.append((path, mtime, size))
             except Exception as exc:
                 self.failed += 1
-                self._record_error(path, f"{type(exc).__name__}: {exc}")
+                decode_errors.append((path, f"{type(exc).__name__}: {exc}"))
+        if decode_errors:
+            self._record_errors(decode_errors)
         if not images:
             return
         try:
             vectors = ml.encode_images(images, threads=threads)
         except Exception as exc:
             logger.warning("ML: не удалось вычислить векторы для %d файлов", len(images))
-            for path, _mtime in good:
+            for path, _mtime, _size in good:
                 self.failed += 1
                 self._record_error(path, f"ошибка модели: {type(exc).__name__}: {exc}")
             return
         rows = [
             (
-                path, ml.SPACE, ml.MODEL_ID, version, ml.DIM, mtime,
+                path, ml.SPACE, ml.MODEL_ID, version, ml.DIM, mtime, size,
                 vector.astype("float32").tobytes(),
             )
-            for (path, mtime), vector in zip(good, vectors, strict=False)
+            for (path, mtime, size), vector in zip(good, vectors, strict=False)
         ]
         self.catalog.upsert_embeddings(rows)
-        self.catalog.clear_ml_errors([path for path, _mtime in good])
+        self.catalog.clear_ml_errors([path for path, _mtime, _size in good])
         self.indexed += len(rows)

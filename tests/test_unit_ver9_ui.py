@@ -539,7 +539,7 @@ def test_ml_errors_are_recorded_and_shown(tmp_path):
         broken = tmp_path / "broken.jpg"
         broken.write_bytes(b"not an image")
         indexer = MlIndexer(win.catalog)
-        indexer._flush([(str(broken), 1)], "ver", 1)
+        indexer._flush([(str(broken), 1, 0)], "ver", 1)
         assert indexer.failed == 1
         errors = win.catalog.ml_errors()
         assert len(errors) == 1

@@ -44,7 +44,11 @@ _lock = threading.RLock()
 _session = None
 _config: dict | None = None
 _loaded_dir: str | None = None
+_loaded_version: str | None = None
 _version_cache: str | None = None
+# stat-ключ (путь, размер, mtime_ns) последних расчётов model_version:
+# пока файл весов не менялся, не хешируем 24 МБ заново на каждом вызове.
+_version_stat: tuple | None = None
 
 
 class OnnxEmbeddingUnavailable(RuntimeError):
@@ -66,36 +70,67 @@ def is_available(root: Path | None = None) -> bool:
     return weights.is_file() and config.is_file()
 
 
-def model_version(root: Path | None = None) -> str:
-    global _version_cache
+def is_readable(root: Path | None = None) -> bool:
+    """Модель не только присутствует, но и читаема (не пустая, R_OK).
+
+    is_available проверяет только наличие файлов; битый/недоступный ONNX
+    иначе всплывает уже в фоновом потоке. Дешёвая проверка — без загрузки
+    сессии, чтобы не блокировать UI-поток в start()."""
     weights, config = model_files(root)
     try:
+        return (
+            weights.is_file() and config.is_file()
+            and weights.stat().st_size > 0
+            and os.access(weights, os.R_OK) and os.access(config, os.R_OK)
+        )
+    except OSError:
+        return False
+
+
+def model_version(root: Path | None = None) -> str:
+    """Версия весов: sha1 от config.json + st_size/st_mtime файла весов.
+
+    12 hex-символов. Меняется, если модель заменить на другую — кэш
+    эмбеддингов перестанет совпадать и индекс пересчитается сам.
+    Кэшируется по stat(путь, размер, mtime_ns): пока файл не менялся,
+    не хешируем 24 МБ заново на каждом вызове (раньше — на каждом поиске).
+    """
+    global _version_cache, _version_stat
+    weights, config = model_files(root)
+    try:
+        stat = weights.stat()
+        stat_key = (str(weights), stat.st_size, stat.st_mtime_ns)
+        if _version_cache is not None and _version_stat == stat_key:
+            return _version_cache
         digest = hashlib.sha1()
         digest.update(config.read_bytes())
-        stat = weights.stat()
         digest.update(f"{stat.st_size}|{int(stat.st_mtime)}".encode())
         value = digest.hexdigest()[:12]
-        if value == KNOWN_VERSION:
-            _version_cache = KNOWN_VERSION
-            return KNOWN_VERSION
-        # mtime у скопированной модели другой — сверяем содержимое весов,
-        # чтобы бандл не выглядел как новая версия и не переиндексировал всё
-        with weights.open("rb") as fh:
-            weights_sha1 = hashlib.file_digest(fh, "sha1").hexdigest()
-        if weights_sha1 == KNOWN_WEIGHTS_SHA1:
-            value = KNOWN_VERSION
-        _version_cache = value
+        if value != KNOWN_VERSION:
+            # mtime у скопированной модели другой — сверяем содержимое весов,
+            # чтобы бандл не выглядел как новая версия и не переиндексировал всё
+            with weights.open("rb") as fh:
+                weights_sha1 = hashlib.file_digest(fh, "sha1").hexdigest()
+            if weights_sha1 == KNOWN_WEIGHTS_SHA1:
+                value = KNOWN_VERSION
+        _version_cache, _version_stat = value, stat_key
         return value
     except OSError:
         return "unknown"
 
 
 def init_session(root: Path | None = None, threads: int = 4):
-    global _session, _config, _loaded_dir
+    """Загрузить сессию. Кэш действующ только пока версия весов не изменилась:
+    иначе замена весов на месте при запущенном приложении отлаживала бы старую
+    сессию под новым model_version и травила кэш эмбеддингов."""
+    global _session, _config, _loaded_dir, _loaded_version
     base = str(root or model_dir())
     with _lock:
         if _session is not None and _loaded_dir == base:
-            return _session
+            if _loaded_version == model_version(root):
+                return _session
+            # версия весов сменилась — сбрасываем старую сессию, грузим новую
+            _session = _config = _loaded_dir = _loaded_version = None
         if not is_available(root):
             raise OnnxEmbeddingUnavailable(f"модель DINOv2 не найдена: {base}")
         try:
@@ -114,7 +149,8 @@ def init_session(root: Path | None = None, threads: int = 4):
         except Exception as exc:
             raise OnnxEmbeddingUnavailable(f"не удалось загрузить DINOv2 ONNX: {exc}") from exc
         _session, _config, _loaded_dir = session, config, base
-        logger.info("DINOv2-small ONNX загружен: %s (версия %s)", base, model_version(root))
+        _loaded_version = model_version(root)
+        logger.info("DINOv2-small ONNX загружен: %s (версия %s)", base, _loaded_version)
         return session
 
 
@@ -172,6 +208,6 @@ def encode_file(path: str | Path, root: Path | None = None, threads: int = 4):
 
 
 def unload() -> None:
-    global _session, _config, _loaded_dir
+    global _session, _config, _loaded_dir, _loaded_version
     with _lock:
-        _session, _config, _loaded_dir = None, None, None
+        _session, _config, _loaded_dir, _loaded_version = None, None, None, None

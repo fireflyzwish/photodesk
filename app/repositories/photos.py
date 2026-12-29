@@ -330,7 +330,10 @@ class PhotoRepositoryMixin(CatalogBase):
         rows = conn.execute("SELECT path FROM photos WHERE folder=?", (folder,)).fetchall()
         stale = [r["path"] for r in rows if r["path"] not in keep]
         if stale:
-            conn.executemany("DELETE FROM sim.file_hashes WHERE path=?", [(p,) for p in stale])
+            # чистим все производные от пути строки (в т.ч. DINOv2-векторы и
+            # ML-ошибки), иначе после быстрого скана оставались бы осиротевшие
+            # эмбеддинги, которые поиском ещё и подхватывались бы.
+            self._delete_photo_dependents(conn, stale)
             conn.executemany("DELETE FROM photos WHERE path=?", [(p,) for p in stale])
             conn.commit()
         conn.close()

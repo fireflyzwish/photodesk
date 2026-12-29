@@ -37,7 +37,7 @@ class MLCoordinatorMixin(MixinBase):
             return
         from app import onnx_embeddings as ml
 
-        if not ml.is_available():
+        if not (ml.is_available() and ml.is_readable()):
             return
         if self._ml_active or indexer.running:
             # Текущий проход уже идёт: после него нужен ещё один, иначе новые
@@ -92,7 +92,7 @@ class MLCoordinatorMixin(MixinBase):
     def _stop_ml_index(self):
         self._ml_rescan_requested = False
         indexer = getattr(self, "_ml_indexer", None)
-        if indexer is not None and not indexer.stop_and_wait(8.0):
+        if indexer is not None and not indexer.stop_and_wait(15.0):
             logger.warning("ML indexer still running at shutdown")
 
     def _on_ml_progress(self, done: int, total: int, text: str):
@@ -118,5 +118,5 @@ class MLCoordinatorMixin(MixinBase):
         ):
             from app import onnx_embeddings as ml
 
-            if ml.is_available():
+            if ml.is_available() and ml.is_readable():
                 self._start_ml_index()

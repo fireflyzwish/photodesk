@@ -76,6 +76,35 @@ ORB_MIN_INLIERS = 15               # минимум согласованных �
 MAX_SEMANTIC_FALLBACK = 3000
 
 
+def _vector_set_signature(items: list[dict]) -> bytes:
+    """Подпись множества векторов (path, mtime, size) для кэша ANN-индекса.
+
+    Считается по уже загруженным записям; blake2b быстрой на ~100k+ путей.
+    Любая смена пути/времени/размера (новая фото, правка, переиндексация)
+    меняет подпись — кэш ANN инвалидируется сам, без явного сброса.
+
+    Сортировка по path гарантирует стабильную подпись независимо от
+    порядка строк в БД (ORDER BY не гарантирован).
+    """
+    import hashlib
+
+    h = hashlib.blake2b(digest_size=16)
+    for r in sorted(items, key=lambda x: str(x.get("path") or "")):
+        h.update(str(r.get("path") or "").encode("utf-8", "surrogateescape"))
+        h.update(b"\x00")
+        try:
+            m = int(r.get("mtime") or 0)
+        except (TypeError, ValueError):
+            m = 0
+        h.update(m.to_bytes(8, "little", signed=True))
+        try:
+            s = int(r.get("size") or 0)
+        except (TypeError, ValueError):
+            s = 0
+        h.update(s.to_bytes(8, "little", signed=True))
+    return h.digest()
+
+
 def semantic_threshold_from_similarity(percent: float) -> float:
     """Перевести порог ползунка (сходство dHash в %) в косинусный порог этапа Б.
 
@@ -162,14 +191,26 @@ class DuplicateSearchController(DuplicateSearchPersistenceMixin, DuplicateSearch
         self._lazy_semantic = False
         self._emb_cache: OrderedDict[str, object] = OrderedDict()
         self._emb_cache_max = 4096
+        # Пространство поиска для lazy-загрузки (semantic vs dinov2_small).
+        self._search_space = "semantic"
 
     def _embedding(self, path: str):
-        """Ленивый доступ к эмбеддингу с маленьким LRU-кэшем."""
+        """Ленивый доступ к эмбеддингу с маленьким LRU-кэшем.
+
+        Для semantic-пространства читает из photo_semantic.get_embedding,
+        для DINOv2 — photo_embeddings.get_space_embedding.
+        """
         cached = self._emb_cache.get(path)
         if cached is not None:
             self._emb_cache.move_to_end(path)
             return cached
-        value = self.catalog.get_embedding(path)
+        if self._search_space == "semantic":
+            value = self.catalog.get_embedding(path)
+        else:
+            from app import onnx_embeddings as ml
+            value = self.catalog.get_space_embedding(
+                path, self._search_space, ml.model_version()
+            )
         self._emb_cache[path] = value
         if len(self._emb_cache) > self._emb_cache_max:
             self._emb_cache.popitem(last=False)
@@ -263,6 +304,12 @@ class DuplicateSearchController(DuplicateSearchPersistenceMixin, DuplicateSearch
     def _run(self, config: SearchConfig):
         self._last_scope = config.scope
         self._last_threshold = config.phash_tolerance
+        # Смена пространства поиска — сбрасываем LRU-кэш эмбеддингов,
+        # иначе записи из прошлого поиска (semantic vs DINOv2) будут
+        # использованы с неправильным загрузчиком.
+        if self._search_space != config.embedding_space:
+            self._emb_cache.clear()
+        self._search_space = config.embedding_space
         finished_emitted = False
 
         def finish(cancelled: bool):
@@ -530,16 +577,27 @@ class DuplicateSearchController(DuplicateSearchPersistenceMixin, DuplicateSearch
                  if r.get("embedding") is not None}
             )
             vector_dim = None
+            model_version = None
+            from app import onnx_embeddings as ml
             if config.embedding_space != "semantic":
-                from app import onnx_embeddings as ml
-
                 vector_dim = ml.DIM
+                model_version = ml.model_version()
+            else:
+                model_version = ml.model_version()
+            # Кэш ANN-кандидатов: ключ по (пространство, бэкенд, k, dim,
+            # версия модели, подпись множества path+mtime). Пока состав
+            # векторов не менялся — индекс не перестраивается (finding 2/10).
+            cache_key = (
+                config.embedding_space, backend, k, vector_dim,
+                model_version, _vector_set_signature(items),
+            )
             ann_pairs = topk_pairs(
                 all_paths,
                 self._embedding if self._lazy_semantic else embedding_map.get,
                 backend=backend,
                 k=k,
                 dim=vector_dim,
+                cache_key=cache_key,
             )
             self._ann_candidates = ann_pairs
             phash_pairs |= ann_pairs

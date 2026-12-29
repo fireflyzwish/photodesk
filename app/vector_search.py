@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import logging
+import threading
+from collections import OrderedDict
 
 import numpy as np
 
@@ -16,6 +18,18 @@ logger = logging.getLogger(__name__)
 BACKENDS = ("hnsw", "faiss", "lsh")
 DEFAULT_BACKEND = "hnsw"
 DEFAULT_K = 16
+
+# Кэш построенных ANN-кандидатов между вызовами поиска.
+#
+# Раньше `topk_pairs` пересчитывала индекс заново на КАЖДЫЙ запуск поиска:
+# на 100k векторов — до секунды на построение HNSW/LSH, хотя состав векторов
+# мог не меняться вообще. Ключ кэша включает модель/пространство/бэкенд/k/dim
+# и подпись множества (path, mtime) — поэтому кэш валиден, пока набор
+# векторов не изменился, и инвалидируется сам при смене версии или составе.
+# В процессе храним немного записей (LRU): результаты поиска — это set пар.
+_ANN_CACHE: OrderedDict = OrderedDict()
+_ANN_CACHE_MAX = 4
+_ANN_LOCK = threading.Lock()
 
 
 def available_backends() -> list[str]:
@@ -65,8 +79,39 @@ def topk_pairs(
     backend: str = DEFAULT_BACKEND,
     k: int = DEFAULT_K,
     dim: int | None = None,
+    cache_key: tuple | None = None,
 ) -> set[tuple[str, str]]:
-    """Кандидаты: для каждого фото K ближайших по косинусу."""
+    """Кандидаты: для каждого фото K ближайших по косинусу.
+
+    ``cache_key`` (model, space, backend, k, dim, подпись path+mtime) —
+    если передан, результат переиспользуется между вызовами поиска, пока
+    состав векторов не изменился; иначе кэш промахивается и индекс
+    перестраивается. Без ключа поведение прежнее — без кэша.
+    """
+    if cache_key is not None:
+        with _ANN_LOCK:
+            if cache_key in _ANN_CACHE:
+                _ANN_CACHE.move_to_end(cache_key)
+                logger.debug("ANN-кэш попадание: %d путей", len(paths))
+                return _ANN_CACHE[cache_key]
+    pairs = _topk_pairs_uncached(paths, loader, backend, k, dim)
+    if cache_key is not None:
+        with _ANN_LOCK:
+            _ANN_CACHE[cache_key] = pairs
+            _ANN_CACHE.move_to_end(cache_key)
+            while len(_ANN_CACHE) > _ANN_CACHE_MAX:
+                _ANN_CACHE.popitem(last=False)
+    return pairs
+
+
+def _topk_pairs_uncached(
+    paths: list[str],
+    loader,
+    backend: str = DEFAULT_BACKEND,
+    k: int = DEFAULT_K,
+    dim: int | None = None,
+) -> set[tuple[str, str]]:
+    """Реальный построение ANN-индекса (без кэша)."""
     n = len(paths)
     if n < 2:
         return set()
