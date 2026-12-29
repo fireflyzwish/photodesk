@@ -194,7 +194,7 @@ class DuplicateSearchController(DuplicateSearchPersistenceMixin, DuplicateSearch
     def _embedding(self, path: str):
         """Ленивый доступ к эмбеддингу с маленьким LRU-кэшем.
 
-        Для semantic-пространства uses photo_semantic.get_embedding,
+        Для semantic-пространства читает из photo_semantic.get_embedding,
         для DINOv2 — photo_embeddings.get_space_embedding.
         """
         cached = self._emb_cache.get(path)
@@ -573,6 +573,7 @@ class DuplicateSearchController(DuplicateSearchPersistenceMixin, DuplicateSearch
             from app import onnx_embeddings as ml
             if config.embedding_space != "semantic":
                 vector_dim = ml.DIM
+                model_version = ml.model_version()
             else:
                 model_version = ml.model_version()
             # Кэш ANN-кандидатов: ключ по (пространство, бэкенд, k, dim,
