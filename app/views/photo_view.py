@@ -100,6 +100,28 @@ class PhotoGraphicsView(QGraphicsView):
         self.fitInView(self._item, Qt.AspectRatioMode.KeepAspectRatio)
         return True
 
+    def clear(self):
+        """Очистить сцену и состояние просмотра (пустая лента)."""
+        self._crop_grid_items.clear()
+        self._scene.clear()
+        self._item = None
+        self._pixmap = None
+        self._orig = None
+        self._flip_h = False
+        self._flip_v = False
+        self._crop_mode = False
+        self._crop_rect_item = None
+        self._crop_start_local = None
+        self._crop_local_rect = None
+        self._crop_move_start = None
+        self._crop_move_rect = None
+        self._press_pos = None
+        self._press_had_selection = False
+        self._crop_full = None
+        self._crop_start_local = None
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+
     def rotate90(self, steps: int = 1):
         if self._item is None:
             return

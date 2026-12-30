@@ -10,7 +10,7 @@ Everything lives in one data directory: `~/.photodesk`, or `$PHOTODESK_HOME`
 when that variable is set. Inside it:
 
 - `catalog.db` — the library itself: folders, photo records, tags, ratings;
-- `similarity.db` — caches for duplicate search (perceptual hashes, DINOv2
+- `similarity.db` — caches for duplicate search (perceptual hashes, DINOv2/DINOv3
   embeddings); it can always be rebuilt;
 - `backups/` — automatic database backups;
 - thumbnail cache and `photodesk.log` (logs for troubleshooting).
@@ -59,22 +59,23 @@ extensions are indexed. Use the folder context menu →
 **How does duplicate search work?**
 Two modes on the duplicates page. The *«Точные»* tab compares SHA-256 content
 hashes — this finds 100% identical files. The *«Похожие»* tab is staged:
-perceptual hashes (dHash) propose candidate pairs, DINOv2 embeddings rank
+perceptual hashes (dHash) propose candidate pairs, DINOv2/DINOv3 embeddings rank
 them, and the ORB keypoint pass (needs OpenCV) can confirm softer matches
 like crops. Results stay in the duplicates page until you delete something
 there; the cache can be reset from *Сервис → Настройки…* →
 *«Сбросить результаты поиска дубликатов…»*.
 
-**Do I need the DINOv2 model?**
-Only for the semantic part of similar-photo search. Without it the app works;
-exact duplicates and dHash candidates still function. To enable it:
+**Do I need the DINOv2/DINOv3 models?**
+Only for the semantic part of similar-photo search. Without them the app works;
+exact duplicates and dHash candidates still function. To enable them:
 
 ```bash
-python tools/download_model.py   # downloads the small ONNX model (~tens of MB)
+python tools/download_model.py   # downloads the ONNX models (~24 MB + ~22 MB)
 ```
 
-then open *Сервис → Настройки…* and run *«Нейро-поиск (DINOv2)» →
-«Индексировать все фото через DINOv2»*.
+then open *Сервис → Настройки…*, choose DINOv2 or DINOv3 in *«Признаки изображений»*,
+and run *«Нейро-поиск (DINOv2/DINOv3)» → «Перестроить ML-индекс»* (or wait for
+background indexing).
 
 **Indexing failed for some files — where can I see why?**
 *Сервис → Инструменты → Ошибки ML-индексации…* lists every file that could not
@@ -119,7 +120,7 @@ Close the first instance before starting another.
 **What license is PhotoDesk under?**
 GPL-3.0-or-later. This matches the UI dependency `qfluentwidgets` (GPLv3), so
 source and binary bundles stay consistent. Third-party components and the
-DINOv2 model licenses are listed in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+DINOv2/DINOv3 model licenses are listed in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 
 **How do I report a problem?**
 Open a GitHub issue with the steps to reproduce, your OS, how you installed

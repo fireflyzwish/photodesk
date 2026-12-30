@@ -18,6 +18,7 @@ PhotoDesk использует следующие библиотеки и мод
 | huggingface_hub | 2.5.0 | Apache-2.0; https://github.com/huggingface/huggingface_hub |
 | PyInstaller | 6.22.3 | GPLv2 + bootloader exception; https://pyinstaller.org |
 | DINOv2-small-ONNX (int8) | onnx-community/dinov2-small-ONNX | Apache-2.0 (базовая модель `facebook/dinov2-small`); https://huggingface.co/facebook/dinov2-small |
+| DINOv3 ViT-S/16-ONNX (quantized) | onnx-community/dinov3-vits16-pretrain-lvd1689m-ONNX | DINOv3 License (Meta; базовая модель `facebook/dinov3-vits16-pretrain-lvd1689m`); https://ai.meta.com/resources/models-and-libraries/dinov3-license |
 
 ## Важно для бинарных сборок
 
@@ -26,9 +27,10 @@ PhotoDesk использует следующие библиотеки и мод
 исходники доступны в этом репозитории. Это убирает конфликт между лицензией
 исходников и лицензией UI-зависимости.
 
-Модель DINOv2-small скачивается во время сборки и не лежит в репозитории.
-Базовая модель `facebook/dinov2-small` имеет лицензию **Apache-2.0**; при
-публикации Release сохраните копию лицензии модели вместе с артефактом.
+Модели DINOv2-small и DINOv3 ViT-S/16 скачиваются во время сборки и не лежат
+в репозитории. Базовая модель `facebook/dinov2-small` имеет лицензию
+**Apache-2.0**; модель DINOv3 распространяется по **DINOv3 License** (Meta) —
+при публикации Release сохраните копии лицензий моделей вместе с артефактом.
 
 ## Проверка перед релизом
 

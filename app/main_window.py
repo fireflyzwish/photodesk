@@ -804,6 +804,11 @@ class MainWindow(
         if reply != QMessageBox.StandardButton.Yes:
             return
         succeeded, failed = move_to_recycle_bin(paths)
+        if succeeded:
+            page = getattr(self, "photo_page", None)
+            if page is not None and self.pages.currentWidget() is page:
+                # Зафиксировать deletedIndex до перезагрузки модели/ленты.
+                page.note_paths_deleted(succeeded)
         for p in succeeded:
             try:
                 old_thumb = self.catalog.remove_photo(p)

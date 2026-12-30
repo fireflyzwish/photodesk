@@ -7,12 +7,16 @@ cd "$(dirname "$0")/.."
 
 PY="${PY:-python3}"
 MODEL_DIR=".model-cache/candidates/dinov2-small-int8"
+MODEL_V3_DIR=".model-cache/candidates/dinov3-vits16-int8"
 OUT="PhotoDesk-x86_64.AppImage"
 APPDIR="AppDir"
 
-# 1. модель (в репозитории её нет — скачивается при необходимости)
-if [ ! -f "$MODEL_DIR/onnx/model_int8.onnx" ] || [ ! -f "$MODEL_DIR/preprocessor_config.json" ]; then
-    "$PY" tools/download_model.py
+# 1. модели (в репозитории их нет — скачиваются при необходимости)
+if [ ! -f "$MODEL_DIR/onnx/model_int8.onnx" ] || [ ! -f "$MODEL_DIR/preprocessor_config.json" ] \
+   || [ ! -f "$MODEL_V3_DIR/onnx/model_quantized.onnx" ] \
+   || [ ! -f "$MODEL_V3_DIR/onnx/model_quantized.onnx_data" ] \
+   || [ ! -f "$MODEL_V3_DIR/preprocessor_config.json" ]; then
+    "$PY" tools/download_model.py --model all
 fi
 
 # 1b. Метаданные сборки: AppImage не содержит .git, поэтому без них
@@ -46,6 +50,7 @@ META
     --hidden-import hnswlib --hidden-import faiss \
     --hidden-import qfluentwidgets --hidden-import app.build_info \
     --add-data "$MODEL_DIR:.model-cache/candidates/dinov2-small-int8" \
+    --add-data "$MODEL_V3_DIR:.model-cache/candidates/dinov3-vits16-int8" \
     --add-data "CHANGELOG.md:." \
     --add-data "app/build_info.py:app" \
     main.py

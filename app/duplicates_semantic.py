@@ -40,11 +40,18 @@ class DuplicateSearchSemanticMixin(MixinBase):
         cv2/PIL операции при каждом запуске поиска.
         """
         if space != "semantic":
-            # Внешнее векторное пространство (DINOv2): эмбеддинги уже
+            # Внешнее векторное пространство (DINOv2/DINOv3): эмбеддинги уже
             # посчитаны фоновым индексатором, здесь только читаем их.
             from app import onnx_embeddings as ml
 
-            items = self.catalog.get_space_items(space, ml.model_version(), ml.DIM)
+            spec = ml.resolve_spec(space)
+            if spec is None:
+                return []
+            try:
+                version = ml.model_version(spec=spec)
+            except TypeError:
+                version = ml.model_version()
+            items = self.catalog.get_space_items(spec.space, version, spec.dim)
             phashes = {r["path"]: r["phash"] for r in self.catalog.get_all_semantic_paths()}
             for item in items:
                 item["phash"] = phashes.get(item["path"])

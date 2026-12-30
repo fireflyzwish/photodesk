@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Сравнение лёгких ONNX vision-энкодеров на реальной коллекции PhotoDesk.
 
-Модели: DINOv2-small int8 (384), MobileCLIP S0 vision int8 (512),
-CLIP ViT-B/32 int8 (512). Метрики: размер, RAM, скорость CPU, качество
-по известным парам дубликатов и случайным негативам.
+Модели: DINOv2-small int8 (384), DINOv3 ViT-S/16 quantized (384),
+MobileCLIP S0 vision int8 (512), CLIP ViT-B/32 int8 (512). Метрики: размер,
+RAM, скорость CPU, качество по известным парам дубликатов и случайным негативам.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ logger = logging.getLogger("bench")
 
 MODELS = {
     "dinov2-small-int8": ("model_int8.onnx", "last_hidden_state"),
+    "dinov3-vits16-int8": ("model_quantized.onnx", "last_hidden_state"),
     "mobileclip-s0-int8": ("vision_model_int8.onnx", "image_embeds"),
     "clip-b32-int8": ("model_int8.onnx", "image_embeds"),
 }

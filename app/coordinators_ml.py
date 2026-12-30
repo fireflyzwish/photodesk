@@ -15,8 +15,25 @@ logger = logging.getLogger(__name__)
 
 
 class MLCoordinatorMixin(MixinBase):
+    def _ml_model_space(self) -> str:
+        """Пространство нейро-поиска: явное ml/model_space или выбранные признаки."""
+        from app import onnx_embeddings as ml
+
+        cfg = settings()
+        saved = str(cfg.value("ml/model_space", "") or "")
+        spec = ml.resolve_spec(saved, None)
+        if spec is not None:
+            return spec.space
+        feature = str(cfg.value("duplicates/embedding_space", "") or "")
+        spec = ml.resolve_spec(feature, None)
+        if spec is not None:
+            return spec.space
+        return ml.DEFAULT_SPEC.space
+
     def _install_ml_indexer(self):
-        self._ml_indexer = MlIndexer(self.catalog, self)
+        self._ml_indexer = MlIndexer(
+            self.catalog, self, model_space=self._ml_model_space()
+        )
         self._ml_indexer.progressChanged.connect(self._on_ml_progress)
         self._ml_indexer.statusChanged.connect(self._on_ml_status)
         self._ml_indexer.finished.connect(self._on_ml_finished)
@@ -37,7 +54,8 @@ class MLCoordinatorMixin(MixinBase):
             return
         from app import onnx_embeddings as ml
 
-        if not (ml.is_available() and ml.is_readable()):
+        spec = ml.get_spec(self._ml_model_space())
+        if not (ml.is_available(spec=spec) and ml.is_readable(spec=spec)):
             return
         if self._ml_active or indexer.running:
             # Текущий проход уже идёт: после него нужен ещё один, иначе новые
@@ -48,7 +66,7 @@ class MLCoordinatorMixin(MixinBase):
         self._start_ml_index()
 
     def _apply_ml_enabled(self, enabled: bool):
-        """Применить переключатель «Индексировать все фото через DINOv2» без рестарта."""
+        """Применить переключатель «Фоново индексировать библиотеку» без рестарта."""
         if getattr(self, "_closing", False):
             return
         indexer = getattr(self, "_ml_indexer", None)
@@ -70,9 +88,15 @@ class MLCoordinatorMixin(MixinBase):
             return
         if self._ml_active or self._ml_indexer.running:
             return
+        from app import onnx_embeddings as ml
+
+        spec = ml.get_spec(self._ml_model_space())
+        setter = getattr(self._ml_indexer, "set_model_space", None)
+        if callable(setter):
+            setter(spec.space)
         self._ml_active = True
         self._task_queue.add_task(
-            "ml", "ML-индексация (DINOv2)",
+            "ml", f"ML-индексация ({spec.display_name})",
             cancellable=True, pausable=True, priority=TaskPriority.LOW,
         )
         self._ml_indexer.start()
@@ -85,7 +109,34 @@ class MLCoordinatorMixin(MixinBase):
             return
         from app import onnx_embeddings as ml
 
-        self.catalog.delete_space_embeddings(ml.SPACE)
+        spec = ml.get_spec(self._ml_model_space())
+        setter = getattr(indexer, "set_model_space", None)
+        if callable(setter):
+            setter(spec.space)
+        self.catalog.delete_space_embeddings(spec.space)
+        self._ml_rescan_requested = False
+        self._start_ml_index()
+
+    def _apply_ml_model_space(self, space: str):
+        """Сменить пространство индексатора после выбора другой DINO-модели."""
+        from app import onnx_embeddings as ml
+
+        spec = ml.resolve_spec(space, None)
+        if spec is None or getattr(self, "_closing", False):
+            return
+        indexer = getattr(self, "_ml_indexer", None)
+        if indexer is None:
+            return
+        setter = getattr(indexer, "set_model_space", None)
+        if not self._ml_enabled():
+            if callable(setter):
+                setter(spec.space)
+            return
+        if self._ml_active or indexer.running:
+            self._ml_rescan_requested = True
+            return
+        if callable(setter):
+            setter(spec.space)
         self._ml_rescan_requested = False
         self._start_ml_index()
 
@@ -118,5 +169,6 @@ class MLCoordinatorMixin(MixinBase):
         ):
             from app import onnx_embeddings as ml
 
-            if ml.is_available() and ml.is_readable():
+            spec = ml.get_spec(self._ml_model_space())
+            if ml.is_available(spec=spec) and ml.is_readable(spec=spec):
                 self._start_ml_index()

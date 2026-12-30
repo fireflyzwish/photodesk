@@ -84,7 +84,12 @@ class DuplicatesSearchMixin:
             search_bits = max(settings_bits, int(self._threshold))
             self._search_threshold = search_bits
             semantic_threshold = semantic_threshold_from_similarity(similarity_pct(search_bits))
+            from app import onnx_embeddings as ml
 
+            raw_space = str(settings().value("duplicates/embedding_space", "dinov2_small"))
+            embedding_space = (
+                "semantic" if raw_space == "semantic" else ml.normalize_space(raw_space)
+            )
             config = SearchConfig(
                 scope=scope,
                 use_faces=True,
@@ -92,7 +97,7 @@ class DuplicatesSearchMixin:
                 phash_tolerance=SIMILAR_PHASH_TOLERANCE,
                 semantic_threshold=semantic_threshold,
                 rebuild=rebuild,
-                embedding_space=str(settings().value("duplicates/embedding_space", "dinov2_small")),
+                embedding_space=embedding_space,
             )
 
             self._begin_work(
