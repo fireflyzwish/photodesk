@@ -1,6 +1,7 @@
 import hashlib
 import logging
 import os
+import random
 import tempfile
 
 from PySide6.QtCore import (
@@ -14,8 +15,8 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import QIcon, QPainter, QPen, QPixmap
+from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtWidgets import (
-    QCheckBox,
     QDialog,
     QDoubleSpinBox,
     QFrame,
@@ -43,10 +44,11 @@ from app.i18n import t
 from app.imaging import format_exif_dt, human_size, mtime_str
 from app.models import PhotoListModel
 from app.qt_limits import clamp_int32
+from app.ui.video_icons import icon_size, video_icon
 from app.views.photo_view import PhotoGraphicsView
 from app.views.tags import TagsDialog
 from app.views.thumb_strip import STRIP_ICON, ThumbStrip
-from app.views.video_player import VideoPlayer
+from app.views.video_player import RepeatMode, VideoPlayer
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +129,33 @@ def _nav_button_style() -> str:
         }}
         QPushButton#navBtn:pressed:enabled {{ background: #2a2f38; }}
         QPushButton#navBtn:disabled {{ border-color: {pal['border']}; }}
+    """
+
+
+def _video_button_style(active: bool = False, mode: bool = False) -> str:
+    """Стиль иконочных кнопок плеера; режимные — с акцентной рамкой."""
+    pal = theme.current()
+    if mode and active:
+        border = f"2px solid {pal['accent']}"
+        background = pal["thumb_checked_bg"]
+    elif mode:
+        border = f"1px solid {pal['btn_border']}"
+        background = pal["btn_bg"]
+    else:
+        border = f"1px solid {pal['btn_border']}"
+        background = pal["btn_bg"]
+    return f"""
+        QPushButton {{
+            background: {background};
+            border: {border};
+            border-radius: 8px;
+            padding: 0px;
+        }}
+        QPushButton:hover {{
+            background: {pal['btn_hover']};
+            border-color: {pal['accent']};
+        }}
+        QPushButton:pressed {{ background: {pal['accent']}; }}
     """
 
 
@@ -257,6 +286,19 @@ class PhotoPage(QWidget):
         self._suppress_angle = False
         self._strip_positions: list[int] = []
         self._pending_reset_pos: int | None = None
+        # Состояние воспроизведения: режим повтора и перемешивание независимы.
+        self._repeat_mode = RepeatMode.Off
+        self._shuffle_enabled = False
+        self._shuffle_queue: list[int] = []
+        self._shuffle_cycle_started = False
+        self._video_muted = True
+        self._video_volume = 80
+        self._suppress_eof = False
+        self._handling_eof = False
+        self._user_stopped = False
+        # Снимок удаляемого элемента: индекс в списке до удаления.
+        self._deleted_index: int | None = None
+        self._deleted_path: str | None = None
 
         # --- TOP BAR ---
         top = QWidget()
@@ -321,6 +363,8 @@ class PhotoPage(QWidget):
         self._seeking = False
         self.player.positionChanged.connect(self._on_position_changed)
         self.player.durationChanged.connect(self._on_duration_changed)
+        self.player.playbackStateChanged.connect(self._on_playback_state_changed)
+        self.player.mediaStatusChanged.connect(self._on_media_status_changed)
 
         # --- LEFT PANEL (EDITING) ---
         panel = QWidget()
@@ -607,33 +651,64 @@ class PhotoPage(QWidget):
         seek_row.addWidget(self.seek_slider, 1)
         vc_root.addLayout(seek_row)
 
-        # Control row
+        # Control row: иконочные кнопки плеера и режимов воспроизведения.
         ctrl_row = QHBoxLayout()
         ctrl_row.setSpacing(8)
         ctrl_row.addStretch(1)
-        self.play_btn = PushButton(t("video_play", "Старт"))
-        self.play_btn.clicked.connect(self.player.play)
-        self.pause_btn = PushButton(t("video_pause", "Пауза"))
-        self.pause_btn.clicked.connect(self.player.pause)
-        self.stop_btn = PushButton(t("video_stop", "Стоп"))
-        self.stop_btn.clicked.connect(self.player.stop)
-        self.loop_cb = QCheckBox(t('ui_7068035f5f9d', "Автоповтор"))
-        self.loop_cb.setChecked(True)
-        self.loop_cb.toggled.connect(self._on_loop_toggled)
-        self.mute_btn = PushButton(t("video_mute", "Без звука"))
+
+        self.play_pause_btn = QPushButton()
+        self.play_pause_btn.setObjectName("videoPlayPauseBtn")
+        self.play_pause_btn.setCheckable(True)
+        self.play_pause_btn.setFixedSize(40, 36)
+        self.play_pause_btn.setIconSize(icon_size(18))
+        self.play_pause_btn.clicked.connect(self._on_play_pause_clicked)
+        # Совместимость: старые имена указывают на ту же toggle-кнопку.
+        self.play_btn = self.play_pause_btn
+        self.pause_btn = self.play_pause_btn
+
+        self.stop_btn = QPushButton()
+        self.stop_btn.setObjectName("videoStopBtn")
+        self.stop_btn.setFixedSize(40, 36)
+        self.stop_btn.setIconSize(icon_size(18))
+        self.stop_btn.clicked.connect(self._on_stop_clicked)
+        self.stop_btn.setToolTip(t("video_stop", "Стоп"))
+
+        self.repeat_one_btn = self._make_video_mode_button(
+            "videoRepeatOneBtn", "repeat-one",
+            "video_repeat_one_tip", "Повторять один файл",
+        )
+        self.repeat_one_btn.clicked.connect(self._on_repeat_one_clicked)
+        self.repeat_all_btn = self._make_video_mode_button(
+            "videoRepeatAllBtn", "repeat-all",
+            "video_repeat_all_tip", "Повторять плейлист по кругу",
+        )
+        self.repeat_all_btn.clicked.connect(self._on_repeat_all_clicked)
+        self.shuffle_btn = self._make_video_mode_button(
+            "videoShuffleBtn", "shuffle",
+            "video_shuffle_tip", "В случайном порядке",
+        )
+        self.shuffle_btn.clicked.connect(self._on_shuffle_clicked)
+
+        self.mute_btn = QPushButton()
+        self.mute_btn.setObjectName("videoMuteBtn")
         self.mute_btn.setCheckable(True)
+        self.mute_btn.setFixedSize(40, 36)
+        self.mute_btn.setIconSize(icon_size(18))
+        self.mute_btn.setChecked(self._video_muted)
         self.mute_btn.toggled.connect(self._on_mute_toggled)
-        ctrl_row.addWidget(self.play_btn)
-        ctrl_row.addWidget(self.pause_btn)
-        ctrl_row.addWidget(self.stop_btn)
-        ctrl_row.addWidget(self.loop_cb)
-        ctrl_row.addWidget(self.mute_btn)
+
+        for btn in (
+            self.play_pause_btn, self.stop_btn,
+            self.repeat_one_btn, self.repeat_all_btn, self.shuffle_btn,
+            self.mute_btn,
+        ):
+            ctrl_row.addWidget(btn)
 
         vol_label = QLabel(t('ui_621777004a1a', "Громкость"))
         ctrl_row.addWidget(vol_label)
         self.volume_slider = QSlider(Qt.Orientation.Horizontal)
         self.volume_slider.setRange(0, 100)
-        self.volume_slider.setValue(80)
+        self.volume_slider.setValue(self._video_volume)
         self.volume_slider.setFixedWidth(120)
         self.volume_slider.valueChanged.connect(self._on_volume_changed)
         ctrl_row.addWidget(self.volume_slider)
@@ -641,6 +716,10 @@ class PhotoPage(QWidget):
         vc_root.addLayout(ctrl_row)
         layout.addWidget(self.video_controls)
         self.video_controls.hide()
+        self._sync_mode_buttons()
+        self._update_video_control_icons()
+        self._update_video_control_styles()
+        self._sync_play_pause_button(False)
 
         self.model.modelReset.connect(self._on_model_reset)
         self.model.rowsInserted.connect(self._on_rows_inserted)
@@ -756,11 +835,23 @@ class PhotoPage(QWidget):
             _themed_arrow_icon(left=False, muted=not self.next_btn.isEnabled())
         )
 
+    def _playlist_count(self) -> int:
+        if self.model is None:
+            return 0
+        total = int(self.model.totalCount() or 0)
+        if total <= 0:
+            total = int(self.model.photoCount() or 0)
+        return max(0, total)
+
     def _update_nav_buttons(self):
-        """Упёрлись в начало/конец ленты — приглушаем соответствующую стрелку."""
-        count = self.model.photoCount() if self.model is not None else 0
-        prev_enabled = self._pos > 0
-        next_enabled = 0 <= self._pos < count - 1
+        """Упёрлись в начало/конец ленты — приглушаем соответствующую стрелку.
+
+        В режиме RepeatAll ручные стрелки ходят по кругу и остаются активными.
+        """
+        count = self._playlist_count()
+        wrap = self._repeat_mode == RepeatMode.All and count > 1
+        prev_enabled = self._pos > 0 or wrap
+        next_enabled = (0 <= self._pos < count - 1) or wrap
         if (self.prev_btn.isEnabled() == prev_enabled
                 and self.next_btn.isEnabled() == next_enabled):
             return
@@ -772,6 +863,8 @@ class PhotoPage(QWidget):
         """Перечитать палитру темы (фон просмотрщика и иконки стрелок)."""
         self.view.setBackgroundBrush(theme.color("viewer_bg"))
         self._apply_nav_style()
+        self._update_video_control_icons()
+        self._update_video_control_styles()
         # Иконки рисуются цветом текста текущей темы — при переключении
         # светлая/тёмная их нужно пересоздать, иначе они станут невидимыми.
         for i in range(1, self._body.count()):
@@ -797,11 +890,22 @@ class PhotoPage(QWidget):
         super().hideEvent(event)
 
     def _stop_player(self):
-        self.video_player.stop()
+        """Остановить и выгрузить видео, сохранив звук и режимы."""
+        self._suppress_eof = True
+        try:
+            self.video_player.stop()
+        finally:
+            self._suppress_eof = False
+        self._seeking = False
+        self._handling_eof = False
+        self._reset_seek_ui(0)
+        self._sync_play_pause_button(False)
 
     def open(self, index: int):
         """Открыть фото по номеру строки модели (переводится в позицию фото)."""
         self._pending_reset_pos = None
+        self._deleted_index = None
+        self._deleted_path = None
         pos = self._pos_from_row(index)
         if pos < 0:
             return
@@ -828,18 +932,44 @@ class PhotoPage(QWidget):
 
     def _ensure_loaded(self, pos: int) -> bool:
         """Догрузить страницы модели, пока нет позиции pos (модель подгружает ленту частями)."""
+        if pos < 0:
+            return False
         while pos >= self.model.photoCount() and self.model.canFetchMore():
+            before = self.model.photoCount()
+            in_flight = bool(getattr(self.model, "_fetch_inflight", False))
+            if in_flight:
+                break
             self.model.fetchMore()
+            if self.model.photoCount() == before:
+                # Асинхронная загрузка ещё идёт (или источник кончился):
+                # не крутимся бесконечно в ожидании следующей страницы.
+                break
         return 0 <= pos < self.model.photoCount()
 
     def navigate(self, delta: int):
+        """Ручной переход к соседнему файлу в текущем плейлисте.
+
+        В RepeatAll список замкнут по кругу; остальные режимы не ломаются.
+        """
         self._pending_reset_pos = None
+        count = self._playlist_count()
+        if count <= 0 or self._pos < 0:
+            return
         cur = self._pos
         new_pos = cur + delta
-        if delta > 0:
-            self._ensure_loaded(new_pos)
-        if 0 <= new_pos < self.model.photoCount():
-            self._load(new_pos)
+        if self._repeat_mode == RepeatMode.All and count > 1:
+            new_pos %= count
+        if not (0 <= new_pos < count):
+            self._update_nav_buttons()
+            return
+        if new_pos == cur:
+            return
+        if not self._ensure_loaded(new_pos):
+            if self.model.canFetchMore():
+                self._pending_reset_pos = new_pos
+                self.model.fetchMore()
+            return
+        self._load(new_pos)
 
     def _toggle_fullscreen(self):
         w = self.window()
@@ -860,7 +990,10 @@ class PhotoPage(QWidget):
             self.info_scroll.hide()
             self.video_controls.hide()
 
-    def _load(self, pos: int):
+    def _load(self, pos: int, *, from_auto: bool = False):
+        if not from_auto:
+            self._reset_shuffle_cycle()
+        self._user_stopped = False
         self._pos = pos
         self._update_nav_buttons()
         photos = self.model.photoList()
@@ -874,14 +1007,17 @@ class PhotoPage(QWidget):
         from app.imaging import is_video
         if is_video(path):
             self._view_stack.setCurrentWidget(self.video_widget)
-            self.video_player.load(path)
-            # по умолчанию без звука
-            self.mute_btn.setChecked(True)
-            self.video_player.set_muted(True)
-            self.mute_btn.setText(t('ui_a07b8e6b73f0', "Включить звук"))
+            self._apply_video_audio_state()
+            self._reset_seek_ui(0)
+            self._suppress_eof = True
+            try:
+                self.video_player.load(path)
+            finally:
+                self._suppress_eof = False
+            self._sync_play_pause_button(True)
         else:
             self._view_stack.setCurrentWidget(self.view)
-            self.video_player.stop()
+            self._stop_player()
             # Читаем только заголовок изображения (быстро): LANCZOS-уменьшение
             # для больших фото раньше шло в GUI-потоке и вешало интерфейс.
             view_path = path
@@ -944,9 +1080,6 @@ class PhotoPage(QWidget):
                 self._suppress_angle = True
                 self.angle_spin.setValue(fine)
                 self._suppress_angle = False
-            self.mute_btn.setChecked(False)
-            self._audio_output.setMuted(False)
-            self.mute_btn.setText(t('ui_812af98b949a', "Без звука"))
 
         from app.imaging import is_video
         self.video_controls.setVisible(is_video(path))
@@ -963,8 +1096,7 @@ class PhotoPage(QWidget):
         self._refresh_tags_current()
         self._load_exif_info(path)
 
-        self.prev_btn.setEnabled(pos > 0)
-        self.next_btn.setEnabled(pos < self.model.photoCount() - 1 or self.model.canFetchMore())
+        self._update_nav_buttons()
 
         self._sync_strip()
         self._update_crop_buttons(False)
@@ -980,15 +1112,371 @@ class PhotoPage(QWidget):
         self._proxy_path = proxy_path
         self._proxy_scale = scale
 
-    def _on_loop_toggled(self, checked: bool):
-        self.video_player.set_loop(checked)
+    def _make_video_mode_button(self, object_name: str, icon_name: str,
+                                tip_key: str, tip_default: str) -> QPushButton:
+        btn = QPushButton()
+        btn.setObjectName(object_name)
+        btn.setCheckable(True)
+        btn.setFixedSize(40, 36)
+        btn.setIconSize(icon_size(18))
+        btn.setToolTip(t(tip_key, tip_default))
+        btn.setProperty("videoModeIcon", icon_name)
+        return btn
+
+    # ------------------------------------------------------ режимы плеера
+    @property
+    def repeat_mode(self) -> RepeatMode:
+        return self._repeat_mode
+
+    @repeat_mode.setter
+    def repeat_mode(self, mode) -> None:
+        if isinstance(mode, str):
+            key = mode.strip().lower()
+            if key in ("repeat_one",):
+                mode = RepeatMode.One
+            elif key in ("repeat_all",):
+                mode = RepeatMode.All
+            else:
+                try:
+                    mode = RepeatMode(key)
+                except ValueError:
+                    mode = RepeatMode.Off
+        if not isinstance(mode, RepeatMode):
+            mode = RepeatMode.Off
+        changed = mode != self._repeat_mode
+        self._repeat_mode = mode
+        if changed:
+            self._reset_shuffle_cycle()
+        self._sync_mode_buttons()
+        self._update_video_control_icons()
+        self._update_video_control_styles()
+        self._update_nav_buttons()
+
+    @property
+    def shuffle_enabled(self) -> bool:
+        return self._shuffle_enabled
+
+    @shuffle_enabled.setter
+    def shuffle_enabled(self, enabled: bool) -> None:
+        value = bool(enabled)
+        changed = value != self._shuffle_enabled
+        self._shuffle_enabled = value
+        if changed:
+            self._reset_shuffle_cycle()
+        self._sync_mode_buttons()
+        self._update_video_control_icons()
+        self._update_video_control_styles()
+
+    def set_repeat_mode(self, mode) -> None:
+        self.repeat_mode = mode
+
+    def set_shuffle_enabled(self, enabled: bool) -> None:
+        self.shuffle_enabled = enabled
+
+    def _on_repeat_one_clicked(self, checked: bool):
+        self.repeat_mode = RepeatMode.One if checked else RepeatMode.Off
+
+    def _on_repeat_all_clicked(self, checked: bool):
+        self.repeat_mode = RepeatMode.All if checked else RepeatMode.Off
+
+    def _on_shuffle_clicked(self, checked: bool):
+        self.shuffle_enabled = bool(checked)
+
+    def _sync_mode_buttons(self) -> None:
+        states = (
+            (getattr(self, "repeat_one_btn", None), self._repeat_mode == RepeatMode.One),
+            (getattr(self, "repeat_all_btn", None), self._repeat_mode == RepeatMode.All),
+            (getattr(self, "shuffle_btn", None), self._shuffle_enabled),
+        )
+        for btn, active in states:
+            if btn is None:
+                continue
+            btn.blockSignals(True)
+            btn.setChecked(active)
+            btn.blockSignals(False)
+
+    def _update_video_control_icons(self) -> None:
+        if not hasattr(self, "play_pause_btn"):
+            return
+        pal = theme.current()
+        icon_color = pal["text"]
+        muted = bool(self._video_muted)
+        playing = self.play_pause_btn.isChecked()
+        self.play_pause_btn.setIcon(
+            video_icon("pause" if playing else "play", icon_color)
+        )
+        self.play_pause_btn.setToolTip(
+            t("video_pause", "Пауза") if playing else t("video_play", "Старт")
+        )
+        self.stop_btn.setIcon(video_icon("stop", icon_color))
+        self.stop_btn.setToolTip(t("video_stop", "Стоп"))
+        self.mute_btn.setIcon(
+            video_icon("mute" if muted else "volume", pal["accent"] if muted else icon_color)
+        )
+        self.mute_btn.setToolTip(
+            t("video_unmute", "Включить звук") if muted else t("video_mute", "Выключить звук")
+        )
+        active_color = pal["accent"]
+        inactive_color = pal["muted"]
+        for btn, icon_name, active in (
+            (self.repeat_one_btn, "repeat-one", self._repeat_mode == RepeatMode.One),
+            (self.repeat_all_btn, "repeat-all", self._repeat_mode == RepeatMode.All),
+            (self.shuffle_btn, "shuffle", self._shuffle_enabled),
+        ):
+            btn.setIcon(video_icon(icon_name, active_color if active else inactive_color))
+
+    def _update_video_control_styles(self) -> None:
+        if not hasattr(self, "play_pause_btn"):
+            return
+        base_style = _video_button_style()
+        for btn in (self.play_pause_btn, self.stop_btn, self.mute_btn):
+            btn.setStyleSheet(base_style)
+        for btn in (self.repeat_one_btn, self.repeat_all_btn, self.shuffle_btn):
+            btn.setStyleSheet(_video_button_style(active=btn.isChecked(), mode=True))
+
+    def _sync_play_pause_button(self, playing: bool) -> None:
+        if not hasattr(self, "play_pause_btn"):
+            return
+        self.play_pause_btn.blockSignals(True)
+        self.play_pause_btn.setChecked(bool(playing))
+        self.play_pause_btn.blockSignals(False)
+        self._update_video_control_icons()
+
+    def _apply_video_audio_state(self) -> None:
+        if hasattr(self, "mute_btn"):
+            self.mute_btn.blockSignals(True)
+            self.mute_btn.setChecked(bool(self._video_muted))
+            self.mute_btn.blockSignals(False)
+        if hasattr(self, "volume_slider") and self.volume_slider.value() != self._video_volume:
+            self.volume_slider.blockSignals(True)
+            self.volume_slider.setValue(self._video_volume)
+            self.volume_slider.blockSignals(False)
+        self.video_player.set_volume(self._video_volume)
+        self.video_player.set_muted(self._video_muted)
+        self._update_video_control_icons()
+
+    # -------------------------------------------------- перемешивание
+    def _reset_shuffle_cycle(self) -> None:
+        self._shuffle_queue = []
+        self._shuffle_cycle_started = False
+
+    def _start_shuffle_cycle(self, count: int) -> None:
+        candidates = [i for i in range(count) if i != self._pos]
+        random.shuffle(candidates)
+        self._shuffle_queue = candidates
+        self._shuffle_cycle_started = True
+
+    def _pop_valid_shuffle_position(self, count: int) -> int | None:
+        while self._shuffle_queue:
+            nxt = self._shuffle_queue.pop(0)
+            if 0 <= nxt < count and nxt != self._pos:
+                return nxt
+        return None
+
+    def _next_shuffle_position(self, count: int) -> int | None:
+        if count <= 1:
+            # Один файл в плейлисте: Shuffle без круга останавливается,
+            # с RepeatAll — корректно зацикливает тот же файл.
+            return 0 if self._repeat_mode == RepeatMode.All else None
+        if not self._shuffle_cycle_started:
+            self._start_shuffle_cycle(count)
+        nxt = self._pop_valid_shuffle_position(count)
+        if nxt is not None:
+            return nxt
+        if self._repeat_mode == RepeatMode.All:
+            self._start_shuffle_cycle(count)
+            return self._pop_valid_shuffle_position(count)
+        return None
+
+    # ------------------------------------------------ управление плеером
+    def _on_play_pause_clicked(self, checked: bool) -> None:
+        if checked:
+            self._user_stopped = False
+            try:
+                if self.player.mediaStatus() == QMediaPlayer.MediaStatus.EndOfMedia:
+                    self.player.setPosition(0)
+            except Exception:
+                pass
+            self.player.play()
+        else:
+            self.player.pause()
+        self._sync_play_pause_button(checked)
+
+    def toggle_play_pause(self) -> None:
+        """Переключить Play/Pause (кнопка и клавиша пробел)."""
+        try:
+            playing = (
+                self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+            )
+        except Exception:
+            playing = self.play_pause_btn.isChecked()
+        if playing:
+            self.player.pause()
+            self._sync_play_pause_button(False)
+        else:
+            self._user_stopped = False
+            try:
+                if self.player.mediaStatus() == QMediaPlayer.MediaStatus.EndOfMedia:
+                    self.player.setPosition(0)
+            except Exception:
+                pass
+            self.player.play()
+            self._sync_play_pause_button(True)
+
+    def _on_playback_state_changed(self, state) -> None:
+        playing = state == QMediaPlayer.PlaybackState.PlayingState
+        self._sync_play_pause_button(playing)
+
+    def _on_stop_clicked(self) -> None:
+        self.stop_playback()
+
+    def stop_playback(self) -> None:
+        """Кнопка Стоп: остановить, позиция 00:00, без автоперехода."""
+        self._handling_eof = False
+        self._user_stopped = True
+        self._suppress_eof = True
+        try:
+            self.player.stop()
+            try:
+                self.player.setPosition(0)
+            except Exception:
+                pass
+        finally:
+            self._suppress_eof = False
+        self._reset_seek_ui()
+        self._sync_play_pause_button(False)
+
+    def _on_media_status_changed(self, status) -> None:
+        if (
+            status == QMediaPlayer.MediaStatus.EndOfMedia
+            and not self._suppress_eof
+            and not self._handling_eof
+        ):
+            self._handle_end_of_media()
+
+    def _handle_end_of_media(self) -> None:
+        """Обработать окончание текущего видео согласно RepeatMode/Shuffle."""
+        if self._handling_eof or self._suppress_eof or self._user_stopped:
+            return
+        if not self._current_path:
+            return
+        from app.imaging import is_video
+        if not is_video(self._current_path):
+            return
+        self._handling_eof = True
+        try:
+            mode = self._repeat_mode
+            if mode == RepeatMode.One:
+                self._restart_current_video()
+                return
+            count = self._playlist_count()
+            if count <= 0:
+                self._on_natural_end()
+                return
+            next_pos: int | None
+            if self._shuffle_enabled:
+                next_pos = self._next_shuffle_position(count)
+            elif mode == RepeatMode.All:
+                next_pos = (self._pos + 1) % count if count > 1 else self._pos
+            else:
+                next_pos = self._pos + 1 if 0 <= self._pos < count - 1 else None
+            if next_pos is None:
+                self._on_natural_end()
+            elif next_pos == self._pos:
+                self._restart_current_video()
+            elif self._ensure_loaded(next_pos):
+                self._load(next_pos, from_auto=True)
+            elif self.model.canFetchMore():
+                self._pending_reset_pos = next_pos
+                self.model.fetchMore()
+            else:
+                self._on_natural_end()
+        finally:
+            self._handling_eof = False
+
+    def _on_end_of_media(self) -> None:
+        """Псевдоним обработчика EOF для внешних вызовов/тестов."""
+        self._handle_end_of_media()
+
+    def _restart_current_video(self) -> None:
+        if not self._current_path:
+            return
+        self._user_stopped = False
+        self._reset_seek_ui(0)
+        self._suppress_eof = True
+        try:
+            self.player.stop()
+            self.player.setPosition(0)
+            self.player.play()
+        finally:
+            self._suppress_eof = False
+        self._sync_play_pause_button(True)
+
+    def _on_natural_end(self) -> None:
+        # Плейлист исчерпан: остаёмся на последнем кадре, не запускаем
+        # следующий файл и не сбрасываем позицию (это делает только Стоп).
+        self._sync_play_pause_button(False)
+
+    def _reset_seek_ui(self, duration: int | None = None) -> None:
+        self._seeking = False
+        self.seek_slider.blockSignals(True)
+        self.seek_slider.setValue(0)
+        self.seek_slider.blockSignals(False)
+        if duration is None:
+            try:
+                duration = int(self.player.duration())
+            except Exception:
+                duration = 0
+        self._update_time_label(0, max(0, int(duration)))
 
     def _on_volume_changed(self, value: int):
-        self.video_player.set_volume(value)
+        self._video_volume = max(0, min(100, int(value)))
+        self.video_player.set_volume(self._video_volume)
 
     def _on_mute_toggled(self, checked: bool):
-        self.video_player.set_muted(checked)
-        self.mute_btn.setText(t("video_unmute", "Включить звук") if checked else t("video_mute", "Без звука"))
+        self._video_muted = bool(checked)
+        self.video_player.set_muted(self._video_muted)
+        self._update_video_control_icons()
+
+    # -------------------------------------------- удаление текущего файла
+    def note_paths_deleted(self, paths) -> None:
+        """Запомнить индекс текущего файла до удаления из модели."""
+        if not paths or not self._current_path:
+            return
+        current = os.path.normpath(os.path.abspath(self._current_path))
+        deleted = {
+            os.path.normpath(os.path.abspath(str(p))) for p in paths if p
+        }
+        if current in deleted:
+            self._deleted_index = self._pos
+            self._deleted_path = self._current_path
+
+    def note_paths_being_deleted(self, paths) -> None:
+        self.note_paths_deleted(paths)
+
+    def _clear_viewer_state(self) -> None:
+        """Сбросить просмотрщик в пустое состояние (удалён последний файл)."""
+        self._stop_player()
+        self._pos = -1
+        self._current_path = None
+        self._pending_reset_pos = None
+        self._deleted_index = None
+        self._deleted_path = None
+        self._proxy_generation += 1
+        self._proxy_path = None
+        self._proxy_scale = 1.0
+        self.video_controls.hide()
+        self.strip.clear()
+        self._strip_positions = []
+        self.view.clear()
+        self.name_label.setText("—")
+        self.meta_label.setText("")
+        self.path_label.setText("")
+        self.location_label.setText("—")
+        self.tags_label.setText("—")
+        self.exif_hint.setText(t('ui_f33626570359', "EXIF-данные недоступны"))
+        self._show_rating(0)
+        self._update_nav_buttons()
 
     def _fmt_time(self, ms: int) -> str:
         s = max(0, ms // 1000)
@@ -1399,11 +1887,25 @@ class PhotoPage(QWidget):
     def _on_model_reset(self):
         path = self._current_path
         old_pos = self._pos
+        deleted_index = None
+        if (
+            self._deleted_index is not None
+            and self._deleted_path
+            and path
+            and os.path.normpath(self._deleted_path) == os.path.normpath(path)
+        ):
+            deleted_index = self._deleted_index
+        self._deleted_index = None
+        self._deleted_path = None
         self.strip.clear()
+        self._strip_positions = []
         self._pos = -1
         self._pending_reset_pos = None
         if path is None:
             return
+        # Старый кадр/звук не должен продолжать играть, пока грузится
+        # следующая страница или выбирается соседний файл.
+        self._stop_player()
         pos = self.model.indexOfPath(path)
         if pos >= 0 and self._ensure_loaded(pos):
             self._load(pos)
@@ -1415,12 +1917,15 @@ class PhotoPage(QWidget):
         if total <= 0:
             total = count
         if total <= 0:
+            self._clear_viewer_state()
             self.backRequested.emit()
             return
         # Текущее фото исчезло (например, удалено из просмотрщика): остаёмся
-        # в том же режиме и выбираем следующее фото на его месте, а в конце
-        # списка — предыдущее. В библиотеку выходим только если фото не осталось.
-        fallback = max(0, min(old_pos if old_pos >= 0 else 0, total - 1))
+        # в том же режиме и выбираем элемент, вставший на место удалённого
+        # (min(deletedIndex, Count-1)); в конце списка — предыдущий. Старый
+        # обработчик не должен принудительно ставить индекс 0.
+        base_pos = deleted_index if deleted_index is not None else old_pos
+        fallback = max(0, min(base_pos if base_pos >= 0 else 0, total - 1))
         if fallback >= count and self.model.canFetchMore():
             # Большая папка: после reset загружена только первая страница.
             # Догружаем до нужной позиции и выберем фото после rowsInserted.
@@ -1429,6 +1934,7 @@ class PhotoPage(QWidget):
             return
         fallback = max(0, min(fallback, count - 1))
         if not self._ensure_loaded(fallback):
+            self._clear_viewer_state()
             self.backRequested.emit()
             return
         self._load(fallback)
@@ -1450,6 +1956,7 @@ class PhotoPage(QWidget):
         self._pending_reset_pos = None
         count = self.model.photoCount()
         if count <= 0:
+            self._clear_viewer_state()
             self.backRequested.emit()
             return
         fallback = min(target, count - 1)
@@ -1457,6 +1964,7 @@ class PhotoPage(QWidget):
             self._load(fallback)
             self._sync_strip()
         else:
+            self._clear_viewer_state()
             self.backRequested.emit()
 
     def _sync_strip(self):

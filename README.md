@@ -2,7 +2,7 @@
 
 Photo manager for Debian/Ubuntu: tagging, 1–10 star ratings, file-type
 filtering, photo editing, video playback and duplicate search (exact copies
-plus visually similar images with DINOv2).
+plus visually similar images with DINOv2/DINOv3).
 
 Licensed under the [GNU GPL v3 or later](LICENSE). Binary bundles include
 third-party components — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
@@ -43,12 +43,12 @@ source .venv/bin/activate
 pip install -r requirements.txt
 # optional: OpenCV for the ORB feature pass of similar-photo search
 pip install -r requirements-cv.txt
-# DINOv2 runtime comes from requirements.txt; download the small ONNX model
+# DINOv2/DINOv3 runtime comes from requirements.txt; download ONNX models
 python tools/download_model.py
 python main.py
 ```
 
-PhotoDesk's DINOv2 duplicate search uses ONNX Runtime from `requirements.txt`.
+PhotoDesk's DINOv2/DINOv3 duplicate search uses ONNX Runtime from `requirements.txt`.
 
 For the fastest source run use `./run.sh`: it sets
 `PHOTODESK_ANN_MAX_PAIRS=40000000` and launches `main.py` from this directory.
@@ -66,9 +66,9 @@ and run it. Local cross-compilation from Linux is not supported.
 2. Wait for the initial scan. Ratings and tags are stored only in `catalog.db`;
    original files are never modified by tagging/rating.
 3. Open the duplicates page and choose exact or visually similar search.
-4. DINOv2 indexing is optional. In source runs, download the model first with
-   `python tools/download_model.py`, then use
-   Settings → Neural search (DINOv2) → Index all photos….
+4. DINO indexing is optional. In source runs, download the models first with
+   `python tools/download_model.py`, then choose DINOv2 or DINOv3 in
+   Settings → Image features and use Neural search → Index all photos….
 5. Indexing problems are available in
    Services → Tools → ML indexing errors… (table `ml_errors`).
 
@@ -113,7 +113,7 @@ chmod +x tools/build_appimage.sh
 ./tools/build_appimage.sh
 ```
 
-Build scripts download the DINOv2 model (~24 MB) automatically to `.model-cache`
+Build scripts download the DINOv2 (~24 MB) and DINOv3 (~22 MB) models automatically to `.model-cache`
 and embed it into the AppImage/EXE. For plain source runs, call
 `python tools/download_model.py` once; search still works without the model
 (graceful degradation).
@@ -124,7 +124,7 @@ A ready-to-use GitHub Actions workflow builds `PhotoDesk.exe` on a Windows
 runner: `.github/workflows/build-windows.yml`. Push a `v*` tag or run the
 workflow manually, then download the `PhotoDesk-windows` artifact. Local
 cross-compilation from Linux is not supported by PyInstaller; Wine is not
-a reliable substitute. The Windows exe bundles the DINOv2 model too.
+a reliable substitute. The Windows exe bundles the DINOv2/DINOv3 models too.
 
 ## Architecture
 
@@ -142,7 +142,7 @@ a reliable substitute. The Windows exe bundles the DINOv2 model too.
 - `app/paths.py` — canonical path helpers (`_norm`, `_is_under`, `_like_prefix`).
 - `app/scan_controller.py` — background scan scheduling.
 - `app/duplicate_search.py` + `app/duplicates_presenter.py` — duplicate search logic and rendering.
-- `app/views/video_player.py` — reusable video playback component.
+- `app/views/video_player.py` — reusable video playback component (DINOv2/DINOv3 encoders: `app/onnx_embeddings.py`).
 - `app/models.py` — `PhotoListModel` with LRU thumbnail cache (150 MB).
 - `app/workers.py` — background scanning and thumbnail generation.
 - `app/hashservice.py` — background hashing (SHA-256 + dHash).

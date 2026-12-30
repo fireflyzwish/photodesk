@@ -10,7 +10,6 @@ import os
 
 from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
@@ -199,8 +198,4 @@ class KeyShortcutsMixin(MixinBase):
             return
         if not self.photo_page.video_controls.isVisible():
             return
-        player = self.photo_page.player
-        if player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
-            player.pause()
-        else:
-            player.play()
+        self.photo_page.toggle_play_pause()

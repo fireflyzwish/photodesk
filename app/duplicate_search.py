@@ -208,9 +208,16 @@ class DuplicateSearchController(DuplicateSearchPersistenceMixin, DuplicateSearch
             value = self.catalog.get_embedding(path)
         else:
             from app import onnx_embeddings as ml
-            value = self.catalog.get_space_embedding(
-                path, self._search_space, ml.model_version()
-            )
+
+            spec = ml.resolve_spec(self._search_space)
+            if spec is None:
+                value = None
+            else:
+                try:
+                    version = ml.model_version(spec=spec)
+                except TypeError:
+                    version = ml.model_version()
+                value = self.catalog.get_space_embedding(path, spec.space, version)
         self._emb_cache[path] = value
         if len(self._emb_cache) > self._emb_cache_max:
             self._emb_cache.popitem(last=False)
@@ -580,8 +587,13 @@ class DuplicateSearchController(DuplicateSearchPersistenceMixin, DuplicateSearch
             model_version = None
             from app import onnx_embeddings as ml
             if config.embedding_space != "semantic":
-                vector_dim = ml.DIM
-                model_version = ml.model_version()
+                spec = ml.resolve_spec(config.embedding_space)
+                if spec is not None:
+                    vector_dim = spec.dim
+                    try:
+                        model_version = ml.model_version(spec=spec)
+                    except TypeError:
+                        model_version = ml.model_version()
             else:
                 model_version = ml.model_version()
             # Кэш ANN-кандидатов: ключ по (пространство, бэкенд, k, dim,

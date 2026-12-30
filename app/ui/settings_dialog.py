@@ -184,11 +184,12 @@ def open_settings(host) -> None:
     dup_search_hint = QLabel(
         t(
             "duplicate_search_hint",
-            "Рекомендуем HNSW + DINOv2. HNSW/FAISS/LSH выбирают кандидатов, "
-            "а DINOv2/OpenCV сравнивают изображения. Для полного поиска DINOv2 "
+            "Рекомендуем HNSW + DINOv2/DINOv3. HNSW/FAISS/LSH выбирают кандидатов, "
+            "а DINOv2/DINOv3/OpenCV сравнивают изображения. Для полного нейро-поиска "
             "дождитесь окончания фоновой индексации в «Очереди задач».",
         )
     )
+    from app import onnx_embeddings as ml
     dup_search_hint.setObjectName("duplicateSearchHint")
     dup_search_hint.setWordWrap(True)
     dup_search_hint.setStyleSheet(f"color: {theme.current()['muted']};")
@@ -220,15 +221,20 @@ def open_settings(host) -> None:
     space_combo.addItem(
         t("feat_dinov2", "DINOv2-small ONNX (384, рекомендуется)"), "dinov2_small"
     )
+    space_combo.addItem(
+        t("feat_dinov3", "DINOv3-small ONNX (384)"), "dinov3_small"
+    )
     saved_space = str(host.settings.value("duplicates/embedding_space", "dinov2_small"))
+    if saved_space != "semantic":
+        saved_space = ml.normalize_space(saved_space)
     space_idx = space_combo.findData(saved_space)
     if space_idx >= 0:
         space_combo.setCurrentIndex(space_idx)
     space_combo.setToolTip(
         t(
             "embedding_space_tip",
-            "Признаки, по которым сравниваются фотографии. DINOv2 обычно находит "
-            "больше визуально похожих кадров, но требует готового фонового индекса.",
+            "Признаки, по которым сравниваются фотографии. DINOv2/DINOv3 обычно находят "
+            "больше визуально похожих кадров, но требуют готового фонового индекса.",
         )
     )
     view_mode_combo = QComboBox()
@@ -270,19 +276,18 @@ def open_settings(host) -> None:
 
     separator(db_layout)
 
-    # --- Нейро-поиск: DINOv2-small ONNX ---
-    section_title(db_layout, t("ml_section", "Нейро-поиск (DINOv2)"))
-    from app import onnx_embeddings as ml
+    # --- Нейро-поиск: DINOv2/DINOv3 ONNX ---
+    section_title(db_layout, t("ml_section", "Нейро-поиск (DINOv2/DINOv3)"))
 
-    ml_enabled_cb = QCheckBox(t("ml_index_all", "Индексировать все фото через DINOv2"))
+    ml_enabled_cb = QCheckBox(t("ml_index_all", "Фоново индексировать библиотеку через DINOv2/DINOv3"))
     ml_enabled_cb.setObjectName("mlEnabledCb")
     ml_enabled_cb.setChecked(as_bool(host.settings.value("ml/enabled", True), True))
     ml_enabled_cb.setToolTip(
         t(
             "ml_index_all_tip",
-            "Индекс строится в фоне. Пока индексация не завершена, поиск DINOv2 "
-            "использует только фото с уже готовыми векторами. Следите за прогрессом "
-            "в «Очереди задач».",
+            "Индекс строится в фоне. Пока индексация не завершена, нейро-поиск "
+            "использует только фото с уже готовыми векторами выбранной модели. "
+            "Следите за прогрессом в «Очереди задач».",
         )
     )
     db_layout.addWidget(ml_enabled_cb)
@@ -299,12 +304,30 @@ def open_settings(host) -> None:
     form_row(ml_form, t("cpu_threads", "Потоки CPU:"), ml_threads_spin)
     db_layout.addLayout(ml_form)
     rebuild_ml_btn = compact_button(t("rebuild_ml", "Перестроить ML-индекс"))
-    rebuild_ml_btn.setToolTip(
-        t("rebuild_ml_tip", "Удалить все DINOv2-векторы и вычислить их заново (в фоне, несколько часов)")
-    )
     rebuild_ml_btn.clicked.connect(host._rebuild_ml_index)
-    rebuild_ml_btn.setEnabled(ml.is_available())
     db_layout.addWidget(rebuild_ml_btn)
+
+    def _selected_neural_space() -> str:
+        current = str(space_combo.currentData() or "")
+        if current in ml.MODEL_SPECS:
+            return current
+        saved = str(host.settings.value("ml/model_space", "") or "")
+        if saved in ml.MODEL_SPECS:
+            return saved
+        return ml.DEFAULT_SPEC.space
+
+    def _refresh_ml_rebuild_button():
+        spec = ml.get_spec(_selected_neural_space())
+        rebuild_ml_btn.setEnabled(ml.is_available(spec=spec))
+        rebuild_ml_btn.setToolTip(
+            t(
+                "rebuild_ml_tip_fmt",
+                "Удалить все векторы {model} и вычислить их заново (в фоне, несколько часов)",
+            ).format(model=spec.display_name)
+        )
+
+    space_combo.currentIndexChanged.connect(lambda _idx: _refresh_ml_rebuild_button())
+    _refresh_ml_rebuild_button()
 
     separator(db_layout)
 
@@ -497,7 +520,6 @@ def open_settings(host) -> None:
         (view_mode_combo, "tip_dup_view"), (knn_spin, "tip_neighbors"),
         (verify_spin, "tip_verify_pairs"), (ml_enabled_cb, "tip_ml_index"),
         (ml_batch_spin, "tip_batch"), (ml_threads_spin, "tip_threads"),
-        (rebuild_ml_btn, "tip_rebuild_ml"),
         (host._cache_rb_current, "tip_prefetch_scope"), (host._cache_rb_custom, "tip_prefetch_scope"),
         (count_spin, "tip_prefetch_count"), (prefetch_spin, "tip_prefetch_count"),
         (ram_preset_combo, "tip_thumb_budget"), (ram_spin, "tip_thumb_budget"), (features_size_spin, "tip_feature_cache"),
@@ -520,13 +542,13 @@ def open_settings(host) -> None:
             "tip_hash": "Фоновое вычисление SHA-256 и dHash для поиска точных копий.",
             "tip_hash_only_new": "Пересчитывать хеши только для новых или изменённых файлов. Снимите галочку, чтобы при нажатии OK пересчитать хеши всех файлов заново.",
             "tip_algorithm": "HNSW/FAISS/LSH — способы быстрого отбора кандидатов, а не разные визуальные признаки.",
-            "tip_features": "Признаки, по которым сравниваются фотографии. DINOv2 требует готового фонового индекса.",
+            "tip_features": "Признаки, по которым сравниваются фотографии. DINOv2/DINOv3 требуют готового фонового индекса.",
             "tip_dup_view": "Обычный просмотр или сравнение с эталоном рядом.",
             "tip_neighbors": "Сколько ближайших соседей искать для каждого фото: больше — выше полнота, но медленнее.",
             "tip_verify_pairs": "Лимит пар для дорогой геометрической проверки; 0 — без ограничения.",
-            "tip_ml_index": "Индекс строится в фоне. До завершения поиск DINOv2 видит только фото с готовыми векторами; прогресс показан в «Очереди задач».",
+            "tip_ml_index": "Индекс строится в фоне для выбранной DINO-модели. До завершения поиск видит только фото с готовыми векторами; прогресс показан в «Очереди задач».",
             "tip_batch": "Сколько фото за раз обрабатывает модель: больше — быстрее, но больше памяти.",
-            "tip_threads": "Число потоков CPU для модели DINOv2.",
+            "tip_threads": "Число потоков CPU для модели DINOv2/DINOv3.",
             "tip_rebuild_ml": "Удалить все DINOv2-векторы и вычислить их заново (в фоне, несколько часов).",
             "tip_prefetch_scope": "Где хранить кэш миниатюр: только для текущей папки или заданное число фото.",
             "tip_prefetch_count": "Сколько фото держит предзагрузка миниатюр.",
@@ -611,7 +633,6 @@ def open_settings(host) -> None:
         host.settings.setValue("hash/rebuild_only_new", True)
         if not rebuild_only_new and host._hash_enabled():
             host._rehash_all()
-        host.settings.setValue("duplicates/embedding_space", space_combo.currentData())
         host.settings.setValue("duplicates/search_backend", backend_combo.currentData())
         host.settings.setValue("duplicates/knn_k", knn_spin.value())
         host.settings.setValue("duplicates/max_verify_pairs", verify_spin.value())
@@ -653,10 +674,21 @@ def open_settings(host) -> None:
         host.settings.setValue("cache/images", host._cache_images_cb.isChecked())
         host.settings.setValue("features/max_size_gb", features_size_spin.value())
         old_ml_enabled = as_bool(host.settings.value("ml/enabled", True), True)
+        old_ml_space = str(host.settings.value("ml/model_space", "") or "")
+        old_ml_space_eff = (
+            old_ml_space if old_ml_space in ml.MODEL_SPECS else ml.DEFAULT_SPEC.space
+        )
         new_ml_enabled = ml_enabled_cb.isChecked()
         host.settings.setValue("ml/enabled", new_ml_enabled)
         host.settings.setValue("ml/batch_size", ml_batch_spin.value())
         host.settings.setValue("ml/threads", ml_threads_spin.value())
+        selection_space = str(space_combo.currentData() or "dinov2_small")
+        host.settings.setValue("duplicates/embedding_space", selection_space)
+        if selection_space in ml.MODEL_SPECS:
+            new_ml_space = selection_space
+        else:
+            new_ml_space = old_ml_space_eff
+        host.settings.setValue("ml/model_space", new_ml_space)
         if new_ml_enabled != old_ml_enabled and hasattr(host, "_apply_ml_enabled"):
             host._apply_ml_enabled(new_ml_enabled)
 
@@ -674,6 +706,8 @@ def open_settings(host) -> None:
             host.settings.setValue("data_dir", new_data_dir)
             QMessageBox.information(host, t("data_dir_msg", "Папка данных"), t("restart_hint", "Перезапустите приложение для применения."))
         host.settings.sync()
+        if new_ml_space != old_ml_space_eff and hasattr(host, "_apply_ml_model_space"):
+            host._apply_ml_model_space(new_ml_space)
         host.model.thumb_cache_limit = host._thumb_cache_limit()
         host.model._page_size = as_int(host.settings.value("view/prefetch_count", 2000), 2000)
 

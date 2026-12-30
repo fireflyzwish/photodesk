@@ -1,4 +1,4 @@
-"""Фоновый индексатор DINOv2-векторов для всей библиотеки."""
+"""Фоновый индексатор DINOv2/DINOv3-векторов для всей библиотеки."""
 
 from __future__ import annotations
 
@@ -15,10 +15,9 @@ from app.imaging import is_image
 
 logger = logging.getLogger(__name__)
 
-# Потолок разрешения декодируемых изображений: DINOv2 всё равно ужимает
-# короткую сторону до 518 px и обрезает по центру, поэтому декодировать
+# Потолок разрешения декодируемых изображений: DINO-модели всё равно ужимают
+# изображение (DINOv2 до 256/224 px, DINOv3 до 224 px), поэтому декодировать
 # full-res батчи не нужно — это главная статья RAM-пика индексатора.
-# 1024 по длинной стороне с запасом больше 518, на поле зрения не сказывается.
 MAX_DECODE_EDGE = 1024
 
 
@@ -27,9 +26,12 @@ class MlIndexer(QObject):
     finished = Signal(bool)
     statusChanged = Signal(str)
 
-    def __init__(self, catalog, parent=None):
+    def __init__(self, catalog, parent=None, model_space: str | None = None):
         super().__init__(parent)
         self.catalog = catalog
+        if model_space is None:
+            model_space = self._default_model_space()
+        self._model_space = ml.normalize_space(model_space)
         self._cancel = threading.Event()
         self._pause = threading.Event()
         self._pause.set()
@@ -38,6 +40,33 @@ class MlIndexer(QObject):
         self.indexed = 0
         self.skipped = 0
         self.failed = 0
+
+    @staticmethod
+    def _default_model_space() -> str:
+        try:
+            cfg = settings()
+            for key in ("ml/model_space", "duplicates/embedding_space"):
+                raw = str(cfg.value(key, "") or "")
+                spec = ml.resolve_spec(raw, None)
+                if spec is not None:
+                    return spec.space
+        except Exception:
+            pass
+        return ml.DEFAULT_SPEC.space
+
+    @property
+    def model_space(self) -> str:
+        return self._model_space
+
+    @model_space.setter
+    def model_space(self, space: str) -> None:
+        self._model_space = ml.normalize_space(space)
+
+    def set_model_space(self, space: str) -> None:
+        self.model_space = space
+
+    def _spec(self) -> ml.ModelSpec:
+        return ml.get_spec(self._model_space)
 
     @property
     def running(self) -> bool:
@@ -50,14 +79,17 @@ class MlIndexer(QObject):
     def start(self):
         if self._running:
             return
-        if not ml.is_available():
-            self.statusChanged.emit("Модель DINOv2 не найдена")
+        spec = self._spec()
+        if not ml.is_available(spec=spec):
+            self.statusChanged.emit(f"Модель {spec.display_name} не найдена")
             self.finished.emit(True)
             return
-        if not ml.is_readable():
+        if not ml.is_readable(spec=spec):
             # файлы есть, но весы не читаются / пустые — фоновый поток бы
             # упал на загрузке сессии; сообщаем сразу и не плодим ошибок
-            self.statusChanged.emit("Модель DINOv2 нечитаема (битый файл или нет доступа)")
+            self.statusChanged.emit(
+                f"Модель {spec.display_name} нечитаема (битый файл или нет доступа)"
+            )
             self.finished.emit(True)
             return
         self._cancel.clear()
@@ -85,19 +117,42 @@ class MlIndexer(QObject):
     def resume(self):
         self._pause.set()
 
+    @staticmethod
+    def _version_for(spec: ml.ModelSpec) -> str:
+        """Совместимость с monkeypatch-тестами старого API."""
+        if spec.space == ml.DEFAULT_SPEC.space:
+            try:
+                return ml.model_version()
+            except TypeError:
+                return ml.model_version(spec=spec)
+        try:
+            return ml.model_version(spec=spec)
+        except TypeError:
+            return ml.model_version()
+
+    @staticmethod
+    def _encode(images, threads: int, spec: ml.ModelSpec):
+        if spec.space == ml.DEFAULT_SPEC.space:
+            return ml.encode_images(images, threads=threads)
+        try:
+            return ml.encode_images(images, threads=threads, spec=spec)
+        except TypeError:
+            return ml.encode_images(images, threads=threads)
+
     def _run(self):
         started = time.monotonic()
+        spec = self._spec()
         try:
             cfg = settings()
             batch_size = max(1, min(64, as_int(cfg.value("ml/batch_size", 24), 24)))
             threads = max(1, min(8, as_int(cfg.value("ml/threads", 4), 4)))
-            version = ml.model_version()
-            # path → mtime, для которого вектор уже посчитан. Одного наличия
-            # пути мало: изменённый/перезаписанный файл обязан переиндексироваться.
-            existing = self.catalog.embedding_mtimes(ml.SPACE, version, ml.DIM)
+            version = self._version_for(spec)
+            # path → (mtime, size), для которого вектор уже посчитан. Одного
+            # наличия пути мало: изменённый/перезаписанный файл обязан переиндексироваться.
+            existing = self.catalog.embedding_mtimes(spec.space, version, spec.dim)
             logger.info(
-                "ML-индексация: версия %s, уже готово %d, batch=%d",
-                version, len(existing), batch_size,
+                "ML-индексация (%s): версия %s, уже готово %d, batch=%d",
+                spec.display_name, version, len(existing), batch_size,
             )
             pending: list[tuple[str, int, int]] = []
             total = 0
@@ -127,23 +182,24 @@ class MlIndexer(QObject):
                     continue
                 pending.append((path, mtime, size))
                 if len(pending) >= batch_size:
-                    self._flush(pending, version, threads)
+                    self._flush(pending, version, threads, spec)
                     pending.clear()
                     self.progressChanged.emit(
                         self.indexed, total, f"{self.indexed} новых · {self.skipped} готово"
                     )
             if pending and not self._cancel.is_set():
-                self._flush(pending, version, threads)
+                self._flush(pending, version, threads, spec)
             if non_images:
                 # чанками: список может содержать десятки тысяч путей
                 for start in range(0, len(non_images), 500):
                     self.catalog.clear_ml_errors(non_images[start:start + 500])
             logger.info(
-                "ML-индексация завершена за %.1f с: %d новых, %d готово, %d ошибок",
-                time.monotonic() - started, self.indexed, self.skipped, self.failed,
+                "ML-индексация (%s) завершена за %.1f с: %d новых, %d готово, %d ошибок",
+                spec.display_name, time.monotonic() - started,
+                self.indexed, self.skipped, self.failed,
             )
             self.statusChanged.emit(
-                f"ML-векторов: {self.indexed + self.skipped}, ошибок: {self.failed}"
+                f"ML-векторов ({spec.display_name}): {self.indexed + self.skipped}, ошибок: {self.failed}"
             )
         except Exception:
             logger.exception("ML indexing failed")
@@ -167,9 +223,11 @@ class MlIndexer(QObject):
         except Exception:
             logger.debug("не удалось записать пакет ошибок ML (%d)", len(items), exc_info=True)
 
-    def _flush(self, pending: list[tuple[str, int, int]], version: str, threads: int):
+    def _flush(self, pending: list[tuple[str, int, int]], version: str, threads: int, spec: ml.ModelSpec | None = None):
         from PIL import Image, ImageOps
 
+        if spec is None:
+            spec = self._spec()
         good: list[tuple[str, int, int]] = []
         images = []
         decode_errors: list[tuple[str, str]] = []
@@ -177,8 +235,8 @@ class MlIndexer(QObject):
             try:
                 with Image.open(path) as opened:
                     img = ImageOps.exif_transpose(opened)
-                    # срез разрешения до инференса: модель сама ужимает до 518 px,
-                    # так что full-res батч не нужен — основной прирост RAM.
+                    # срез разрешения до инференса: модели сами ужимают до
+                    # 224/256 px, поэтому full-res батч не нужен.
                     img.thumbnail((MAX_DECODE_EDGE, MAX_DECODE_EDGE), Image.Resampling.BILINEAR)
                     images.append(img.convert("RGB"))
                 good.append((path, mtime, size))
@@ -190,16 +248,16 @@ class MlIndexer(QObject):
         if not images:
             return
         try:
-            vectors = ml.encode_images(images, threads=threads)
+            vectors = self._encode(images, threads, spec)
         except Exception as exc:
-            logger.warning("ML: не удалось вычислить векторы для %d файлов", len(images))
+            logger.warning("ML: не удалось вычислить векторы (%s) для %d файлов", spec.display_name, len(images))
             for path, _mtime, _size in good:
                 self.failed += 1
                 self._record_error(path, f"ошибка модели: {type(exc).__name__}: {exc}")
             return
         rows = [
             (
-                path, ml.SPACE, ml.MODEL_ID, version, ml.DIM, mtime, size,
+                path, spec.space, spec.model_id, version, spec.dim, mtime, size,
                 vector.astype("float32").tobytes(),
             )
             for (path, mtime, size), vector in zip(good, vectors, strict=False)

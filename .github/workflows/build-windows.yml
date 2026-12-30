@@ -22,8 +22,8 @@ jobs:
           python -m pip install -r requirements.txt -r requirements-cv.txt
           python -m pip install pyinstaller huggingface_hub
 
-      - name: Download DINOv2 model
-        run: python tools/download_model.py
+      - name: Download DINO models
+        run: python tools/download_model.py --model all
 
       - name: Build one-file exe
         run: |
@@ -33,6 +33,7 @@ jobs:
             --hidden-import hnswlib --hidden-import faiss `
             --hidden-import qfluentwidgets `
             --add-data ".model-cache/candidates/dinov2-small-int8;.model-cache/candidates/dinov2-small-int8" `
+            --add-data ".model-cache/candidates/dinov3-vits16-int8;.model-cache/candidates/dinov3-vits16-int8" `
             main.py
 
       - name: Upload exe
