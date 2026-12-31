@@ -558,61 +558,87 @@ def test_ml_errors_are_recorded_and_shown(tmp_path):
         win.close()
 
 
-def test_left_and_right_panels_have_separate_collapse_buttons():
-    """Левая и правая панели скрываются и возвращаются независимыми кнопками."""
-    from app.views.photo_page import CollapsibleSplitter, CollapsibleSplitterHandle
-    from PySide6.QtCore import Qt
+def test_left_and_right_panels_have_separate_collapse_buttons(tmp_path):
+    """Панели скрываются кнопками в заголовках и возвращаются полосой у края."""
+    from app.catalog import Catalog
+    from app.models import PhotoListModel
+    from app.views.photo_page import CollapsibleSplitter, PhotoPage
+    from PySide6.QtCore import QPoint, Qt
     from PySide6.QtWidgets import QWidget
 
+    app = QApplication.instance() or QApplication([])
+
+    # Механика сплиттера: свёрнутая панель занимает collapsed_width, не 0
     split = CollapsibleSplitter(Qt.Orientation.Horizontal)
     split.resize(1000, 400)
     left, middle, right = QWidget(), QWidget(), QWidget()
     for w in (left, middle, right):
         w.setMinimumWidth(100)
         split.addWidget(w)
+    split.set_collapsed_width(0, 32)
+    split.set_collapsed_width(2, 32)
     split.setSizes([300, 400, 300])
     split.show()
     app.processEvents()
     try:
-        handle_left = split.handle(1)
-        handle_right = split.handle(2)
-        assert isinstance(handle_left, CollapsibleSplitterHandle)
-        assert isinstance(handle_right, CollapsibleSplitterHandle)
-        assert handle_left._side == "left" and handle_right._side == "right"
-        assert not handle_left._btn.icon().isNull()
-        assert not handle_right._btn.icon().isNull()
-        assert "редактирования" in handle_left._btn.toolTip()
-        assert "информационную" in handle_right._btn.toolTip()
-
-        # Кнопка левой панели скрывает только левую, правая остаётся.
-        handle_left._btn.click()
+        split.set_panel_collapsed(0, True)
         app.processEvents()
         sizes = split.sizes()
-        assert sizes[0] == 0 and sizes[2] > 0 and sizes[1] > 0
-        assert handle_left._collapsed is True
-
-        # Кнопка правой панели скрывает и правую.
-        handle_right._btn.click()
+        assert sizes[0] == 32 and sizes[2] > 0, sizes
+        split.set_panel_collapsed(2, True)
         app.processEvents()
         sizes = split.sizes()
-        assert sizes[0] == 0 and sizes[2] == 0
-        assert sizes[1] > 0, "фото должно остаться видимым"
-
-        # Возвращаем левую — правая остаётся скрытой.
-        handle_left._btn.click()
+        assert sizes[0] == 32 and sizes[2] == 32 and sizes[1] > 0, sizes
+        split.set_panel_collapsed(0, False)
         app.processEvents()
         sizes = split.sizes()
-        assert sizes[0] > 0 and sizes[2] == 0 and sizes[1] > 0
-
-        # Возвращаем правую.
-        handle_right._btn.click()
+        assert sizes[0] > 32 and sizes[2] == 32 and sizes[1] > 0, sizes
+        split.set_panel_collapsed(2, False)
         app.processEvents()
         sizes = split.sizes()
-        assert sizes[0] > 0 and sizes[2] > 0 and sizes[1] > 0
-        assert "редактирования" in handle_left._btn.toolTip()
-        assert "информационную" in handle_right._btn.toolTip()
+        assert sizes[0] > 32 and sizes[2] > 32 and sizes[1] > 0, sizes
     finally:
         split.deleteLater()
+
+    # Реальная страница: кнопки скрытия в заголовках + видимая полоса возврата
+    page = PhotoPage(PhotoListModel(Catalog(tmp_path / "c.db")))
+    page.resize(1200, 700)
+    page.show()
+    app.processEvents()
+    try:
+        assert page.hide_left_btn.isVisible() and page.hide_right_btn.isVisible()
+        assert not page.left_rail_btn.isVisible()
+        assert not page.right_rail_btn.isVisible()
+
+        # скрыть левую → панель исчезает, у левого края появляется полоса возврата
+        page.hide_left_btn.click()
+        app.processEvents()
+        assert not page.panel_scroll.isVisible()
+        assert page.left_rail_btn.isVisible()
+        pos = page.left_rail_btn.mapTo(page, QPoint(0, 0))
+        assert pos.x() >= 0 and pos.x() + page.left_rail_btn.width() <= page.width()
+
+        # вернуть левую
+        page.left_rail_btn.click()
+        app.processEvents()
+        assert page.panel_scroll.isVisible()
+        assert not page.left_rail_btn.isVisible()
+
+        # скрыть правую → полоса возврата остаётся внутри окна (не за краем)
+        page.hide_right_btn.click()
+        app.processEvents()
+        assert not page.info_scroll.isVisible()
+        assert page.right_rail_btn.isVisible()
+        pos = page.right_rail_btn.mapTo(page, QPoint(0, 0))
+        assert pos.x() >= 0 and pos.x() + page.right_rail_btn.width() <= page.width(), pos
+
+        # вернуть правую
+        page.right_rail_btn.click()
+        app.processEvents()
+        assert page.info_scroll.isVisible()
+        assert not page.right_rail_btn.isVisible()
+    finally:
+        page.close()
 
 
 def test_cross_folder_role_in_photo_model(tmp_path):

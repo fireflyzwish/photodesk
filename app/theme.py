@@ -180,6 +180,23 @@ QLabel#panelTitle {
     font-size: 12px;
     font-weight: bold;
 }
+QPushButton#panelCollapseBtn, QPushButton#panelRailBtn {
+    background: $btn_bg;
+    color: $text;
+    border: 1px solid $btn_border;
+    border-radius: 6px;
+    font-size: 16px;
+    font-weight: bold;
+    padding: 0;
+}
+QPushButton#panelCollapseBtn:hover, QPushButton#panelRailBtn:hover {
+    background: $btn_hover;
+    border-color: $accent;
+}
+QPushButton#panelCollapseBtn:pressed, QPushButton#panelRailBtn:pressed {
+    background: $accent;
+    color: $accent_dark;
+}
 QLabel#photoName {
     color: $text_bright;
     font-size: 14px;

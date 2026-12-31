@@ -29,7 +29,6 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QSplitter,
-    QSplitterHandle,
     QStackedWidget,
     QStyle,
     QStyleOptionSlider,
@@ -159,53 +158,13 @@ def _video_button_style(active: bool = False, mode: bool = False) -> str:
     """
 
 
-class CollapsibleSplitterHandle(QSplitterHandle):
-    """Ручка сплиттера с кнопкой сворачивания одной боковой панели."""
-
-    def __init__(self, orientation, parent, collapse_callback, side: str = "left"):
-        super().__init__(orientation, parent)
-        self._collapse_callback = collapse_callback
-        self._side = side if side in ("left", "right") else "left"
-        self._collapsed = False
-        self.setObjectName("collapsibleHandle")
-        self.setFixedWidth(16)
-        self._btn = QPushButton(self)
-        self._btn.setObjectName("collapseBtn")
-        self._btn.setFixedSize(16, 40)
-        self._btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._btn.clicked.connect(self._collapse_callback)
-        self._update_icon(False)
-
-    def _update_icon(self, collapsed: bool):
-        self._collapsed = collapsed
-        if self._side == "left":
-            # левая панель: открыта → стрелка влево (скрыть), скрыта → вправо
-            self._btn.setIcon(_themed_arrow_icon(left=not collapsed))
-            tip = (
-                t("show_edit_panel", "Показать панель редактирования")
-                if collapsed
-                else t("hide_edit_panel", "Скрыть панель редактирования")
-            )
-        else:
-            # правая панель: открыта → вправо (скрыть), скрыта → влево
-            self._btn.setIcon(_themed_arrow_icon(left=collapsed))
-            tip = (
-                t("show_info_panel", "Показать информационную панель")
-                if collapsed
-                else t("hide_info_panel", "Скрыть информационную панель")
-            )
-        self._btn.setToolTip(tip)
-
-    def set_collapsed(self, collapsed: bool):
-        self._update_icon(collapsed)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._btn.move(0, (self.height() - self._btn.height()) // 2)
-
-
 class CollapsibleSplitter(QSplitter):
-    """Сплиттер с отдельными кнопками скрытия левой и правой панелей."""
+    """Сплиттер с независимым сворачиванием левой и правой панелей.
+
+    Сворачиваемая панель не обязана схлопываться в 0: ей можно задать
+    ``collapsed_width`` (например, узкую полосу с кнопкой возврата), чтобы
+    кнопка «развернуть» оставалась видимой у края окна.
+    """
 
     def __init__(self, orientation, parent=None):
         super().__init__(orientation, parent)
@@ -213,6 +172,7 @@ class CollapsibleSplitter(QSplitter):
         self._right_collapsed = False
         self._side_mins: dict[int, int] = {}
         self._side_saved: dict[int, int] = {}
+        self._collapsed_widths: dict[int, int] = {}
 
     def addWidget(self, widget):
         idx = self.count()
@@ -221,20 +181,11 @@ class CollapsibleSplitter(QSplitter):
             self._side_saved[idx] = widget.minimumWidth() or 300
         super().addWidget(widget)
 
-    def createHandle(self):
-        # QSplitter создаёт ручку между уже добавленными виджетами:
-        # count()==1 → первая ручка (левая панель), count()==2 → правая.
-        if self.count() == 1:
-            return CollapsibleSplitterHandle(
-                self.orientation(), self, self._toggle_left, side="left"
-            )
-        if self.count() == 2:
-            return CollapsibleSplitterHandle(
-                self.orientation(), self, self._toggle_right, side="right"
-            )
-        return super().createHandle()
+    def set_collapsed_width(self, index: int, width: int):
+        """Ширина свёрнутой панели (0 — полностью скрыть)."""
+        self._collapsed_widths[index] = max(0, int(width))
 
-    def _is_collapsed(self, index: int) -> bool:
+    def is_collapsed(self, index: int) -> bool:
         return self._left_collapsed if index == 0 else self._right_collapsed
 
     def _mark_collapsed(self, index: int, collapsed: bool):
@@ -242,9 +193,6 @@ class CollapsibleSplitter(QSplitter):
             self._left_collapsed = collapsed
         else:
             self._right_collapsed = collapsed
-        handle = self.handle(index + 1)
-        if isinstance(handle, CollapsibleSplitterHandle):
-            handle.set_collapsed(collapsed)
 
     def _toggle_panel(self, index: int):
         if self.count() < 2:
@@ -255,7 +203,7 @@ class CollapsibleSplitter(QSplitter):
         widget = self.widget(index)
         if widget is None:
             return
-        if self._is_collapsed(index):
+        if self.is_collapsed(index):
             # вернуть минимальную ширину ДО setSizes, иначе размер
             # останется нулевым и панель не откроется обратно
             widget.setMinimumWidth(self._side_mins.get(index, 0))
@@ -270,9 +218,12 @@ class CollapsibleSplitter(QSplitter):
         else:
             if sizes[index] > 0:
                 self._side_saved[index] = sizes[index]
-            freed = sizes[index]
-            widget.setMinimumWidth(0)
-            sizes[index] = 0
+            collapsed_w = max(0, self._collapsed_widths.get(index, 0))
+            if sizes[index] > 0:
+                collapsed_w = min(collapsed_w, max(0, sizes[index] - 1))
+            freed = sizes[index] - collapsed_w
+            widget.setMinimumWidth(collapsed_w)
+            sizes[index] = collapsed_w
             center = 1 if len(sizes) > 1 else index
             if center != index:
                 sizes[center] += freed
@@ -286,13 +237,15 @@ class CollapsibleSplitter(QSplitter):
         if self.count() >= 2:
             self._toggle_panel(self.count() - 1)
 
+    def set_panel_collapsed(self, index: int, collapsed: bool):
+        if self.is_collapsed(index) != bool(collapsed):
+            self._toggle_panel(index)
+
     def set_left_collapsed(self, collapsed: bool):
-        if self._left_collapsed != collapsed:
-            self._toggle_left()
+        self.set_panel_collapsed(0, collapsed)
 
     def set_right_collapsed(self, collapsed: bool):
-        if self._right_collapsed != collapsed:
-            self._toggle_right()
+        self.set_panel_collapsed(max(0, self.count() - 1), collapsed)
 
 
 # Backward-compatible alias: older tests/patches reference _ExportThread.
@@ -415,9 +368,21 @@ class PhotoPage(QWidget):
         panel_l.setContentsMargins(12, 12, 12, 12)
         panel_l.setSpacing(8)
 
+        tools_head = QHBoxLayout()
+        tools_head.setContentsMargins(0, 0, 0, 0)
+        tools_head.setSpacing(6)
         tools_title = QLabel(t('ui_29f74d4302a6', "Редактирование"))
         tools_title.setObjectName("panelTitle")
-        panel_l.addWidget(tools_title)
+        tools_head.addWidget(tools_title)
+        tools_head.addStretch(1)
+        self.hide_left_btn = QPushButton("‹")
+        self.hide_left_btn.setObjectName("panelCollapseBtn")
+        self.hide_left_btn.setFixedSize(28, 24)
+        self.hide_left_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.hide_left_btn.setToolTip(t("hide_edit_panel", "Скрыть панель редактирования"))
+        self.hide_left_btn.clicked.connect(lambda: self._set_panel_collapsed(0, True))
+        tools_head.addWidget(self.hide_left_btn)
+        panel_l.addLayout(tools_head)
 
         # --- Rotate 90 ---
         rot_title = CaptionLabel(t("edit_rotate", "Поворот"))
@@ -524,9 +489,21 @@ class PhotoPage(QWidget):
         info_l.setContentsMargins(12, 12, 12, 12)
         info_l.setSpacing(8)
 
+        info_head = QHBoxLayout()
+        info_head.setContentsMargins(0, 0, 0, 0)
+        info_head.setSpacing(6)
         info_title = QLabel(t('ui_e2a01094ae60', "Информация"))
         info_title.setObjectName("panelTitle")
-        info_l.addWidget(info_title)
+        info_head.addWidget(info_title)
+        info_head.addStretch(1)
+        self.hide_right_btn = QPushButton("›")
+        self.hide_right_btn.setObjectName("panelCollapseBtn")
+        self.hide_right_btn.setFixedSize(28, 24)
+        self.hide_right_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.hide_right_btn.setToolTip(t("hide_info_panel", "Скрыть информационную панель"))
+        self.hide_right_btn.clicked.connect(lambda: self._set_panel_collapsed(2, True))
+        info_head.addWidget(self.hide_right_btn)
+        info_l.addLayout(info_head)
 
         self.name_label = QLabel("—")
         self.name_label.setObjectName("photoName")
@@ -648,18 +625,59 @@ class PhotoPage(QWidget):
         info_scroll.setWidget(info_panel)
         info_scroll.setMinimumWidth(300)
 
+        # Узкие полосы возврата: остаются видимыми, когда панель скрыта.
+        # Без них кнопка «развернуть» уезжала за край окна вместе с ручкой.
+        self.left_rail_btn = QPushButton("›")
+        self.left_rail_btn.setObjectName("panelRailBtn")
+        self.left_rail_btn.setFixedWidth(28)
+        self.left_rail_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+        self.left_rail_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.left_rail_btn.setToolTip(t("show_edit_panel", "Показать панель редактирования"))
+        self.left_rail_btn.clicked.connect(lambda: self._set_panel_collapsed(0, False))
+        self.left_rail_btn.hide()
+
+        self.right_rail_btn = QPushButton("‹")
+        self.right_rail_btn.setObjectName("panelRailBtn")
+        self.right_rail_btn.setFixedWidth(28)
+        self.right_rail_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+        self.right_rail_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.right_rail_btn.setToolTip(t("show_info_panel", "Показать информационную панель"))
+        self.right_rail_btn.clicked.connect(lambda: self._set_panel_collapsed(2, False))
+        self.right_rail_btn.hide()
+
+        self.left_wrap = QWidget()
+        self.left_wrap.setObjectName("leftPanelWrap")
+        self.left_wrap.setMinimumWidth(300)
+        left_wrap_l = QHBoxLayout(self.left_wrap)
+        left_wrap_l.setContentsMargins(0, 0, 0, 0)
+        left_wrap_l.setSpacing(0)
+        left_wrap_l.addWidget(panel_scroll, 1)
+        left_wrap_l.addWidget(self.left_rail_btn)
+
+        self.right_wrap = QWidget()
+        self.right_wrap.setObjectName("rightPanelWrap")
+        self.right_wrap.setMinimumWidth(300)
+        right_wrap_l = QHBoxLayout(self.right_wrap)
+        right_wrap_l.setContentsMargins(0, 0, 0, 0)
+        right_wrap_l.setSpacing(0)
+        right_wrap_l.addWidget(self.right_rail_btn)
+        right_wrap_l.addWidget(info_scroll, 1)
+
         body = CollapsibleSplitter(Qt.Orientation.Horizontal)
         self._body = body
-        body.addWidget(panel_scroll)
+        body.addWidget(self.left_wrap)
         body.addWidget(self._view_stack)
-        body.addWidget(info_scroll)
+        body.addWidget(self.right_wrap)
         body.setStretchFactor(0, 0)
         body.setStretchFactor(1, 1)
         body.setStretchFactor(2, 0)
-        # обе боковые панели можно схлопнуть; центральное фото — нет
+        # обе боковые панели можно схлопнуть; центральное фото — нет.
+        # Свёрнутая панель оставляет 32px под полосу возврата.
         body.setCollapsible(0, True)
         body.setCollapsible(1, False)
         body.setCollapsible(2, True)
+        body.set_collapsed_width(0, 32)
+        body.set_collapsed_width(2, 32)
         body.setSizes([300, 700, 300])
 
         layout = QVBoxLayout(self)
@@ -939,12 +957,19 @@ class PhotoPage(QWidget):
         self._apply_nav_style()
         self._update_video_control_icons()
         self._update_video_control_styles()
-        # Иконки рисуются цветом текста текущей темы — при переключении
-        # светлая/тёмная их нужно пересоздать, иначе они станут невидимыми.
-        for i in range(1, self._body.count()):
-            handle = self._body.handle(i)
-            if isinstance(handle, CollapsibleSplitterHandle):
-                handle._update_icon(handle._collapsed)
+
+    def _set_panel_collapsed(self, index: int, collapsed: bool):
+        """Скрыть/показать левую (0) или правую (2) панель просмотрщика."""
+        body = getattr(self, "_body", None)
+        if body is None:
+            return
+        if index == 0:
+            self.panel_scroll.setVisible(not collapsed)
+            self.left_rail_btn.setVisible(collapsed)
+        else:
+            self.info_scroll.setVisible(not collapsed)
+            self.right_rail_btn.setVisible(collapsed)
+        body.set_panel_collapsed(index, collapsed)
 
     def shutdown(self, ms: int = 5000):
         """Отменить и дождаться экспорта (вызывается при выходе из приложения)."""
@@ -1085,8 +1110,11 @@ class PhotoPage(QWidget):
         if w.isFullScreen():
             w.showNormal()
             self.top.show()
-            self.panel_scroll.show()
-            self.info_scroll.show()
+            self.left_wrap.show()
+            self.right_wrap.show()
+            # восстановить внутреннюю видимость с учётом свёрнутых панелей
+            self._set_panel_collapsed(0, self._body.is_collapsed(0))
+            self._set_panel_collapsed(2, self._body.is_collapsed(2))
             # безусловный show() оставлял полосу видеоуправления поверх фото
             self.video_controls.setVisible(
                 getattr(self, "_vc_before_fullscreen", False)
@@ -1095,8 +1123,8 @@ class PhotoPage(QWidget):
             self._vc_before_fullscreen = self.video_controls.isVisible()
             w.showFullScreen()
             self.top.hide()
-            self.panel_scroll.hide()
-            self.info_scroll.hide()
+            self.left_wrap.hide()
+            self.right_wrap.hide()
             self.video_controls.hide()
 
     def _load(self, pos: int, *, from_auto: bool = False):
