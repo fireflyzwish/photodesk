@@ -561,5 +561,9 @@
   "video_prev_file": "Previous file",
   "video_next_file": "Next file",
   "backup_enabled": "Backup",
-  "tip_backup_enabled": "Automatically create backups of catalog.db and similarity.db once a day. Manual backup from the menu always works."
+  "tip_backup_enabled": "Automatically create backups of catalog.db and similarity.db once a day. Manual backup from the menu always works.",
+  "hide_edit_panel": "Hide editing panel",
+  "show_edit_panel": "Show editing panel",
+  "hide_info_panel": "Hide info panel",
+  "show_info_panel": "Show info panel"
 }

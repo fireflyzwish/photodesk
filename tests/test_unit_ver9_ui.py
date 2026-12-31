@@ -558,9 +558,9 @@ def test_ml_errors_are_recorded_and_shown(tmp_path):
         win.close()
 
 
-def test_collapse_button_hides_both_panels_and_restores_them():
-    """Кнопка сворачивает обе боковые панели и возвращает обе повторным нажатием."""
-    from app.views.photo_page import CollapsibleSplitter
+def test_left_and_right_panels_have_separate_collapse_buttons():
+    """Левая и правая панели скрываются и возвращаются независимыми кнопками."""
+    from app.views.photo_page import CollapsibleSplitter, CollapsibleSplitterHandle
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QWidget
 
@@ -574,17 +574,43 @@ def test_collapse_button_hides_both_panels_and_restores_them():
     split.show()
     app.processEvents()
     try:
-        split._toggle_left()
-        app.processEvents()
-        collapsed = split.sizes()
-        assert collapsed[0] == 0 and collapsed[2] == 0
-        assert collapsed[1] > 0, "фото должно остаться видимым"
+        handle_left = split.handle(1)
+        handle_right = split.handle(2)
+        assert isinstance(handle_left, CollapsibleSplitterHandle)
+        assert isinstance(handle_right, CollapsibleSplitterHandle)
+        assert handle_left._side == "left" and handle_right._side == "right"
+        assert not handle_left._btn.icon().isNull()
+        assert not handle_right._btn.icon().isNull()
+        assert "редактирования" in handle_left._btn.toolTip()
+        assert "информационную" in handle_right._btn.toolTip()
 
-        split._toggle_left()
+        # Кнопка левой панели скрывает только левую, правая остаётся.
+        handle_left._btn.click()
         app.processEvents()
-        restored = split.sizes()
-        assert restored[0] > 0, "левая панель не вернулась"
-        assert restored[2] > 0, "правая панель не вернулась"
+        sizes = split.sizes()
+        assert sizes[0] == 0 and sizes[2] > 0 and sizes[1] > 0
+        assert handle_left._collapsed is True
+
+        # Кнопка правой панели скрывает и правую.
+        handle_right._btn.click()
+        app.processEvents()
+        sizes = split.sizes()
+        assert sizes[0] == 0 and sizes[2] == 0
+        assert sizes[1] > 0, "фото должно остаться видимым"
+
+        # Возвращаем левую — правая остаётся скрытой.
+        handle_left._btn.click()
+        app.processEvents()
+        sizes = split.sizes()
+        assert sizes[0] > 0 and sizes[2] == 0 and sizes[1] > 0
+
+        # Возвращаем правую.
+        handle_right._btn.click()
+        app.processEvents()
+        sizes = split.sizes()
+        assert sizes[0] > 0 and sizes[2] > 0 and sizes[1] > 0
+        assert "редактирования" in handle_left._btn.toolTip()
+        assert "информационную" in handle_right._btn.toolTip()
     finally:
         split.deleteLater()
 

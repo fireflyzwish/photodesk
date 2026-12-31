@@ -160,11 +160,12 @@ def _video_button_style(active: bool = False, mode: bool = False) -> str:
 
 
 class CollapsibleSplitterHandle(QSplitterHandle):
-    """Ручка сплиттера с кнопкой сворачивания боковых панелей."""
+    """Ручка сплиттера с кнопкой сворачивания одной боковой панели."""
 
-    def __init__(self, orientation, parent, collapse_callback):
+    def __init__(self, orientation, parent, collapse_callback, side: str = "left"):
         super().__init__(orientation, parent)
         self._collapse_callback = collapse_callback
+        self._side = side if side in ("left", "right") else "left"
         self._collapsed = False
         self.setObjectName("collapsibleHandle")
         self.setFixedWidth(16)
@@ -172,13 +173,28 @@ class CollapsibleSplitterHandle(QSplitterHandle):
         self._btn.setObjectName("collapseBtn")
         self._btn.setFixedSize(16, 40)
         self._btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._btn.setToolTip(t('ui_7b52c44ae608', "Свернуть/развернуть боковые панели"))
         self._btn.clicked.connect(self._collapse_callback)
         self._update_icon(False)
 
     def _update_icon(self, collapsed: bool):
         self._collapsed = collapsed
-        self._btn.setIcon(_themed_arrow_icon(collapsed))
+        if self._side == "left":
+            # левая панель: открыта → стрелка влево (скрыть), скрыта → вправо
+            self._btn.setIcon(_themed_arrow_icon(left=not collapsed))
+            tip = (
+                t("show_edit_panel", "Показать панель редактирования")
+                if collapsed
+                else t("hide_edit_panel", "Скрыть панель редактирования")
+            )
+        else:
+            # правая панель: открыта → вправо (скрыть), скрыта → влево
+            self._btn.setIcon(_themed_arrow_icon(left=collapsed))
+            tip = (
+                t("show_info_panel", "Показать информационную панель")
+                if collapsed
+                else t("hide_info_panel", "Скрыть информационную панель")
+            )
+        self._btn.setToolTip(tip)
 
     def set_collapsed(self, collapsed: bool):
         self._update_icon(collapsed)
@@ -189,70 +205,94 @@ class CollapsibleSplitterHandle(QSplitterHandle):
 
 
 class CollapsibleSplitter(QSplitter):
-    """Сплиттер с кнопкой, сворачивающей обе боковые панели."""
+    """Сплиттер с отдельными кнопками скрытия левой и правой панелей."""
 
     def __init__(self, orientation, parent=None):
         super().__init__(orientation, parent)
         self._left_collapsed = False
-        self._left_widget = None
-        self._left_size = 320
-        self._left_min = 0
-        # индекс → минимальная ширина боковых панелей (центр не трогаем)
+        self._right_collapsed = False
         self._side_mins: dict[int, int] = {}
-        self._saved_sizes: list[int] = []
+        self._side_saved: dict[int, int] = {}
 
     def addWidget(self, widget):
         idx = self.count()
-        if idx == 0:
-            self._left_widget = widget
-            self._left_min = widget.minimumWidth()
-            self._left_size = self._left_min or 320
-        if idx != 1:
+        if idx in (0, 2):
             self._side_mins[idx] = widget.minimumWidth()
+            self._side_saved[idx] = widget.minimumWidth() or 300
         super().addWidget(widget)
 
     def createHandle(self):
+        # QSplitter создаёт ручку между уже добавленными виджетами:
+        # count()==1 → первая ручка (левая панель), count()==2 → правая.
         if self.count() == 1:
-            return CollapsibleSplitterHandle(self.orientation(), self, self._toggle_left)
+            return CollapsibleSplitterHandle(
+                self.orientation(), self, self._toggle_left, side="left"
+            )
+        if self.count() == 2:
+            return CollapsibleSplitterHandle(
+                self.orientation(), self, self._toggle_right, side="right"
+            )
         return super().createHandle()
 
-    def _toggle_left(self):
-        if self._left_widget is None:
+    def _is_collapsed(self, index: int) -> bool:
+        return self._left_collapsed if index == 0 else self._right_collapsed
+
+    def _mark_collapsed(self, index: int, collapsed: bool):
+        if index == 0:
+            self._left_collapsed = collapsed
+        else:
+            self._right_collapsed = collapsed
+        handle = self.handle(index + 1)
+        if isinstance(handle, CollapsibleSplitterHandle):
+            handle.set_collapsed(collapsed)
+
+    def _toggle_panel(self, index: int):
+        if self.count() < 2:
             return
         sizes = list(self.sizes())
-        if self._left_collapsed:
+        if index >= len(sizes):
+            return
+        widget = self.widget(index)
+        if widget is None:
+            return
+        if self._is_collapsed(index):
             # вернуть минимальную ширину ДО setSizes, иначе размер
-            # останется нулевым и панели не откроются обратно
-            for idx, minimum in self._side_mins.items():
-                w = self.widget(idx)
-                if w is not None:
-                    w.setMinimumWidth(minimum)
-            if len(self._saved_sizes) == len(sizes) and sum(self._saved_sizes) > 0:
-                self.setSizes(self._saved_sizes)
-            elif len(sizes) > 1:
-                # запасной вариант: поровну остальным панелям
-                rest = max(1, (self.width() - self._left_size) // (len(sizes) - 1))
-                self.setSizes([self._left_size] + [rest] * (len(sizes) - 1))
+            # останется нулевым и панель не откроется обратно
+            widget.setMinimumWidth(self._side_mins.get(index, 0))
+            target = max(1, self._side_saved.get(index, 300))
+            delta = target - sizes[index]
+            sizes[index] = target
+            center = 1 if len(sizes) > 1 else index
+            if center != index:
+                sizes[center] = max(0, sizes[center] - delta)
+            self.setSizes(sizes)
+            self._mark_collapsed(index, False)
         else:
-            if sizes and sizes[0] > 0:
-                self._left_size = sizes[0]
-            self._saved_sizes = sizes
-            # сворачиваем обе боковые панели, оставляя только фото
-            for idx in self._side_mins:
-                w = self.widget(idx)
-                if w is not None:
-                    w.setMinimumWidth(0)
-            self.setSizes([0 if idx in self._side_mins else size
-                           for idx, size in enumerate(sizes)])
-        self._left_collapsed = not self._left_collapsed
-        # Update handle icon
-        handle = self.handle(1)
-        if isinstance(handle, CollapsibleSplitterHandle):
-            handle.set_collapsed(self._left_collapsed)
+            if sizes[index] > 0:
+                self._side_saved[index] = sizes[index]
+            freed = sizes[index]
+            widget.setMinimumWidth(0)
+            sizes[index] = 0
+            center = 1 if len(sizes) > 1 else index
+            if center != index:
+                sizes[center] += freed
+            self.setSizes(sizes)
+            self._mark_collapsed(index, True)
+
+    def _toggle_left(self):
+        self._toggle_panel(0)
+
+    def _toggle_right(self):
+        if self.count() >= 2:
+            self._toggle_panel(self.count() - 1)
 
     def set_left_collapsed(self, collapsed: bool):
         if self._left_collapsed != collapsed:
             self._toggle_left()
+
+    def set_right_collapsed(self, collapsed: bool):
+        if self._right_collapsed != collapsed:
+            self._toggle_right()
 
 
 # Backward-compatible alias: older tests/patches reference _ExportThread.
