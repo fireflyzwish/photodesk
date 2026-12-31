@@ -20,6 +20,23 @@ logger = logging.getLogger(__name__)
 # full-res батчи не нужно — это главная статья RAM-пика индексатора.
 MAX_DECODE_EDGE = 1024
 
+# Частота обновления прогресса в UI во время сканирования библиотеки:
+# - если просмотрено PROGRESS_EMIT_EVERY путей и прошло MIN_INTERVAL секунд;
+# - либо раз в PROGRESS_EMIT_INTERVAL секунд в любом случае (длинные участки
+#   уже готовых файлов без новых батчей тоже обновляют счётчик «готово»).
+PROGRESS_EMIT_EVERY = 1000
+PROGRESS_EMIT_MIN_INTERVAL = 0.2
+PROGRESS_EMIT_INTERVAL = 0.5
+
+
+def _progress_due(processed: int, last_processed: int, elapsed: float) -> bool:
+    if elapsed >= PROGRESS_EMIT_INTERVAL:
+        return True
+    return (
+        processed - last_processed >= PROGRESS_EMIT_EVERY
+        and elapsed >= PROGRESS_EMIT_MIN_INTERVAL
+    )
+
 
 class MlIndexer(QObject):
     progressChanged = Signal(int, int, str)
@@ -155,40 +172,62 @@ class MlIndexer(QObject):
                 spec.display_name, version, len(existing), batch_size,
             )
             pending: list[tuple[str, int, int]] = []
-            total = 0
+            processed = 0
+            try:
+                library_total = max(0, int(self.catalog.total_photos()))
+            except Exception:
+                logger.debug("не удалось получить total_photos для прогресса", exc_info=True)
+                library_total = 0
+            last_emit_processed = 0
+            last_emit_time = time.monotonic()
+            self._emit_progress(processed, library_total)
             non_images: list[str] = []
 
             for path in self.catalog.iter_photo_paths():
                 if self._cancel.is_set():
                     break
                 self._pause.wait()
-                total += 1
+                processed += 1
+                flush_now = False
                 if not is_image(path):
                     # видео не индексируется моделью изображений;
                     # старые записи об ошибках для них больше не актуальны
                     non_images.append(path)
-                    continue
-                try:
-                    mtime = int(os.path.getmtime(path))
-                    size = os.path.getsize(path)
-                except OSError as exc:
-                    self.failed += 1
-                    self._record_error(path, f"нет доступа к файлу: {exc}")
-                    continue
-                # finding 3: инвалидируем по (mtime, size), а не только по mtime —
-                # перезапись на месте с сохранением mtime ловится по size.
-                if existing.get(path) == (mtime, size):
-                    self.skipped += 1
-                    continue
-                pending.append((path, mtime, size))
-                if len(pending) >= batch_size:
+                else:
+                    try:
+                        mtime = int(os.path.getmtime(path))
+                        size = os.path.getsize(path)
+                    except OSError as exc:
+                        self.failed += 1
+                        self._record_error(path, f"нет доступа к файлу: {exc}")
+                    else:
+                        # finding 3: инвалидируем по (mtime, size), а не только по mtime —
+                        # перезапись на месте с сохранением mtime ловится по size.
+                        if existing.get(path) == (mtime, size):
+                            self.skipped += 1
+                        else:
+                            pending.append((path, mtime, size))
+                            if len(pending) >= batch_size:
+                                flush_now = True
+                now = time.monotonic()
+                if flush_now:
                     self._flush(pending, version, threads, spec)
                     pending.clear()
-                    self.progressChanged.emit(
-                        self.indexed, total, f"{self.indexed} новых · {self.skipped} готово"
-                    )
+                    self._emit_progress(processed, library_total)
+                    last_emit_processed = processed
+                    last_emit_time = time.monotonic()
+                elif _progress_due(
+                    processed, last_emit_processed, now - last_emit_time
+                ):
+                    self._emit_progress(processed, library_total)
+                    last_emit_processed = processed
+                    last_emit_time = now
             if pending and not self._cancel.is_set():
                 self._flush(pending, version, threads, spec)
+                pending.clear()
+            # финальный прогресс (в т.ч. после неполной хвостовой пачки и при
+            # отмене — чтобы UI не остался со старыми числами)
+            self._emit_progress(processed, library_total)
             if non_images:
                 # чанками: список может содержать десятки тысяч путей
                 for start in range(0, len(non_images), 500):
@@ -217,6 +256,17 @@ class MlIndexer(QObject):
             self.catalog.record_ml_error(path, reason)
         except Exception:
             logger.debug("не удалось записать ошибку ML для %s", path, exc_info=True)
+
+    def _progress_text(self) -> str:
+        text = f"{self.indexed} новых · {self.skipped} готово"
+        if self.failed:
+            text += f" · ошибок: {self.failed}"
+        return text
+
+    def _emit_progress(self, processed: int, library_total: int) -> None:
+        done = max(0, int(processed))
+        total = max(int(library_total), done)
+        self.progressChanged.emit(done, total, self._progress_text())
 
     def _record_errors(self, items: list[tuple[str, str]]):
         """Пакетная запись ошибок декодирования (один commit на пачку)."""

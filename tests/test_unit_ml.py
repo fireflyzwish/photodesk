@@ -84,6 +84,82 @@ def test_indexer_stores_and_skips_existing(tmp_path, monkeypatch):
     assert second.indexed == 0
 
 
+def test_progress_due_thresholds():
+    from app.ml_indexer import _progress_due
+
+    # порог по числу файлов срабатывает только если прошло >= MIN_INTERVAL
+    assert _progress_due(1000, 0, 0.0) is False
+    assert _progress_due(1000, 0, 0.2) is True
+    assert _progress_due(999, 0, 0.2) is False
+    # по таймеру — в любом случае
+    assert _progress_due(10, 0, 0.5) is True
+
+
+def test_indexer_emits_progress_total_and_final_partial_batch(tmp_path, monkeypatch):
+    from app import ml_indexer as mi
+
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    catalog = Catalog(tmp_path / "c.db", tmp_path / "sim.db")
+    _seed(catalog, folder, count=3)
+    monkeypatch.setattr(mi.ml, "is_available", lambda *a, **k: True)
+    monkeypatch.setattr(mi.ml, "model_version", lambda *a, **k: "testver")
+    monkeypatch.setattr(
+        mi.ml, "encode_images",
+        lambda images, **k: np.ones((len(images), mi.ml.DIM), dtype=np.float32) / np.sqrt(mi.ml.DIM),
+    )
+    indexer = MlIndexer(catalog)
+    seen: list[tuple[int, int, str]] = []
+    indexer.progressChanged.connect(lambda d, t, s: seen.append((d, t, s)))
+    indexer.start()
+    assert indexer._thread is not None
+    indexer._thread.join(timeout=30)
+    QApplication.instance().processEvents()
+    assert not indexer.running
+    assert seen, "прогресс должен отправляться"
+    # прогресс считается как обработано / всего фото в библиотеке
+    assert all(total == 3 for _, total, _ in seen), seen
+    done, total, text = seen[-1]
+    assert (done, total) == (3, 3)
+    assert "3 новых" in text and "0 готово" in text
+
+
+def test_indexer_progress_updates_during_skip_stretch(tmp_path, monkeypatch):
+    from app import ml_indexer as mi
+
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    catalog = Catalog(tmp_path / "c.db", tmp_path / "sim.db")
+    _seed(catalog, folder, count=5)
+    monkeypatch.setattr(mi.ml, "is_available", lambda *a, **k: True)
+    monkeypatch.setattr(mi.ml, "model_version", lambda *a, **k: "testver")
+    monkeypatch.setattr(
+        mi.ml, "encode_images",
+        lambda images, **k: np.ones((len(images), mi.ml.DIM), dtype=np.float32) / np.sqrt(mi.ml.DIM),
+    )
+    first = MlIndexer(catalog)
+    first.start()
+    first._thread.join(timeout=30)
+
+    # Ускоряем эмит прогресса, чтобы увидеть обновления на участке только
+    # готовых файлов (без новых батчей).
+    monkeypatch.setattr(mi, "PROGRESS_EMIT_EVERY", 1)
+    monkeypatch.setattr(mi, "PROGRESS_EMIT_MIN_INTERVAL", 0.0)
+    monkeypatch.setattr(mi, "PROGRESS_EMIT_INTERVAL", 999.0)
+    second = MlIndexer(catalog)
+    seen: list[tuple[int, int, str]] = []
+    second.progressChanged.connect(lambda d, t, s: seen.append((d, t, s)))
+    second.start()
+    second._thread.join(timeout=30)
+    QApplication.instance().processEvents()
+    assert second.skipped == 5 and second.indexed == 0
+    assert len(seen) >= 5, f"ожидались промежуточные обновления: {seen}"
+    assert all(total == 5 for _, total, _ in seen), seen
+    dones = [d for d, _, _ in seen]
+    assert dones == sorted(dones) and dones[-1] == 5
+    assert "0 новых · 5 готово" in seen[-1][2]
+
+
 def test_indexer_cancel_stops_quickly(tmp_path, monkeypatch):
     folder = tmp_path / "photos"
     folder.mkdir()
