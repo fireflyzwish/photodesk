@@ -370,6 +370,22 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
         """Каталог дискового кэша ORB-признаков (рядом с similarity.db)."""
         return str(Path(self.similarity_path).parent / "features")
 
+    def _forget_feature_cache(self, entries) -> tuple[int, int]:
+        """Удалить ORB-признаки для удалённых/перемещённых/переименованных фото.
+
+        ``entries`` — ``(path, size, mtime)`` или словари с этими полями.
+        Ошибки файловой системы не должны ломать операцию с каталогом.
+        """
+        if not entries:
+            return (0, 0)
+        try:
+            from app.features import remove_feature_cache_entries
+
+            return remove_feature_cache_entries(self.features_dir, entries)
+        except Exception:
+            logger.debug("feature cache cleanup failed", exc_info=True)
+            return (0, 0)
+
     def _ensure_fts(self, conn: sqlite3.Connection):
         """Создать FTS5 (trigram) для быстрого подстрочного поиска и синхронизировать."""
         # FTS-строка связана с photos.rowid: поиск по rowid — O(log n). Поиск по

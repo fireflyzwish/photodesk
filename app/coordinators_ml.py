@@ -38,6 +38,7 @@ class MLCoordinatorMixin(MixinBase):
         self._ml_indexer.statusChanged.connect(self._on_ml_status)
         self._ml_indexer.finished.connect(self._on_ml_finished)
         self._ml_rescan_requested = False
+        self._ml_restart_requested = False
         self._ml_active = False
         if as_bool(settings().value("ml/enabled", True), True):
             QTimer.singleShot(8000, self._start_ml_index)
@@ -74,10 +75,12 @@ class MLCoordinatorMixin(MixinBase):
             return
         if enabled:
             self._ml_rescan_requested = False
+            self._ml_restart_requested = False
             if not self._ml_active and not indexer.running:
                 self._start_ml_index()
         else:
             self._ml_rescan_requested = False
+            self._ml_restart_requested = False
             if indexer.running:
                 indexer.stop()
 
@@ -133,15 +136,26 @@ class MLCoordinatorMixin(MixinBase):
                 setter(spec.space)
             return
         if self._ml_active or indexer.running:
-            self._ml_rescan_requested = True
+            current = getattr(indexer, "model_space", None)
+            if current != spec.space:
+                # Модель сменили во время индексации: не ждём, пока DINOv2
+                # доиндексирует всю библиотеку — отменяем текущий проход,
+                # а после его остановки _on_ml_finished запустит новую модель.
+                self._ml_rescan_requested = False
+                self._ml_restart_requested = True
+                stopper = getattr(indexer, "stop", None)
+                if callable(stopper):
+                    stopper()
             return
         if callable(setter):
             setter(spec.space)
         self._ml_rescan_requested = False
+        self._ml_restart_requested = False
         self._start_ml_index()
 
     def _stop_ml_index(self):
         self._ml_rescan_requested = False
+        self._ml_restart_requested = False
         indexer = getattr(self, "_ml_indexer", None)
         if indexer is not None and not indexer.stop_and_wait(15.0):
             logger.warning("ML indexer still running at shutdown")
@@ -154,7 +168,9 @@ class MLCoordinatorMixin(MixinBase):
 
     def _on_ml_finished(self, cancelled: bool):
         self._ml_active = False
-        rescan = bool(self._ml_rescan_requested) and not cancelled
+        restart = bool(getattr(self, "_ml_restart_requested", False))
+        self._ml_restart_requested = False
+        rescan = (bool(self._ml_rescan_requested) and not cancelled) or restart
         self._ml_rescan_requested = False
         self._task_queue.remove_task("ml")
         state = "cancelled" if cancelled else "completed"
@@ -163,7 +179,7 @@ class MLCoordinatorMixin(MixinBase):
         # строки отдельным проходом (MlIndexer сам пропустит уже готовые).
         if (
             rescan
-            and not cancelled
+            and (not cancelled or restart)
             and not getattr(self, "_closing", False)
             and self._ml_enabled()
         ):

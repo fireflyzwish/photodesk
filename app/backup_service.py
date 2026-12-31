@@ -39,6 +39,16 @@ class BackupService(QObject):
         self._first_timer.start()
         self._timer.start()
 
+    def pause(self):
+        """Выключить автоматические бэкапы, не запрещая ручной запуск.
+
+        В отличие от stop() (закрытие окна) не выставляет _closing: кнопка
+        «Создать бэкап БД сейчас» должна работать и при выключенном авто-бэкапе.
+        """
+        self._running = False
+        self._timer.stop()
+        self._first_timer.stop()
+
     def stop(self):
         self._running = False
         self._closing = True

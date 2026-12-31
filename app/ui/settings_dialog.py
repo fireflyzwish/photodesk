@@ -153,6 +153,11 @@ def open_settings(host) -> None:
     form_row(auto_opt_form, t("period", "Период:"), auto_opt_days)
     db_layout.addLayout(auto_opt_form)
 
+    backup_cb = QCheckBox(t("backup_enabled", "Бэкап"))
+    backup_cb.setObjectName("backupEnabledCb")
+    backup_cb.setChecked(as_bool(host.settings.value("backups/enabled", False), False))
+    db_layout.addWidget(backup_cb)
+
     separator(db_layout)
 
     # --- Хеширование ---
@@ -393,6 +398,18 @@ def open_settings(host) -> None:
     clear_cache_btn.setToolTip(t("clear_cache_tip", "Удалить все файлы кэша миниатюр"))
     clear_cache_btn.clicked.connect(host._clear_cache)
     status_l.addWidget(clear_cache_btn)
+    clear_feature_cache_btn = compact_button(
+        t("clear_feature_cache", "Очистить кэш признаков")
+    )
+    clear_feature_cache_btn.setObjectName("clearFeatureCacheBtn")
+    clear_feature_cache_btn.setToolTip(
+        t(
+            "clear_feature_cache_tip",
+            "Удалить файлы кэша ORB-признаков (пересоздаются при поиске дубликатов)",
+        )
+    )
+    clear_feature_cache_btn.clicked.connect(host._clear_feature_cache)
+    status_l.addWidget(clear_feature_cache_btn)
     cache_layout.addWidget(status_bar)
 
     # Группа 1 — что кэшировать
@@ -515,6 +532,7 @@ def open_settings(host) -> None:
         (startup_cb, "tip_scan_on_start"), (delay_spin, "tip_scan_delay"),
         (periodic_cb, "tip_periodic_scan"), (interval_spin, "tip_scan_interval"),
         (auto_opt_cb, "tip_auto_optimize"), (auto_opt_days, "tip_auto_optimize"),
+        (backup_cb, "tip_backup_enabled"),
         (host._hash_chk, "tip_hash"), (host._hash_rebuild_new_cb, "tip_hash_only_new"),
         (backend_combo, "tip_algorithm"), (space_combo, "tip_features"),
         (view_mode_combo, "tip_dup_view"), (knn_spin, "tip_neighbors"),
@@ -539,6 +557,7 @@ def open_settings(host) -> None:
             "tip_periodic_scan": "Повторять сканирование через заданный интервал.",
             "tip_scan_interval": "Интервал между автоматическими сканами в минутах.",
             "tip_auto_optimize": "Периодически оптимизировать базу данных (VACUUM) для скорости работы.",
+            "tip_backup_enabled": "Автоматически создавать резервные копии catalog.db и similarity.db раз в сутки. Ручной бэкап из меню работает всегда.",
             "tip_hash": "Фоновое вычисление SHA-256 и dHash для поиска точных копий.",
             "tip_hash_only_new": "Пересчитывать хеши только для новых или изменённых файлов. Снимите галочку, чтобы при нажатии OK пересчитать хеши всех файлов заново.",
             "tip_algorithm": "HNSW/FAISS/LSH — способы быстрого отбора кандидатов, а не разные визуальные признаки.",
@@ -642,6 +661,9 @@ def open_settings(host) -> None:
         # database auto-optimize
         host.settings.setValue("db/auto_optimize", auto_opt_cb.isChecked())
         host.settings.setValue("db/auto_optimize_days", auto_opt_days.value())
+        host.settings.setValue("backups/enabled", backup_cb.isChecked())
+        if hasattr(host, "_apply_backup_enabled"):
+            host._apply_backup_enabled(backup_cb.isChecked())
 
         # cache
         if host._cache_rb_current.isChecked():

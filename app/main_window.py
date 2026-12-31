@@ -28,7 +28,7 @@ from app import imaging, theme
 from app.app_state import AppState
 from app.backup_service import BackupService
 from app.catalog import Catalog
-from app.config import as_int, settings
+from app.config import as_bool, as_int, settings
 from app.coordinators_background import BackgroundCoordinatorMixin
 from app.coordinators_duplicates import DuplicatesCoordinatorMixin
 from app.coordinators_keys import KeyShortcutsMixin
@@ -220,7 +220,9 @@ class MainWindow(
         self._backup_service.backupFailed.connect(
             lambda m: self.statusBar().showMessage(t("backup_error_fmt", "Ошибка бэкапа: {error}").format(error=m), 8000)
         )
-        self._backup_service.start()
+        # Автобэкап по умолчанию выключен (настройка backups/enabled=False).
+        if as_bool(self.settings.value("backups/enabled", False), False):
+            self._backup_service.start()
 
         # периодическая проверка давления памяти (T1.8)
         self._mem_timer = QTimer(self)

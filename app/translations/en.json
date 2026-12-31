@@ -70,6 +70,12 @@
   "database": "Database",
   "clear_cache": "Clear cache",
   "clear_cache_tip": "Delete all thumbnail cache files",
+  "clear_feature_cache": "Clear feature cache",
+  "clear_feature_cache_tip": "Delete ORB feature cache files (recreated when needed by duplicate search)",
+  "clear_feature_cache_title": "Clear feature cache",
+  "clear_feature_cache_question": "Delete all ORB feature cache files? They will be recreated when needed.",
+  "feature_cache_cleared_fmt": "Feature cache cleared: {count} files removed, {mb:.1f} MB freed",
+  "clear_feature_cache_failed_fmt": "Failed to clear feature cache: {error}",
   "cache_what": "What to cache",
   "cache_video_preview": "Cache video previews",
   "cache_image_preview": "Cache image previews",
@@ -551,5 +557,9 @@
   "folders_moved_status_fmt": "Folders moved: {count} → {folder}",
   "move_failed_count_fmt": ", failed: {count}",
   "moved_files_count_fmt": "Files moved: {count}",
-  "unsupported_drop_fmt": "Ignored unsupported files: {count}"
+  "unsupported_drop_fmt": "Ignored unsupported files: {count}",
+  "video_prev_file": "Previous file",
+  "video_next_file": "Next file",
+  "backup_enabled": "Backup",
+  "tip_backup_enabled": "Automatically create backups of catalog.db and similarity.db once a day. Manual backup from the menu always works."
 }

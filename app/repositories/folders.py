@@ -236,14 +236,17 @@ class FolderRepositoryMixin(CatalogBase):
         # Папки вне корней могут содержать фото (например, старые записи
         # Downloads). Их нужно удалить вместе с хеш-кэшем, иначе фото
         # остаются в обзоре/поиске, а sim.file_hashes — осиротевшими.
+        feature_entries: list[tuple] = []
         for i in range(0, len(doomed), 500):
             chunk = doomed[i : i + 500]
             marks = ",".join("?" for _ in chunk)
-            photo_paths = [
-                r["path"] for r in conn.execute(
-                    f"SELECT path FROM photos WHERE folder IN ({marks})", chunk
-                )
-            ]
+            photo_rows = conn.execute(
+                f"SELECT path, size, mtime FROM photos WHERE folder IN ({marks})", chunk
+            ).fetchall()
+            photo_paths = [r["path"] for r in photo_rows]
+            feature_entries.extend(
+                (r["path"], r["size"], r["mtime"]) for r in photo_rows
+            )
             if photo_paths:
                 self._delete_photo_dependents(conn, photo_paths)
             conn.execute(f"DELETE FROM photos WHERE folder IN ({marks})", chunk)
@@ -251,5 +254,7 @@ class FolderRepositoryMixin(CatalogBase):
         conn.executemany("DELETE FROM folder_scan WHERE path=?", [(p,) for p in doomed])
         conn.commit()
         conn.close()
+        if feature_entries:
+            self._forget_feature_cache(feature_entries)
         return len(doomed)
 

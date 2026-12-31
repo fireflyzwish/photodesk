@@ -164,6 +164,7 @@ class PhotoRepositoryMixin(CatalogBase):
         fresh, changed = [], []
         keep: set[str] = set()
         stale_thumbs: list[str] = []
+        feature_entries: list[tuple] = []
         for p in photos:
             path = _norm(p["path"])
             keep.add(path)
@@ -172,6 +173,7 @@ class PhotoRepositoryMixin(CatalogBase):
                 fresh.append((path, folder, p["name"], p["size"], p["mtime"]))
             elif old[0] != p["size"] or old[1] != p["mtime"]:
                 changed.append((p["size"], p["mtime"], path))
+                feature_entries.append((path, old[0], old[1]))
                 if old[2]:
                     stale_thumbs.append(old[2])
         stale = [path for path in existing if path not in keep]
@@ -179,6 +181,7 @@ class PhotoRepositoryMixin(CatalogBase):
             thumb = existing[path][2]
             if thumb:
                 stale_thumbs.append(thumb)
+            feature_entries.append((path, existing[path][0], existing[path][1]))
 
         if fresh:
             conn.executemany(
@@ -196,6 +199,8 @@ class PhotoRepositoryMixin(CatalogBase):
             conn.executemany("DELETE FROM photos WHERE path=?", [(p,) for p in stale])
         conn.commit()
         conn.close()
+        if feature_entries:
+            self._forget_feature_cache(feature_entries)
 
         for thumb in stale_thumbs:
             if thumb and os.path.exists(thumb):
@@ -262,12 +267,15 @@ class PhotoRepositoryMixin(CatalogBase):
             for r in rows
             if _is_under(r["path"], root_n) and _norm(r["path"]) not in keep_n
         ]
+        feature_entries: list[tuple] = []
         for f in stale:
-            photo_paths = [
-                r["path"] for r in conn.execute(
-                    "SELECT path FROM photos WHERE folder=?", (f,)
-                )
-            ]
+            rows = conn.execute(
+                "SELECT path, size, mtime FROM photos WHERE folder=?", (f,)
+            ).fetchall()
+            photo_paths = [r["path"] for r in rows]
+            feature_entries.extend(
+                (r["path"], r["size"], r["mtime"]) for r in rows
+            )
             if photo_paths:
                 self._delete_photo_dependents(conn, photo_paths)
             conn.execute("DELETE FROM photos WHERE folder=?", (f,))
@@ -275,6 +283,8 @@ class PhotoRepositoryMixin(CatalogBase):
         conn.executemany("DELETE FROM folder_scan WHERE path=?", [(f,) for f in stale])
         conn.commit()
         conn.close()
+        if feature_entries:
+            self._forget_feature_cache(feature_entries)
         return len(stale)
 
     def drop_folders(self, paths: list[str]) -> int:
@@ -288,13 +298,16 @@ class PhotoRepositoryMixin(CatalogBase):
             return 0
         conn = self._conn()
         n = 0
+        feature_entries: list[tuple] = []
         for p in paths:
             pn = _norm(p)
-            photo_paths = [
-                r["path"] for r in conn.execute(
-                    "SELECT path FROM photos WHERE folder=?", (pn,)
-                )
-            ]
+            rows = conn.execute(
+                "SELECT path, size, mtime FROM photos WHERE folder=?", (pn,)
+            ).fetchall()
+            photo_paths = [r["path"] for r in rows]
+            feature_entries.extend(
+                (r["path"], r["size"], r["mtime"]) for r in rows
+            )
             if photo_paths:
                 self._delete_photo_dependents(conn, photo_paths)
             conn.execute("DELETE FROM photos WHERE folder=?", (pn,))
@@ -303,6 +316,8 @@ class PhotoRepositoryMixin(CatalogBase):
             n += cur.rowcount
         conn.commit()
         conn.close()
+        if feature_entries:
+            self._forget_feature_cache(feature_entries)
         return n
 
     def photo_infos(self, paths: list[str], chunk: int = 500) -> dict[str, dict]:
@@ -327,8 +342,11 @@ class PhotoRepositoryMixin(CatalogBase):
         folder = _norm(folder)
         keep = {_norm(p) for p in keep_paths}
         conn = self._conn()
-        rows = conn.execute("SELECT path FROM photos WHERE folder=?", (folder,)).fetchall()
-        stale = [r["path"] for r in rows if r["path"] not in keep]
+        rows = conn.execute(
+            "SELECT path, size, mtime FROM photos WHERE folder=?", (folder,)
+        ).fetchall()
+        stale_rows = [r for r in rows if r["path"] not in keep]
+        stale = [r["path"] for r in stale_rows]
         if stale:
             # чистим все производные от пути строки (в т.ч. DINOv2-векторы и
             # ML-ошибки), иначе после быстрого скана оставались бы осиротевшие
@@ -337,6 +355,10 @@ class PhotoRepositoryMixin(CatalogBase):
             conn.executemany("DELETE FROM photos WHERE path=?", [(p,) for p in stale])
             conn.commit()
         conn.close()
+        if stale_rows:
+            self._forget_feature_cache(
+                [(r["path"], r["size"], r["mtime"]) for r in stale_rows]
+            )
 
     def update_photo_meta(self, path: str, width, height, exif_dt, thumb, duration=None):
         conn = self._conn()
@@ -373,10 +395,15 @@ class PhotoRepositoryMixin(CatalogBase):
         path_n = _norm(path)
         conn = self._conn()
         row = conn.execute(
-            "SELECT path, folder, thumb FROM photos WHERE path=?", (path_n,)
+            "SELECT path, folder, thumb, size, mtime FROM photos WHERE path=?", (path_n,)
         ).fetchone()
         thumb = row["thumb"] if row else None
         actual_path = row["path"] if row else path_n
+        feature_entry = (
+            actual_path,
+            row["size"] if row else None,
+            row["mtime"] if row else None,
+        )
         self._delete_photo_dependents(conn, [actual_path, path_n])
         conn.execute("DELETE FROM photos WHERE path=?", (actual_path,))
         if row is not None:
@@ -391,6 +418,7 @@ class PhotoRepositoryMixin(CatalogBase):
             )
         conn.commit()
         conn.close()
+        self._forget_feature_cache([feature_entry])
         return thumb
 
     def remove_photos(self, paths: list[str]) -> list[str]:
@@ -400,14 +428,16 @@ class PhotoRepositoryMixin(CatalogBase):
         norm = [_norm(p) for p in paths]
         conn = self._conn()
         thumbs: list[str] = []
+        feature_entries: list[tuple] = []
         for i in range(0, len(norm), 500):
             chunk = norm[i : i + 500]
             marks = ",".join("?" for _ in chunk)
             for r in conn.execute(
-                f"SELECT folder,thumb FROM photos WHERE path IN ({marks})", chunk
+                f"SELECT path,folder,thumb,size,mtime FROM photos WHERE path IN ({marks})", chunk
             ):
                 if r["thumb"]:
                     thumbs.append(r["thumb"])
+                feature_entries.append((r["path"], r["size"], r["mtime"]))
             self._delete_photo_dependents(conn, chunk)
             conn.executemany("DELETE FROM photos WHERE path=?", [(p,) for p in chunk])
             folders = {os.path.dirname(p) for p in chunk}
@@ -420,6 +450,8 @@ class PhotoRepositoryMixin(CatalogBase):
                 )
         conn.commit()
         conn.close()
+        if feature_entries:
+            self._forget_feature_cache(feature_entries)
         return thumbs
 
     def clear_thumb_references(self, thumbs: list[str], chunk: int = 400) -> int:
@@ -473,6 +505,7 @@ class PhotoRepositoryMixin(CatalogBase):
         if not moves:
             return []
         norm_moves = [(_norm(o), _norm(n)) for o, n in moves]
+        old_meta = self.photo_infos([old for old, _new in norm_moves])
         last_exc: Exception | None = None
         result_thumbs: list[tuple[str, str]] = []
         for attempt in range(3):
@@ -487,6 +520,11 @@ class PhotoRepositoryMixin(CatalogBase):
             # пост-условие: каждая новая строка должна существовать в БД
             missing = self._missing_moved(norm_moves)
             if not missing:
+                entries = []
+                for old, _new in norm_moves:
+                    info = old_meta.get(old) or {}
+                    entries.append((old, info.get("size"), info.get("mtime")))
+                self._forget_feature_cache(entries)
                 return result_thumbs
             last_exc = sqlite3.OperationalError(
                 f"строки каталога не обновились: {len(missing)} из {len(norm_moves)}"

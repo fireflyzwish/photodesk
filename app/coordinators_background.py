@@ -130,6 +130,7 @@ class BackgroundCoordinatorMixin(MixinBase):
             self._task_queue.set_status("duplicates", "cancelled")
         elif key == "ml":
             self._ml_rescan_requested = False
+            self._ml_restart_requested = False
             indexer = getattr(self, "_ml_indexer", None)
             if indexer is not None:
                 indexer.stop()
@@ -454,6 +455,12 @@ class BackgroundCoordinatorMixin(MixinBase):
     def _backup_now(self):
         self._backup_service.backup_now()
         self.statusBar().showMessage(t("backup_started", "Бэкап запущен…"), 3000)
+    def _apply_backup_enabled(self, enabled: bool):
+        """Включить/выключить автоматический бэкап из диалога настроек."""
+        if enabled:
+            self._backup_service.start()
+        else:
+            self._backup_service.pause()
     def _restore_backup(self):
         from PySide6.QtWidgets import QFileDialog
         path, _ = QFileDialog.getOpenFileName(

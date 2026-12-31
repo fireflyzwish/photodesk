@@ -76,9 +76,10 @@ class RootRepositoryMixin(CatalogBase):
             if clash:
                 raise ValueError("папка с таким именем уже есть в каталоге")
 
-            shifted_count = conn.execute(
-                f"SELECT COUNT(*) FROM photos WHERE {cond('path')}", params()
-            ).fetchone()[0]
+            moved_rows = conn.execute(
+                f"SELECT path, size, mtime FROM photos WHERE {cond('path')}", params()
+            ).fetchall()
+            shifted_count = len(moved_rows)
 
             replacements = [
                 ("photos", "path"),
@@ -104,9 +105,13 @@ class RootRepositoryMixin(CatalogBase):
                     extra + params(),
                 )
             conn.commit()
-            return int(shifted_count)
         finally:
             conn.close()
+        if moved_rows:
+            self._forget_feature_cache(
+                [(r["path"], r["size"], r["mtime"]) for r in moved_rows]
+            )
+        return int(shifted_count)
 
     def delete_root_content(self, path: str):
         """Remove catalog rows for a root (files on disk are untouched).
@@ -132,6 +137,9 @@ class RootRepositoryMixin(CatalogBase):
                 "AND substr(path, ? + 1, 1) IN ('/', '\\')))"
             )
             params = (root, len(root), root, len(root))
+        removed_rows = conn.execute(
+            f"SELECT path, size, mtime FROM photos WHERE {cond}", params
+        ).fetchall()
         # Зависимые от пути таблицы не имеют FK на photos — чистим явно,
         # иначе после «Убрать из базы» остаются оценки, semantic/ML-векторы
         # и ошибки индексации, которые «воскресают» при повторном добавлении.
@@ -149,4 +157,8 @@ class RootRepositoryMixin(CatalogBase):
         conn.execute(f"DELETE FROM folder_scan WHERE {cond}", params)
         conn.commit()
         conn.close()
+        if removed_rows:
+            self._forget_feature_cache(
+                [(r["path"], r["size"], r["mtime"]) for r in removed_rows]
+            )
 

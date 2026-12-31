@@ -268,6 +268,43 @@ class MaintenanceMixin(MixinBase):
             QMessageBox.information(self, t("done_short", "Готово"), t("cache_cleared_msg", "Кэш очищен"))
         except Exception as exc:
             QMessageBox.critical(self, t("error", "Ошибка"), t("clear_cache_failed_fmt", "Не удалось очистить кэш: {error}").format(error=exc))
+
+    def _clear_feature_cache(self):
+        """Очистить только кэш ORB-признаков, не затрагивая миниатюры."""
+        reply = QMessageBox.question(
+            self,
+            t("clear_feature_cache_title", "Очистить кэш признаков"),
+            t(
+                "clear_feature_cache_question",
+                "Удалить все файлы кэша ORB-признаков? Они будут пересозданы при необходимости.",
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            from app.features import clear_feature_cache
+
+            removed, freed = clear_feature_cache(self.catalog.features_dir)
+            QMessageBox.information(
+                self,
+                t("done_short", "Готово"),
+                t(
+                    "feature_cache_cleared_fmt",
+                    "Кэш признаков очищен: удалено файлов {count}, освобождено {mb:.1f} МБ",
+                ).format(count=removed, mb=freed / 1024 ** 2),
+            )
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                t("error", "Ошибка"),
+                t(
+                    "clear_feature_cache_failed_fmt",
+                    "Не удалось очистить кэш признаков: {error}",
+                ).format(error=exc),
+            )
+
     def _confirm_regen_video_previews(self) -> bool:
         answer = QMessageBox.question(
             self,  # type: ignore[arg-type]

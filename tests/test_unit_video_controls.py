@@ -119,6 +119,7 @@ def test_video_controls_use_icons_and_mode_buttons(tmp_path):
         for attr in (
             "play_pause_btn", "stop_btn", "repeat_one_btn",
             "repeat_all_btn", "shuffle_btn", "mute_btn",
+            "video_prev_btn", "video_next_btn",
         ):
             btn = getattr(page, attr)
             assert btn.text() == "", f"{attr}: только иконка"
@@ -167,6 +168,36 @@ def test_video_controls_use_icons_and_mode_buttons(tmp_path):
         page.repeat_one_btn.click()
         assert page.repeat_mode == RepeatMode.One
         assert page.shuffle_enabled is True  # режимы развязаны
+    finally:
+        page.close()
+
+
+def test_video_manual_nav_buttons_follow_shuffle(tmp_path):
+    page, _model, photos = _video_page(tmp_path, 3)
+    try:
+        page.repeat_mode = RepeatMode.Off
+        page.shuffle_enabled = True
+        page.open(0)
+        # Явная перемешанная очередь: следующий — 2, а не последовательный 1.
+        page._shuffle_queue = [2, 1]
+        page._shuffle_cycle_started = True
+        page._shuffle_history = []
+        page.video_next_btn.click()
+        assert page._pos == 2
+        # Назад — по истории перемешивания, возвращаемся на 0.
+        page.video_prev_btn.click()
+        assert page._pos == 0
+        # История пуста — всё равно переход в случайный другой файл.
+        page.video_prev_btn.click()
+        assert page._pos in (1, 2)
+
+        # Без shuffle кнопки ходят последовательно, как и раньше.
+        page.shuffle_enabled = False
+        page.open(0)
+        page.video_next_btn.click()
+        assert page._pos == 1
+        page.video_prev_btn.click()
+        assert page._pos == 0
     finally:
         page.close()
 

@@ -286,10 +286,12 @@ class PhotoPage(QWidget):
         self._suppress_angle = False
         self._strip_positions: list[int] = []
         self._pending_reset_pos: int | None = None
+        self._pending_shuffle_load = False
         # Состояние воспроизведения: режим повтора и перемешивание независимы.
         self._repeat_mode = RepeatMode.Off
         self._shuffle_enabled = False
         self._shuffle_queue: list[int] = []
+        self._shuffle_history: list[int] = []
         self._shuffle_cycle_started = False
         self._video_muted = True
         self._video_volume = 80
@@ -673,6 +675,21 @@ class PhotoPage(QWidget):
         self.stop_btn.clicked.connect(self._on_stop_clicked)
         self.stop_btn.setToolTip(t("video_stop", "Стоп"))
 
+        # Ручной переход к соседнему файлу прямо из панели видео.
+        self.video_prev_btn = QPushButton()
+        self.video_prev_btn.setObjectName("videoPrevBtn")
+        self.video_prev_btn.setFixedSize(40, 36)
+        self.video_prev_btn.setIconSize(icon_size(18))
+        self.video_prev_btn.setToolTip(t("video_prev_file", "Предыдущий файл"))
+        self.video_prev_btn.clicked.connect(lambda: self.navigate(-1))
+
+        self.video_next_btn = QPushButton()
+        self.video_next_btn.setObjectName("videoNextBtn")
+        self.video_next_btn.setFixedSize(40, 36)
+        self.video_next_btn.setIconSize(icon_size(18))
+        self.video_next_btn.setToolTip(t("video_next_file", "Следующий файл"))
+        self.video_next_btn.clicked.connect(lambda: self.navigate(1))
+
         self.repeat_one_btn = self._make_video_mode_button(
             "videoRepeatOneBtn", "repeat-one",
             "video_repeat_one_tip", "Повторять один файл",
@@ -698,9 +715,9 @@ class PhotoPage(QWidget):
         self.mute_btn.toggled.connect(self._on_mute_toggled)
 
         for btn in (
-            self.play_pause_btn, self.stop_btn,
-            self.repeat_one_btn, self.repeat_all_btn, self.shuffle_btn,
-            self.mute_btn,
+            self.play_pause_btn, self.video_prev_btn, self.stop_btn,
+            self.video_next_btn, self.repeat_one_btn,
+            self.repeat_all_btn, self.shuffle_btn, self.mute_btn,
         ):
             ctrl_row.addWidget(btn)
 
@@ -852,12 +869,29 @@ class PhotoPage(QWidget):
         wrap = self._repeat_mode == RepeatMode.All and count > 1
         prev_enabled = self._pos > 0 or wrap
         next_enabled = (0 <= self._pos < count - 1) or wrap
-        if (self.prev_btn.isEnabled() == prev_enabled
-                and self.next_btn.isEnabled() == next_enabled):
-            return
-        self.prev_btn.setEnabled(prev_enabled)
-        self.next_btn.setEnabled(next_enabled)
-        self._apply_nav_style()
+        if self._shuffle_enabled and count > 1:
+            # В перемешивании порядок задаёт очередь, а не номер позиции:
+            # назад есть куда идти всегда (история/случайный выбор), вперёд —
+            # пока в очереди есть невыбранные (или RepeatAll запустит новый круг).
+            prev_enabled = True
+            next_enabled = (
+                not self._shuffle_cycle_started
+                or bool(self._shuffle_queue)
+                or self._repeat_mode == RepeatMode.All
+            )
+        buttons = (
+            (self.prev_btn, prev_enabled),
+            (self.next_btn, next_enabled),
+            (getattr(self, "video_prev_btn", None), prev_enabled),
+            (getattr(self, "video_next_btn", None), next_enabled),
+        )
+        changed = False
+        for btn, enabled in buttons:
+            if btn is not None and btn.isEnabled() != enabled:
+                btn.setEnabled(enabled)
+                changed = True
+        if changed:
+            self._apply_nav_style()
 
     def applyTheme(self):
         """Перечитать палитру темы (фон просмотрщика и иконки стрелок)."""
@@ -950,12 +984,47 @@ class PhotoPage(QWidget):
         """Ручной переход к соседнему файлу в текущем плейлисте.
 
         В RepeatAll список замкнут по кругу; остальные режимы не ломаются.
+        При включённом Shuffle ручной переход идёт по перемешанной очереди
+        (вперёд — следующая случайная позиция, назад — история переходов),
+        а не по порядку номеров.
         """
         self._pending_reset_pos = None
+        self._pending_shuffle_load = False
         count = self._playlist_count()
         if count <= 0 or self._pos < 0:
             return
         cur = self._pos
+        if self._shuffle_enabled and count > 1:
+            if delta > 0:
+                new_pos = self._next_shuffle_position(count)
+                if new_pos is None:
+                    self._update_nav_buttons()
+                    return
+                if new_pos == cur:
+                    return
+                if not self._ensure_loaded(new_pos):
+                    if self.model.canFetchMore():
+                        self._pending_reset_pos = new_pos
+                        self._pending_shuffle_load = True
+                        self.model.fetchMore()
+                    return
+                self._remember_shuffle_position(cur)
+                self._load(new_pos, from_auto=True)
+                return
+            new_pos = self._prev_shuffle_position(count)
+            if new_pos is None:
+                self._update_nav_buttons()
+                return
+            if new_pos == cur:
+                return
+            if not self._ensure_loaded(new_pos):
+                if self.model.canFetchMore():
+                    self._pending_reset_pos = new_pos
+                    self._pending_shuffle_load = True
+                    self.model.fetchMore()
+                return
+            self._load(new_pos, from_auto=True)
+            return
         new_pos = cur + delta
         if self._repeat_mode == RepeatMode.All and count > 1:
             new_pos %= count
@@ -1210,6 +1279,11 @@ class PhotoPage(QWidget):
         )
         self.stop_btn.setIcon(video_icon("stop", icon_color))
         self.stop_btn.setToolTip(t("video_stop", "Стоп"))
+        if hasattr(self, "video_prev_btn"):
+            self.video_prev_btn.setIcon(video_icon("prev", icon_color))
+            self.video_prev_btn.setToolTip(t("video_prev_file", "Предыдущий файл"))
+            self.video_next_btn.setIcon(video_icon("next", icon_color))
+            self.video_next_btn.setToolTip(t("video_next_file", "Следующий файл"))
         self.mute_btn.setIcon(
             video_icon("mute" if muted else "volume", pal["accent"] if muted else icon_color)
         )
@@ -1229,7 +1303,10 @@ class PhotoPage(QWidget):
         if not hasattr(self, "play_pause_btn"):
             return
         base_style = _video_button_style()
-        for btn in (self.play_pause_btn, self.stop_btn, self.mute_btn):
+        for btn in (
+            self.play_pause_btn, self.stop_btn, self.mute_btn,
+            self.video_prev_btn, self.video_next_btn,
+        ):
             btn.setStyleSheet(base_style)
         for btn in (self.repeat_one_btn, self.repeat_all_btn, self.shuffle_btn):
             btn.setStyleSheet(_video_button_style(active=btn.isChecked(), mode=True))
@@ -1258,7 +1335,24 @@ class PhotoPage(QWidget):
     # -------------------------------------------------- перемешивание
     def _reset_shuffle_cycle(self) -> None:
         self._shuffle_queue = []
+        self._shuffle_history = []
         self._shuffle_cycle_started = False
+
+    def _remember_shuffle_position(self, pos: int) -> None:
+        """Запомнить позицию для ручного «назад» в режиме перемешивания."""
+        if pos >= 0 and (not self._shuffle_history or self._shuffle_history[-1] != pos):
+            self._shuffle_history.append(pos)
+
+    def _prev_shuffle_position(self, count: int) -> int | None:
+        """Куда перейти назад при Shuffle: по истории, иначе случайно."""
+        while self._shuffle_history:
+            prev = self._shuffle_history.pop()
+            if 0 <= prev < count and prev != self._pos:
+                return prev
+        if count <= 1:
+            return 0 if self._repeat_mode == RepeatMode.All else None
+        candidates = [i for i in range(count) if i != self._pos]
+        return random.choice(candidates) if candidates else None
 
     def _start_shuffle_cycle(self, count: int) -> None:
         candidates = [i for i in range(count) if i != self._pos]
@@ -1385,9 +1479,12 @@ class PhotoPage(QWidget):
             elif next_pos == self._pos:
                 self._restart_current_video()
             elif self._ensure_loaded(next_pos):
+                if self._shuffle_enabled:
+                    self._remember_shuffle_position(self._pos)
                 self._load(next_pos, from_auto=True)
             elif self.model.canFetchMore():
                 self._pending_reset_pos = next_pos
+                self._pending_shuffle_load = self._shuffle_enabled
                 self.model.fetchMore()
             else:
                 self._on_natural_end()
@@ -1947,7 +2044,11 @@ class PhotoPage(QWidget):
         if target < self.model.photoCount():
             self._pending_reset_pos = None
             if self._ensure_loaded(target):
-                self._load(target)
+                self._load(
+                    target,
+                    from_auto=bool(getattr(self, "_pending_shuffle_load", False)),
+                )
+                self._pending_shuffle_load = False
                 self._sync_strip()
             return
         if self.model.canFetchMore():

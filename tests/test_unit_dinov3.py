@@ -182,6 +182,61 @@ def test_settings_offer_and_save_dinov3(tmp_path, monkeypatch):
         win.close()
 
 
+def test_switching_model_stops_running_other_model_and_starts_new(tmp_path, monkeypatch):
+    from app.main_window import MainWindow
+
+    win = MainWindow(tmp_path / "data")
+    try:
+        monkeypatch.setattr(ml, "is_available", lambda *a, **k: True)
+        monkeypatch.setattr(ml, "is_readable", lambda *a, **k: True)
+        win.settings.setValue("ml/enabled", True)
+        win.settings.setValue("ml/model_space", ml.DINOV3.space)
+
+        class FakeIndexer:
+            model_space = ml.DINOV2.space
+            running = True
+
+            def __init__(self):
+                self.stops = 0
+                self.starts = 0
+
+            def stop(self):
+                self.stops += 1
+
+            def stop_and_wait(self, timeout=10.0):
+                return True
+
+            def set_model_space(self, space):
+                self.model_space = space
+
+            def start(self):
+                self.starts += 1
+                self.running = True
+
+        fake = FakeIndexer()
+        original = win._ml_indexer
+        win._ml_indexer = fake
+        win._ml_active = True
+
+        try:
+            win._apply_ml_model_space(ml.DINOV3.space)
+            assert fake.stops == 1, "старая индексация DINOv2 должна быть отменена"
+            assert fake.starts == 0
+            assert win._ml_restart_requested is True
+
+            # Поток DINOv2 завершился по отмене — должен стартовать уже DINOv3.
+            fake.running = False
+            win._on_ml_finished(True)
+            assert fake.starts == 1
+            assert fake.model_space == ml.DINOV3.space
+            assert win._ml_active is True
+        finally:
+            win._ml_indexer = original
+            win._ml_active = False
+    finally:
+        win.close()
+
+
 def test_rebuild_ml_index_only_clears_selected_dino_space(tmp_path, monkeypatch):
     from app.main_window import MainWindow
 

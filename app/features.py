@@ -166,14 +166,16 @@ def prune_feature_cache(
     if not os.path.isdir(cache_dir):
         return (0, 0)
     entries: list[tuple[float, int, str]] = []
-    for entry in os.scandir(cache_dir):
-        try:
-            if not entry.is_file() or not entry.name.endswith(".npz"):
+    for dirpath, _dirnames, filenames in os.walk(cache_dir):
+        for name in filenames:
+            if not name.endswith(".npz"):
                 continue
-            st = entry.stat()
-            entries.append((st.st_mtime, st.st_size, entry.path))
-        except OSError:
-            continue
+            path = os.path.join(dirpath, name)
+            try:
+                st = os.stat(path)
+                entries.append((st.st_mtime, st.st_size, path))
+            except OSError:
+                continue
 
     entries.sort(key=lambda item: item[0])
     total = sum(size for _mtime, size, _path in entries)
@@ -190,9 +192,170 @@ def prune_feature_cache(
         removed += 1
         freed += size
     if removed:
+        _remove_empty_shards(cache_dir)
         logger.info(
             "Кэш признаков: удалено %d файлов (%.2f ГБ), осталось %.2f ГБ",
             removed, freed / 1024 ** 3, total / 1024 ** 3,
+        )
+    return (removed, freed)
+
+
+def _remove_empty_shards(cache_dir: str) -> None:
+    """Удалить пустые подпапки шардов (корень кэша не трогаем)."""
+    try:
+        with os.scandir(cache_dir) as it:
+            shard_dirs = [e.path for e in it if e.is_dir(follow_symlinks=False)]
+    except OSError:
+        return
+    for shard in shard_dirs:
+        try:
+            if not os.listdir(shard):
+                os.rmdir(shard)
+        except OSError:
+            pass
+
+
+def _legacy_cache_name(path: str, size: int, mtime: int) -> str:
+    """Старое имя файла кэша (sha1 от version|path|size|mtime)."""
+    key = f"{_CACHE_VERSION}|{os.path.normcase(path)}|{int(size)}|{int(mtime)}"
+    return hashlib.sha1(key.encode("utf-8")).hexdigest() + ".npz"
+
+
+def _path_cache_hash(path: str) -> str:
+    """Хеш пути: общий префикс всех версий признаков одного файла."""
+    key = f"{_CACHE_VERSION}|{os.path.normcase(path)}"
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()
+
+
+def feature_cache_file(cache_dir: str, path: str, size: int, mtime: int) -> str:
+    """Текущее имя файла кэша для (path, size, mtime).
+
+    Формат ``<шард>/<hash_пути>_<hash_версии>.npz`` позволяет удалять все
+    версии признаков одного пути по общему префиксу, не сканируя весь кэш:
+    при удалении/перемещении фото читается только один шард (256 подпапок).
+    """
+    path_hash = _path_cache_hash(path)
+    version = hashlib.sha1(f"{int(size)}|{int(mtime)}".encode()).hexdigest()[:16]
+    return os.path.join(cache_dir, path_hash[:2], f"{path_hash}_{version}.npz")
+
+
+def _parse_feature_entries(entries):
+    for raw in entries or []:
+        if isinstance(raw, dict):
+            path = raw.get("path")
+            size = raw.get("size")
+            mtime = raw.get("mtime")
+        elif isinstance(raw, (tuple, list)):
+            if len(raw) >= 3:
+                path, size, mtime = raw[0], raw[1], raw[2]
+            elif len(raw) == 2:
+                path, size, mtime = raw[0], raw[1], None
+            elif len(raw) == 1:
+                path, size, mtime = raw[0], None, None
+            else:
+                continue
+        else:
+            path, size, mtime = raw, None, None
+        if not path:
+            continue
+        yield str(path), (int(size) if size is not None else None), (
+            int(mtime) if mtime is not None else None
+        )
+
+
+def remove_feature_cache_for_path(
+    cache_dir: str, path: str, size: int | None = None, mtime: int | None = None
+) -> tuple[int, int]:
+    """Удалить все признаки одного пути (включая старые версии). → (файлов, байт)."""
+    return remove_feature_cache_entries(cache_dir, [(path, size, mtime)])
+
+
+def remove_feature_cache_entries(cache_dir: str, entries) -> tuple[int, int]:
+    """Удалить кэш признаков для набора удалённых/перемещённых фото.
+
+    Новые файлы удаляются по префиксу хеша пути (все версии файла), а для
+    старых кэшей дополнительно проверяется legacy-имя по size/mtime.
+    """
+    if not cache_dir or not entries or not os.path.isdir(cache_dir):
+        return (0, 0)
+    prefixes: set[str] = set()
+    legacy_names: set[str] = set()
+    for path, size, mtime in _parse_feature_entries(entries):
+        prefixes.add(_path_cache_hash(path))
+        if size is not None and mtime is not None:
+            legacy_names.add(_legacy_cache_name(path, size, mtime))
+    if not prefixes and not legacy_names:
+        return (0, 0)
+
+    candidates: list[str] = []
+    # Шардированные новые файлы: один scandir на каждый затронутый шард.
+    for shard in sorted({prefix[:2] for prefix in prefixes}):
+        shard_dir = os.path.join(cache_dir, shard)
+        if not os.path.isdir(shard_dir):
+            continue
+        try:
+            with os.scandir(shard_dir) as it:
+                for entry in it:
+                    if not entry.is_file() or not entry.name.endswith(".npz"):
+                        continue
+                    head, _, _rest = entry.name.partition("_")
+                    if head in prefixes:
+                        candidates.append(entry.path)
+        except OSError:
+            continue
+    # Старый плоский формат: имя вычисляется напрямую, скан не нужен.
+    for name in legacy_names:
+        fn = os.path.join(cache_dir, name)
+        if os.path.isfile(fn):
+            candidates.append(fn)
+
+    removed = freed = 0
+    for fn in candidates:
+        try:
+            size = os.path.getsize(fn)
+            os.remove(fn)
+        except OSError:
+            continue
+        removed += 1
+        freed += size
+    if removed:
+        _remove_empty_shards(cache_dir)
+        logger.info(
+            "Кэш признаков: удалено %d файлов (%.1f МБ) для %d путей",
+            removed, freed / 1024 ** 2, len(prefixes),
+        )
+    return (removed, freed)
+
+
+def clear_feature_cache(cache_dir: str) -> tuple[int, int]:
+    """Полностью очистить кэш ORB-признаков. → (файлов, байт).
+
+    Удаляются только файлы кэша (``*.npz`` и недописанные ``*.tmp``);
+    посторонние файлы в каталоге не трогаем.
+    """
+    if not cache_dir or not os.path.isdir(cache_dir):
+        return (0, 0)
+    removed = freed = 0
+    for dirpath, _dirnames, filenames in os.walk(cache_dir):
+        for name in filenames:
+            is_cache = name.endswith(".npz") or (
+                ".npz." in name and name.endswith(".tmp")
+            )
+            if not is_cache:
+                continue
+            path = os.path.join(dirpath, name)
+            try:
+                size = os.path.getsize(path)
+                os.remove(path)
+            except OSError:
+                continue
+            removed += 1
+            freed += size
+    if removed:
+        _remove_empty_shards(cache_dir)
+        logger.info(
+            "Кэш признаков очищен: удалено %d файлов (%.2f ГБ)",
+            removed, freed / 1024 ** 3,
         )
     return (removed, freed)
 
@@ -212,14 +375,18 @@ class FeatureStore:
         self._lock = threading.RLock()
 
     def _file_for(self, path: str, size: int, mtime: int) -> str:
-        key = f"{_CACHE_VERSION}|{os.path.normcase(path)}|{size}|{mtime}"
-        return os.path.join(
-            self.cache_dir, hashlib.sha1(key.encode("utf-8")).hexdigest() + ".npz"
-        )
+        return feature_cache_file(self.cache_dir, path, size, mtime)
 
     def prepare(self, path: str, size: int, mtime: int, force: bool = False) -> bool:
         """Гарантирует наличие признаков на диске; True, если фото пригодно."""
         fn = self._file_for(path, size, mtime)
+        if not force and not os.path.exists(fn):
+            # Совместимость с кэшем старого формата имени.
+            legacy = os.path.join(
+                self.cache_dir, _legacy_cache_name(path, size, mtime)
+            )
+            if os.path.exists(legacy):
+                fn = legacy
         with self._lock:
             self._files[path] = fn
         if not force and os.path.exists(fn):
@@ -243,6 +410,7 @@ class FeatureStore:
         # приводил бы к повреждённому npz
         tmp = f"{fn}.{os.getpid()}.{threading.get_ident()}.tmp"
         try:
+            os.makedirs(os.path.dirname(fn), exist_ok=True)
             with open(tmp, "wb") as f:
                 np.savez(f, pts=pts, des=des, hist=hist)
             os.replace(tmp, fn)
@@ -281,6 +449,22 @@ class FeatureStore:
             return None
         self._remember(path, value)
         return value
+
+    def remove(self, path: str, size: int | None = None, mtime: int | None = None) -> tuple[int, int]:
+        """Забыть признаки пути и сразу удалить его файлы кэша с диска."""
+        with self._lock:
+            self.hists.pop(path, None)
+            self._files.pop(path, None)
+            self._lru.pop(path, None)
+        return remove_feature_cache_for_path(self.cache_dir, path, size, mtime)
+
+    def clear(self) -> tuple[int, int]:
+        """Очистить кэш признаков полностью (диск + память)."""
+        with self._lock:
+            self.hists.clear()
+            self._files.clear()
+            self._lru.clear()
+        return clear_feature_cache(self.cache_dir)
 
     # --- отбор кандидатов -----------------------------------------------
     def candidate_pairs(

@@ -70,6 +70,12 @@
   "database": "База данных",
   "clear_cache": "Очистить кэш",
   "clear_cache_tip": "Удалить все файлы кэша миниатюр",
+  "clear_feature_cache": "Очистить кэш признаков",
+  "clear_feature_cache_tip": "Удалить файлы кэша ORB-признаков (пересоздаются при поиске дубликатов)",
+  "clear_feature_cache_title": "Очистить кэш признаков",
+  "clear_feature_cache_question": "Удалить все файлы кэша ORB-признаков? Они будут пересозданы при необходимости.",
+  "feature_cache_cleared_fmt": "Кэш признаков очищен: удалено файлов {count}, освобождено {mb:.1f} МБ",
+  "clear_feature_cache_failed_fmt": "Не удалось очистить кэш признаков: {error}",
   "cache_what": "Что кэшировать",
   "cache_video_preview": "Кэшировать превью видео",
   "cache_image_preview": "Кэшировать превью изображений",
@@ -396,5 +402,9 @@
   "video_unmute": "Включить звук",
   "video_repeat_one_tip": "Повторять один файл",
   "video_repeat_all_tip": "Повторять плейлист по кругу",
-  "video_shuffle_tip": "В случайном порядке"
+  "video_shuffle_tip": "В случайном порядке",
+  "video_prev_file": "Предыдущий файл",
+  "video_next_file": "Следующий файл",
+  "backup_enabled": "Бэкап",
+  "tip_backup_enabled": "Автоматически создавать резервные копии catalog.db и similarity.db раз в сутки. Ручной бэкап из меню работает всегда."
 }
