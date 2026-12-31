@@ -103,6 +103,9 @@ _SIM_TABLES = (
 _SIM_MIGRATE_BATCH = 10_000
 # Версия схемы similarity.db (хранится в её собственном PRAGMA user_version).
 _SIM_SCHEMA_VERSION = 2
+# Ограничение размера WAL после checkpoint/truncate: без него WAL в WAL-режиме
+# способен разрастись до гигабайтов (SQLite переиспользует файл, но не уменьшает).
+WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024
 
 
 class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositoryMixin, FolderRepositoryMixin, RootRepositoryMixin, TagRepositoryMixin, RatingRepositoryMixin, MlErrorRepositoryMixin, SemanticRepositoryMixin, EmbeddingRepositoryMixin):
@@ -147,7 +150,6 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
                     thumb TEXT,
                     duration INTEGER
                 );
-                CREATE INDEX IF NOT EXISTS idx_photos_folder ON photos(folder);
                 CREATE INDEX IF NOT EXISTS idx_photos_size ON photos(size);
                 CREATE INDEX IF NOT EXISTS idx_photos_name ON photos(name COLLATE NOCASE);
                 CREATE INDEX IF NOT EXISTS idx_photos_mtime ON photos(mtime);
@@ -218,6 +220,7 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
         try:
             conn.execute("PRAGMA busy_timeout=5000")
             conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute(f"PRAGMA journal_size_limit={WAL_SIZE_LIMIT_BYTES}")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS file_hashes(
@@ -461,6 +464,7 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute(f"PRAGMA journal_size_limit={WAL_SIZE_LIMIT_BYTES}")
         # каскады photo_tags (переименование/удаление строк photos):
         # без этого PRAGMA FK — «декоративные», ON DELETE CASCADE не сработает
         conn.execute("PRAGMA foreign_keys=ON")
@@ -468,6 +472,7 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
         # обращается к её таблицам через префикс sim. (кросс-БД JOIN и
         # подзапросы работают в пределах одного соединения).
         conn.execute(f"ATTACH DATABASE ? AS {SIM_SCHEMA}", (self.similarity_path,))
+        conn.execute(f"PRAGMA sim.journal_size_limit={WAL_SIZE_LIMIT_BYTES}")
         pool = getattr(_tls, "open", None)
         if pool is not None:
             pool.append(conn)
@@ -690,6 +695,8 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
                     "WHERE size=0"
                 ),
             )),
+            Migration(16, "drop_folder_index",
+                      lambda c: c.execute("DROP INDEX IF EXISTS idx_photos_folder")),
         ]
 
     @staticmethod
@@ -734,6 +741,13 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
         with _db_lock:
             if cancelled():
                 return False
+            # Сжать старые float32-эмбеддинги в float16 и подчистить таблицу
+            # ошибок ML до checkpoint: VACUUM сразу вернёт место на диск.
+            try:
+                self.compact_embeddings(batch_size=5000, cancel=cancel)
+                self.prune_ml_errors()
+            except Exception:
+                logger.warning("оптимизация: компакция эмбеддингов не удалась", exc_info=True)
             stage("checkpoint")
             conn = self._conn()
             try:
@@ -775,7 +789,50 @@ class Catalog(PhotoRepositoryMixin, DuplicateCacheRepositoryMixin, HashRepositor
         self._needs_vacuum = False
         self._vacuum_flag.unlink(missing_ok=True)
         self.populate_fts()
+        self.optimize_stats()
         return True
+
+    def wal_checkpoint(self, truncate: bool = True) -> bool:
+        """Слить WAL в основной файл (TRUNCATE дополнительно обрезает файл).
+
+        Возвращает True, если обе БД (catalog + similarity) зачекпоинтились
+        без busy. Не бросает исключений и не берёт общий _db_lock: отдельное
+        соединение с busy_timeout=0 не блокирует UI, а при занятой БД сразу
+        возвращает False (повторим позже).
+        """
+        mode = "TRUNCATE" if truncate else "PASSIVE"
+        try:
+            conn = sqlite3.connect(self.db_path, timeout=0.0)
+        except sqlite3.Error:
+            logger.debug("wal_checkpoint: не удалось открыть БД", exc_info=True)
+            return False
+        try:
+            conn.execute("PRAGMA busy_timeout=0")
+            conn.execute(f"ATTACH DATABASE ? AS {SIM_SCHEMA}", (self.similarity_path,))
+            res = []
+            for db in ("main", "sim"):
+                row = conn.execute(f"PRAGMA {db}.wal_checkpoint({mode})").fetchone()
+                res.append(row)
+            conn.commit()
+            return all(not (r and int(r[0])) for r in res)
+        except sqlite3.Error:
+            logger.debug("wal_checkpoint не удался", exc_info=True)
+            return False
+        finally:
+            conn.close()
+
+    def optimize_stats(self) -> None:
+        """Обновить статистику планировщика SQLite (PRAGMA optimize)."""
+        conn = self._conn()
+        try:
+            for db in ("main", "sim"):
+                try:
+                    conn.execute(f"PRAGMA {db}.optimize")
+                except sqlite3.Error:
+                    logger.debug("PRAGMA %s.optimize failed", db, exc_info=True)
+            conn.commit()
+        finally:
+            conn.close()
 
 
 # читающие методы: идут без общего замка (см. _guard)
@@ -794,7 +851,7 @@ def _apply_guards(cls):
     """Обернуть методы Catalog в _guard (кроме генераторов и служебных)."""
     skip = {
         "_conn", "_migrate", "_migrations", "_ensure_similarity_schema", "_migrate_similarity",
-        "populate_fts", "optimize",
+        "populate_fts", "optimize", "wal_checkpoint", "optimize_stats",
     }
     for name, fn in list(vars(cls).items()):
         if name in skip or (name.startswith("__") and name != "__init__"):

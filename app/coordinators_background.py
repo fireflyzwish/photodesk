@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -373,6 +374,7 @@ class BackgroundCoordinatorMixin(MixinBase):
                 request_ml = getattr(self, "_request_ml_index_update", None)
                 if callable(request_ml):
                     request_ml()
+            self._schedule_wal_checkpoint()
     def _on_photos_scanned(self, root: str, photos: list):
         count = len(photos or [])
         self._task_queue.update_task("scan", count, 0, t("scanning_photos_fmt", "Сканирование: {root} · фото: {count}").format(root=root, count=count))
@@ -419,6 +421,7 @@ class BackgroundCoordinatorMixin(MixinBase):
             self._task_queue.set_status("hash", "completed")
             self._task_queue.remove_task("hash")
             self._last_hash_done = time.strftime("%Y-%m-%d %H:%M")
+            self._schedule_wal_checkpoint()
         elif state == "error":
             self._task_queue.set_status("hash", "failed")
             self._task_queue.remove_task("hash")
@@ -461,6 +464,44 @@ class BackgroundCoordinatorMixin(MixinBase):
             self._backup_service.start()
         else:
             self._backup_service.pause()
+
+    def _schedule_wal_checkpoint(self, delay_ms: int = 3000):
+        """Отложенный фоновый checkpoint, чтобы не мешать обновлению UI после скана."""
+        if getattr(self, "_closing", False):
+            return
+        now = time.monotonic()
+        last = getattr(self, "_wal_last_request", 0.0)
+        if now - last < 5.0:
+            return
+        self._wal_last_request = now
+        QTimer.singleShot(delay_ms, self._wal_checkpoint_background)
+
+    def _wal_checkpoint_background(self):
+        """Слить и обрезать WAL в фоне после сканов/индексации или по таймеру.
+
+        Не блокирует UI; одновременные запуски не плодятся, а поток остаётся
+        в _maintenance_threads, чтобы closeEvent его дождался.
+        """
+        if getattr(self, "_closing", False):
+            return
+        prev = getattr(self, "_wal_checkpoint_thread", None)
+        if prev is not None and prev.is_alive():
+            return
+
+        def run():
+            try:
+                ok = self.catalog.wal_checkpoint(truncate=True)
+                if not ok:
+                    logger.debug("WAL checkpoint: база занята, повторим позже")
+            except Exception:
+                logger.debug("WAL checkpoint failed", exc_info=True)
+
+        th = threading.Thread(target=run, name="wal-checkpoint", daemon=True)
+        self._wal_checkpoint_thread = th
+        threads = getattr(self, "_maintenance_threads", None)
+        if threads is not None:
+            threads.append(th)
+        th.start()
     def _restore_backup(self):
         from PySide6.QtWidgets import QFileDialog
         path, _ = QFileDialog.getOpenFileName(

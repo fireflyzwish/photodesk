@@ -79,3 +79,33 @@ class MlErrorRepositoryMixin:
             return int(row["n"]) if row is not None else 0
         finally:
             conn.close()
+
+    def prune_ml_errors(self, keep: int = 5000, max_age_days: int | None = None) -> int:
+        """Подчистить таблицу ошибок ML: оставить ``keep`` самых свежих записей.
+
+        ``max_age_days`` дополнительно удаляет записи старше указанного числа
+        дней (по updated_at). Возвращает число удалённых строк.
+        """
+        conn = self._conn()
+        try:
+            removed = 0
+            if max_age_days is not None and max_age_days > 0:
+                cutoff = int(time.time()) - int(max_age_days) * 86400
+                cur = conn.execute(
+                    "DELETE FROM ml_errors WHERE updated_at < ?", (cutoff,)
+                )
+                removed += max(cur.rowcount, 0)
+            if keep <= 0:
+                cur = conn.execute("DELETE FROM ml_errors")
+                removed += max(cur.rowcount, 0)
+            else:
+                cur = conn.execute(
+                    "DELETE FROM ml_errors WHERE path NOT IN ("
+                    " SELECT path FROM ml_errors ORDER BY updated_at DESC, path LIMIT ?)",
+                    (int(keep),),
+                )
+                removed += max(cur.rowcount, 0)
+            conn.commit()
+            return removed
+        finally:
+            conn.close()

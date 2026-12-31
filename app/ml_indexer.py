@@ -193,6 +193,10 @@ class MlIndexer(QObject):
                 # чанками: список может содержать десятки тысяч путей
                 for start in range(0, len(non_images), 500):
                     self.catalog.clear_ml_errors(non_images[start:start + 500])
+            try:
+                self.catalog.prune_ml_errors()
+            except Exception:
+                logger.debug("не удалось подчистить таблицу ml_errors", exc_info=True)
             logger.info(
                 "ML-индексация (%s) завершена за %.1f с: %d новых, %d готово, %d ошибок",
                 spec.display_name, time.monotonic() - started,

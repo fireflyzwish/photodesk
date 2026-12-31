@@ -175,6 +175,9 @@ class MLCoordinatorMixin(MixinBase):
         self._task_queue.remove_task("ml")
         state = "cancelled" if cancelled else "completed"
         self._task_queue.set_status("ml", state)
+        wal_cb = getattr(self, "_schedule_wal_checkpoint", None)
+        if callable(wal_cb):
+            wal_cb()
         # Скан мог завершиться, пока индексатор был занят: доиндексируем новые
         # строки отдельным проходом (MlIndexer сам пропустит уже готовые).
         if (

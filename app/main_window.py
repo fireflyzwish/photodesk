@@ -290,6 +290,12 @@ class MainWindow(
         self._auto_opt_timer.setInterval(6 * 3600 * 1000)
         self._auto_opt_timer.timeout.connect(self._maybe_auto_optimize)
         self._auto_opt_timer.start()
+        # Периодически сливать/обрезать WAL: после долгих сканов и ML-индексации
+        # он иначе разрастается до гигабайтов (см. journal_size_limit в Catalog).
+        self._wal_timer = QTimer(self)
+        self._wal_timer.setInterval(30 * 60 * 1000)
+        self._wal_timer.timeout.connect(self._wal_checkpoint_background)
+        self._wal_timer.start()
         QTimer.singleShot(30_000, self._maybe_auto_optimize)
         QTimer.singleShot(20_000, self._cleanup_orphan_thumbs_background)
         QTimer.singleShot(90_000, self._cleanup_features_background)
@@ -421,11 +427,15 @@ class MainWindow(
         for thread in list(self._maintenance_threads):
             if thread is not None and thread.is_alive():
                 thread.join(5.0)
-                if t.is_alive():
+                if thread.is_alive():
                     logger.warning(
                         t('ui_9e9e8b475907', "фоновый поток %s не завершился за 5 с — оставляю демоном"),
-                        t.name,
+                        getattr(thread, "name", "?"),
                     )
+        try:
+            self.catalog.optimize_stats()
+        except Exception:
+            logger.debug("PRAGMA optimize on close failed", exc_info=True)
         super().closeEvent(event)
 
 

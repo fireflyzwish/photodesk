@@ -1,4 +1,4 @@
-"""Тест миграции старой БД (v7) → текущая (v15)."""
+"""Тест миграции старой БД (v7) → текущая (v16)."""
 
 import sqlite3
 from pathlib import Path
@@ -6,7 +6,7 @@ from pathlib import Path
 from app.catalog import Catalog
 
 
-def test_migration_v7_to_v15(tmp_path: Path):
+def test_migration_v7_to_v16(tmp_path: Path):
     db = tmp_path / "old.db"
     sim = tmp_path / "similarity" / "old_similarity.db"
     sim.parent.mkdir(parents=True, exist_ok=True)
@@ -51,7 +51,7 @@ def test_migration_v7_to_v15(tmp_path: Path):
         ver = conn.execute("PRAGMA user_version").fetchone()[0]
     finally:
         conn.close()
-    assert ver == 15, f"expected 15, got {ver}"
+    assert ver == 16, f"expected 16, got {ver}"
 
     # Проверяем колонку color в tags (миграция 13)
     conn = sqlite3.connect(str(db))
@@ -97,8 +97,8 @@ def test_migrations_are_recorded_per_version(tmp_path: Path):
             )
         ]
         # миграция 10 (legacy clip_embedding) удалена вместе с CLIP/SigLIP-полем
-        assert versions == [2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15]
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
+        assert versions == [2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16]
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
     finally:
         conn.close()
 
