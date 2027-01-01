@@ -180,6 +180,10 @@ QLabel#panelTitle {
     font-size: 12px;
     font-weight: bold;
 }
+QWidget#panelHeader {
+    background: $panel_bg;
+    border-bottom: 1px solid $border;
+}
 QPushButton#panelCollapseBtn, QPushButton#panelRailBtn {
     background: $btn_bg;
     color: $text;

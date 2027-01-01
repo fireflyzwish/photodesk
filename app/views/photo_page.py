@@ -368,8 +368,10 @@ class PhotoPage(QWidget):
         panel_l.setContentsMargins(12, 12, 12, 12)
         panel_l.setSpacing(8)
 
-        tools_head = QHBoxLayout()
-        tools_head.setContentsMargins(0, 0, 0, 0)
+        self.left_header = QWidget()
+        self.left_header.setObjectName("panelHeader")
+        tools_head = QHBoxLayout(self.left_header)
+        tools_head.setContentsMargins(12, 8, 8, 4)
         tools_head.setSpacing(6)
         tools_title = QLabel(t('ui_29f74d4302a6', "Редактирование"))
         tools_title.setObjectName("panelTitle")
@@ -382,7 +384,6 @@ class PhotoPage(QWidget):
         self.hide_left_btn.setToolTip(t("hide_edit_panel", "Скрыть панель редактирования"))
         self.hide_left_btn.clicked.connect(lambda: self._set_panel_collapsed(0, True))
         tools_head.addWidget(self.hide_left_btn)
-        panel_l.addLayout(tools_head)
 
         # --- Rotate 90 ---
         rot_title = CaptionLabel(t("edit_rotate", "Поворот"))
@@ -489,8 +490,10 @@ class PhotoPage(QWidget):
         info_l.setContentsMargins(12, 12, 12, 12)
         info_l.setSpacing(8)
 
-        info_head = QHBoxLayout()
-        info_head.setContentsMargins(0, 0, 0, 0)
+        self.right_header = QWidget()
+        self.right_header.setObjectName("panelHeader")
+        info_head = QHBoxLayout(self.right_header)
+        info_head.setContentsMargins(12, 8, 8, 4)
         info_head.setSpacing(6)
         info_title = QLabel(t('ui_e2a01094ae60', "Информация"))
         info_title.setObjectName("panelTitle")
@@ -503,7 +506,6 @@ class PhotoPage(QWidget):
         self.hide_right_btn.setToolTip(t("hide_info_panel", "Скрыть информационную панель"))
         self.hide_right_btn.clicked.connect(lambda: self._set_panel_collapsed(2, True))
         info_head.addWidget(self.hide_right_btn)
-        info_l.addLayout(info_head)
 
         self.name_label = QLabel("—")
         self.name_label.setObjectName("photoName")
@@ -645,14 +647,30 @@ class PhotoPage(QWidget):
         self.right_rail_btn.clicked.connect(lambda: self._set_panel_collapsed(2, False))
         self.right_rail_btn.hide()
 
+        # Фиксированные шапки с кнопками скрытия живут НАД прокруткой:
+        # при прокрутке кнопка не уезжает и не прижимается к скроллбару.
+        self.left_column = QWidget()
+        left_col_l = QVBoxLayout(self.left_column)
+        left_col_l.setContentsMargins(0, 0, 0, 0)
+        left_col_l.setSpacing(0)
+        left_col_l.addWidget(self.left_header)
+        left_col_l.addWidget(panel_scroll, 1)
+
         self.left_wrap = QWidget()
         self.left_wrap.setObjectName("leftPanelWrap")
         self.left_wrap.setMinimumWidth(300)
         left_wrap_l = QHBoxLayout(self.left_wrap)
         left_wrap_l.setContentsMargins(0, 0, 0, 0)
         left_wrap_l.setSpacing(0)
-        left_wrap_l.addWidget(panel_scroll, 1)
+        left_wrap_l.addWidget(self.left_column, 1)
         left_wrap_l.addWidget(self.left_rail_btn)
+
+        self.right_column = QWidget()
+        right_col_l = QVBoxLayout(self.right_column)
+        right_col_l.setContentsMargins(0, 0, 0, 0)
+        right_col_l.setSpacing(0)
+        right_col_l.addWidget(self.right_header)
+        right_col_l.addWidget(info_scroll, 1)
 
         self.right_wrap = QWidget()
         self.right_wrap.setObjectName("rightPanelWrap")
@@ -661,7 +679,7 @@ class PhotoPage(QWidget):
         right_wrap_l.setContentsMargins(0, 0, 0, 0)
         right_wrap_l.setSpacing(0)
         right_wrap_l.addWidget(self.right_rail_btn)
-        right_wrap_l.addWidget(info_scroll, 1)
+        right_wrap_l.addWidget(self.right_column, 1)
 
         body = CollapsibleSplitter(Qt.Orientation.Horizontal)
         self._body = body
@@ -679,6 +697,9 @@ class PhotoPage(QWidget):
         body.set_collapsed_width(0, 32)
         body.set_collapsed_width(2, 32)
         body.setSizes([300, 700, 300])
+        from PySide6.QtCore import QTimer
+
+        QTimer.singleShot(0, self._restore_panel_state)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -964,12 +985,35 @@ class PhotoPage(QWidget):
         if body is None:
             return
         if index == 0:
-            self.panel_scroll.setVisible(not collapsed)
+            self.left_column.setVisible(not collapsed)
             self.left_rail_btn.setVisible(collapsed)
+            key = "viewer/left_panel_collapsed"
         else:
-            self.info_scroll.setVisible(not collapsed)
+            self.right_column.setVisible(not collapsed)
             self.right_rail_btn.setVisible(collapsed)
+            key = "viewer/right_panel_collapsed"
         body.set_panel_collapsed(index, collapsed)
+        try:
+            from app.config import settings
+
+            settings().setValue(key, bool(collapsed))
+        except Exception:
+            logger.debug("не удалось сохранить состояние панели", exc_info=True)
+
+    def _restore_panel_state(self):
+        """Вернуть свёрнутость панелей, сохранённую в прошлой сессии."""
+        try:
+            from app.config import as_bool, settings
+
+            cfg = settings()
+            self._set_panel_collapsed(
+                0, as_bool(cfg.value("viewer/left_panel_collapsed", False), False)
+            )
+            self._set_panel_collapsed(
+                2, as_bool(cfg.value("viewer/right_panel_collapsed", False), False)
+            )
+        except Exception:
+            logger.debug("не удалось восстановить состояние панелей", exc_info=True)
 
     def shutdown(self, ms: int = 5000):
         """Отменить и дождаться экспорта (вызывается при выходе из приложения)."""

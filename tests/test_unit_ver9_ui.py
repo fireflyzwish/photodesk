@@ -609,6 +609,11 @@ def test_left_and_right_panels_have_separate_collapse_buttons(tmp_path):
         assert page.hide_left_btn.isVisible() and page.hide_right_btn.isVisible()
         assert not page.left_rail_btn.isVisible()
         assert not page.right_rail_btn.isVisible()
+        # Шапки с кнопками скрытия — вне прокручиваемых панелей (sticky)
+        assert page.left_header.isAncestorOf(page.hide_left_btn)
+        assert page.right_header.isAncestorOf(page.hide_right_btn)
+        assert not page.panel_scroll.isAncestorOf(page.hide_left_btn)
+        assert not page.info_scroll.isAncestorOf(page.hide_right_btn)
 
         # скрыть левую → панель исчезает, у левого края появляется полоса возврата
         page.hide_left_btn.click()
@@ -617,6 +622,11 @@ def test_left_and_right_panels_have_separate_collapse_buttons(tmp_path):
         assert page.left_rail_btn.isVisible()
         pos = page.left_rail_btn.mapTo(page, QPoint(0, 0))
         assert pos.x() >= 0 and pos.x() + page.left_rail_btn.width() <= page.width()
+
+        # выбор панелей сохраняется в настройках
+        from app.config import settings
+
+        assert str(settings().value("viewer/left_panel_collapsed")).lower() == "true"
 
         # вернуть левую
         page.left_rail_btn.click()
@@ -631,6 +641,19 @@ def test_left_and_right_panels_have_separate_collapse_buttons(tmp_path):
         assert page.right_rail_btn.isVisible()
         pos = page.right_rail_btn.mapTo(page, QPoint(0, 0))
         assert pos.x() >= 0 and pos.x() + page.right_rail_btn.width() <= page.width(), pos
+
+        # новая страница восстанавливает сохранённое состояние панелей
+        page2 = PhotoPage(PhotoListModel(Catalog(tmp_path / "c2.db")))
+        page2.resize(1200, 700)
+        page2.show()
+        app.processEvents()
+        app.processEvents()
+        try:
+            assert page2._body.is_collapsed(2)
+            assert not page2.info_scroll.isVisible()
+            assert page2.right_rail_btn.isVisible()
+        finally:
+            page2.close()
 
         # вернуть правую
         page.right_rail_btn.click()
