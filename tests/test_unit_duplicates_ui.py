@@ -465,6 +465,74 @@ def test_search_start_drops_stale_partial_rows(tmp_path):
     assert cat.load_partial_duplicate_cache(None) is None
 
 
+def test_cluster_verified_pairs_groups_series_of_three_and_survives_star():
+    """Серия из 3+ фото — одна группа; большая звезда >12 не роняет кластеризацию."""
+    from app.duplicates_util import cluster_verified_pairs
+
+    # Треугольник A-B-C (три похожих файла) → группа из 3, а не пары.
+    a, b, c = "/p/a.jpg", "/p/b.jpg", "/p/c.jpg"
+    groups = cluster_verified_pairs([(a, b, 0.9, {}), (b, c, 0.9, {}), (a, c, 0.9, {})])
+    assert len(groups) == 1 and set(groups[0]) == {a, b, c}
+
+    # Звезда: центр + 16 листьев. Старый код падал здесь с TypeError
+    # (dict & set), когда после первого куска оставались «осиротевшие»
+    # вершины без рёбер между собой.
+    center = "/p/center.jpg"
+    leaves = [f"/p/leaf{i:02d}.jpg" for i in range(16)]
+    star_pairs = [(center, leaf, 0.9, {}) for leaf in leaves]
+    groups = cluster_verified_pairs(star_pairs)
+    assert max(len(g) for g in groups) <= 12
+    assert sorted(p for g in groups for p in g) == sorted([center, *leaves])
+
+
+def test_search_error_is_reported_separately_from_cancel(tmp_path, monkeypatch):
+    """Сбой контроллера выставляет last_error и не маскируется под отмену."""
+    from app.duplicate_search import DuplicateSearchController, SearchConfig
+
+    cat = Catalog(tmp_path / "c.db")
+    ctrl = DuplicateSearchController(cat, str(tmp_path / "thumbs"))
+    seen: list[bool] = []
+    ctrl.finished.connect(lambda cancelled: seen.append(bool(cancelled)))
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(ctrl, "_compute_exact_groups", boom)
+    ctrl._run(SearchConfig())
+    app.processEvents()
+    assert ctrl.last_error and "RuntimeError" in ctrl.last_error
+    assert not ctrl.searching
+    assert seen == [True]
+
+
+def test_failed_search_does_not_show_partial_pairs_as_groups(tmp_path):
+    """При ошибке поиска чекпойнт-пары не выдаются за группы «похожих»."""
+    cat = Catalog(tmp_path / "c.db")
+    cat.save_partial_duplicate_cache(None, 16, False, [], [["/lib/a.jpg", "/lib/b.jpg"], ["/lib/b.jpg", "/lib/c.jpg"]])
+    page = DuplicatesPage(cat, str(tmp_path / "thumbs"))
+
+    class FakeCtrl:
+        last_error = "RuntimeError: boom"
+        exact_groups = []
+        similar_groups = []
+        pair_pct = {}
+        searching = False
+
+    page._new_ctrl = FakeCtrl()
+    page.searching = True
+    page._on_new_finished(True)
+    assert page.similar_groups == []
+    assert "Ошибка поиска" in page._hash_note_lbl.text()
+    # финальный кэш не заполнен парами
+    assert cat.load_duplicate_cache(None, 16, True, cat.scope_signature(None), allow_stale=True) is None
+    # а частичные пары всё же собираются в связные группы, если восстанавливаются
+    assert page._cluster_partial_groups([["/x/a.jpg", "/x/b.jpg"], ["/x/b.jpg", "/x/c.jpg"]]) == [
+        ["/x/a.jpg", "/x/b.jpg", "/x/c.jpg"]
+    ] or set(
+        page._cluster_partial_groups([["/x/a.jpg", "/x/b.jpg"], ["/x/b.jpg", "/x/c.jpg"]])[0]
+    ) == {"/x/a.jpg", "/x/b.jpg", "/x/c.jpg"}
+
+
 def test_interrupted_search_without_scores_is_not_shown(tmp_path):
     """После аварийного закрытия чекпойнты показываются как группы."""
     cat = Catalog(tmp_path / "c.db")

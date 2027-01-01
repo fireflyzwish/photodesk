@@ -565,5 +565,6 @@
   "hide_edit_panel": "Hide editing panel",
   "show_edit_panel": "Show editing panel",
   "hide_info_panel": "Hide info panel",
-  "show_info_panel": "Show info panel"
+  "show_info_panel": "Show info panel",
+  "duplicate_search_failed": "Search error — see photodesk.log"
 }

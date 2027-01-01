@@ -410,5 +410,6 @@
   "hide_edit_panel": "Скрыть панель редактирования",
   "show_edit_panel": "Показать панель редактирования",
   "hide_info_panel": "Скрыть информационную панель",
-  "show_info_panel": "Показать информационную панель"
+  "show_info_panel": "Показать информационную панель",
+  "duplicate_search_failed": "Ошибка поиска — см. photodesk.log"
 }

@@ -174,6 +174,9 @@ class DuplicateSearchController(DuplicateSearchPersistenceMixin, DuplicateSearch
         self._pause.set()  # not paused by default
         self._thread: threading.Thread | None = None
         self._searching = False
+        # Ошибка последнего запуска (None — поиск не падал). Отдельно от
+        # finished(True): сбой не должен выглядеть как отмена пользователем.
+        self.last_error: str | None = None
 
         # Результаты
         self.exact_groups: list[list[str]] = []
@@ -232,6 +235,7 @@ class DuplicateSearchController(DuplicateSearchPersistenceMixin, DuplicateSearch
         self._cancel.clear()
         self._pause.set()
         self._searching = True
+        self.last_error = None
         self._persisted_pairs.clear()
         self._ann_candidates: set[tuple[str, str]] | None = None
         self._limit_warned = False
@@ -412,7 +416,8 @@ class DuplicateSearchController(DuplicateSearchPersistenceMixin, DuplicateSearch
 
             self._emit_phase("Готово")
             finish(False)
-        except Exception:
+        except Exception as exc:
+            self.last_error = f"{type(exc).__name__}: {exc}"
             logger.exception("duplicate search failed")
             # Иначе UI показывает «Поиск прерван», хотя это был сбой — и
             # пользователь никак не видит, что нужно смотреть лог.

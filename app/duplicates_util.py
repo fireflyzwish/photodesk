@@ -162,6 +162,24 @@ def cluster_verified_pairs(verified_pairs: list[tuple[str, str, float, dict]]) -
                     v,
                 ),
             )
+            # Если у самой связной вершины нет рёбер внутри unassigned, значит
+            # оставшиеся вершины изолированы друг от друга (типичный «звёздный»
+            # хаб уже ушёл в предыдущие куски). Раскладываем их в группы сразу,
+            # без квадратичного max на каждую вершину.
+            if not any(w in unassigned for w in adj[start]):
+                rest = [start, *(v for v in unassigned if v != start)]
+                unassigned.clear()
+                while len(rest) >= 2:
+                    if len(rest) <= MAX_GROUP_SIZE:
+                        groups.append(rest)
+                        break
+                    take = MAX_GROUP_SIZE
+                    if len(rest) - take == 1:
+                        # не оставляем группу из одного участника
+                        take -= 1
+                    groups.append(rest[:take])
+                    rest = rest[take:]
+                break
             group = [start]
             unassigned.remove(start)
             while len(group) < MAX_GROUP_SIZE and unassigned:
@@ -184,7 +202,7 @@ def cluster_verified_pairs(verified_pairs: list[tuple[str, str, float, dict]]) -
                     nxt = max(
                         unassigned,
                         key=lambda w: (
-                            len(adj[w] & unassigned),
+                            sum(1 for x in adj[w] if x in unassigned),
                             w,
                         ),
                     )

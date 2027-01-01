@@ -115,9 +115,28 @@ class DuplicatesSearchMixin:
 
         def _on_new_finished(self, cancelled: bool):
             self.searching = False
-            self._was_cancelled = bool(cancelled)
+            failed = (
+                getattr(self._new_ctrl, "last_error", None)
+                if self._new_ctrl is not None
+                else None
+            )
+            self._was_cancelled = bool(cancelled and not failed)
             self.searchingChanged.emit(False)
             self._set_controls_enabled(True)
+            if failed:
+                # Сбой — не отмена: частичные пары из чекпойнтов нельзя
+                # выдавать за готовые группы (иначе все группы по 2 файла).
+                self.exact_groups = []
+                self.similar_groups = []
+                self._all_similar = []
+                self._cache_scores = {}
+                self._rebuild_groups()
+                self._hash_note_lbl.setText(
+                    t("duplicate_search_failed", "Ошибка поиска — см. photodesk.log")
+                )
+                self._hash_note_lbl.setVisible(True)
+                self._update_delete_btn()
+                return
             if self._new_ctrl is not None:
                 self.exact_groups = self._new_ctrl.exact_groups
                 # Полный список — в мастер-хранилище, similar_groups собирает
@@ -129,6 +148,9 @@ class DuplicatesSearchMixin:
                     partial = self.catalog.load_partial_duplicate_cache(self._scope())
                     if partial is not None:
                         partial_exact, partial_similar = partial
+                        # Чекпойнты пишут подтверждённые пары; собираем из них
+                        # связные группы, а не показываем все пары двойками.
+                        partial_similar = self._cluster_partial_groups(partial_similar)
                         # Объединяем с уже полученными (частичное сохранение могло
                         # дублировать последние группы — берём объединение).
                         self.exact_groups = self._merge_groups(self.exact_groups, partial_exact)
@@ -183,6 +205,27 @@ class DuplicatesSearchMixin:
                     seen.add(fs)
             return merged
 
+
+        def _cluster_partial_groups(self, groups: list[list[str]]) -> list[list[str]]:
+            """Частичный кэш хранит подтверждённые пары — собрать связные группы."""
+            from app.duplicates_util import cluster_verified_pairs
+
+            pairs = [g for g in groups if len(g) == 2]
+            large = [list(g) for g in groups if len(g) != 2]
+            if not pairs:
+                return large
+            ctrl = self._new_ctrl
+            edges = []
+            for a, b in pairs:
+                score = 0.0
+                if ctrl is not None:
+                    score = (
+                        ctrl.pair_pct.get((a, b))
+                        or ctrl.pair_pct.get((b, a))
+                        or 0.0
+                    )
+                edges.append((a, b, float(score), {}))
+            return large + cluster_verified_pairs(edges)
 
         def _on_phase(self, _text: str):
             """Прогресс и фаза живут в «Очереди задач» — локально не дублируем."""
