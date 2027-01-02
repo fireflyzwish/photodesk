@@ -148,11 +148,15 @@ class PhotoRepositoryMixin(CatalogBase):
         finally:
             conn.close()
 
-    def sync_folder(self, folder: str, photos: list[dict]) -> tuple[int, int, int]:
+    def sync_folder(self, folder: str, photos: list[dict], track_moves: dict | None = None) -> tuple[int, int, int]:
         """Incrementally reconcile one folder's DB rows with disk.
 
         Returns (added, updated, removed). Changed files get their cached
         thumb/meta invalidated; orphaned thumb files are deleted.
+
+        ``track_moves`` (необязательный dict с ключами ``removed``/``added``)
+        копит (path, size, mtime) пропавших и новых файлов, чтобы после скана
+        сопоставить внешние переносы и переписать их пути в кэше дубликатов.
         """
         folder = _norm(folder)
         conn = self._conn()
@@ -183,6 +187,18 @@ class PhotoRepositoryMixin(CatalogBase):
                 stale_thumbs.append(thumb)
             feature_entries.append((path, existing[path][0], existing[path][1]))
 
+        if track_moves is not None:
+            rem_list = track_moves.setdefault("removed", [])
+            add_list = track_moves.setdefault("added", [])
+            for path in stale:
+                sz, mt, _thumb = existing[path]
+                if sz and mt:
+                    rem_list.append((path, int(sz), int(mt)))
+            fresh_set = {f[0] for f in fresh}
+            for p in photos:
+                path = _norm(p["path"])
+                if path in fresh_set and p.get("size") and p.get("mtime"):
+                    add_list.append((path, int(p["size"]), int(p["mtime"])))
         if fresh:
             conn.executemany(
                 "INSERT OR IGNORE INTO photos(path,folder,name,size,mtime) VALUES(?,?,?,?,?)",
@@ -209,6 +225,53 @@ class PhotoRepositoryMixin(CatalogBase):
                 except OSError:
                     pass
         return len(fresh), len(changed), len(stale)
+
+    def reconcile_moved_paths(
+        self,
+        removed: list[tuple[str, int, int]] | None,
+        added: list[tuple[str, int, int]] | None,
+    ) -> dict[str, str]:
+        """Сопоставить пропавшие при скане пути с появившимися и переписать кэш.
+
+        Внешний перенос/переименование виден скану как «файл удалён + файл
+        добавлен». Пара (size, mtime) при переносе сохраняется; берём только
+        однозначные соответствия (ровно один старый и один новый с тем же
+        ключом), чтобы не перепутать одинаковые по размеру/времени файлы.
+        Обновляет пути в ``sim.duplicate_cache_groups`` и возвращает mapping.
+        """
+        if not removed or not added:
+            return {}
+        from collections import defaultdict
+
+        rem: dict[tuple[int, int], list[str]] = defaultdict(list)
+        add: dict[tuple[int, int], list[str]] = defaultdict(list)
+        for path, size, mtime in removed:
+            if size and mtime:
+                rem[(int(size), int(mtime))].append(_norm(path))
+        for path, size, mtime in added:
+            if size and mtime:
+                add[(int(size), int(mtime))].append(_norm(path))
+        mapping: dict[str, str] = {}
+        for key, olds in rem.items():
+            news = add.get(key)
+            if not news:
+                continue
+            olds_u, news_u = sorted(set(olds)), sorted(set(news))
+            if len(olds_u) == 1 and len(news_u) == 1 and olds_u[0] != news_u[0]:
+                mapping[olds_u[0]] = news_u[0]
+        if not mapping:
+            return {}
+        conn = self._conn()
+        try:
+            for old, new in mapping.items():
+                conn.execute(
+                    "UPDATE sim.duplicate_cache_groups SET path=? WHERE path=?",
+                    (new, old),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+        return mapping
 
     def folder_scan_state(self, root: str):
         """Состояние прошлого скана корня — для быстрого сканирования.
@@ -576,6 +639,13 @@ class PhotoRepositoryMixin(CatalogBase):
                         (new, row["path"]),
                     )
                     self._migrate_photo_dependents(conn, row["path"], new)
+                    # Кэш дубликатов тоже привязан к путям: после переноса
+                    # группы должны ссылаться на новый путь (иначе грузятся
+                    # старые пути, которых уже нет в каталоге).
+                    conn.execute(
+                        "UPDATE sim.duplicate_cache_groups SET path=? WHERE path=?",
+                        (new, row["path"]),
+                    )
                 touched.add(os.path.dirname(old))
                 touched.add(folder)
             # пересчитать photo_count для всех затронутых папок

@@ -193,12 +193,15 @@ class DuplicatesFileOpsMixin(MixinBase):
                 "Повторите операцию.",
             )
             return
-        gone = {s for s, _ in moves}
-        for p in gone:
-            self._info.pop(p, None)
-        self._checked -= gone
-        self.exact_groups = self._filter_groups(self.exact_groups, gone)
-        self.similar_groups = self._filter_groups(self.similar_groups, gone)
+        # Перенесённые фото остаются в своих группах дубликатов под новыми
+        # путями (как при дропе на ленту), а не выпадают из них; выделение
+        # тоже переезжает на новые пути внутри _rewrite_group_paths.
+        self._rewrite_group_paths(dict(moves))
+        if self._searched_once:
+            # подпись области могла измениться (перенос между папками) —
+            # сохраняем обновлённые пути групп в кэше
+            self._save_signature = None
+            self._save_cache()
         self._rebuild_groups()
         self.photosMoved.emit([d for _, d in moves])
 

@@ -200,6 +200,10 @@ class Worker(QObject):
         total_new = total_upd = total_rem = 0
         visited = skipped = 0
         stack = [root]
+        # (path, size, mtime) пропавших/появившихся файлов за весь скан:
+        # после обхода сопоставим внешние переносы и перепишем пути в кэше
+        # дубликатов (сканирование идёт по папкам, а перенос — между ними).
+        moves_track: dict[str, list] = {"removed": [], "added": []}
 
         try:
             while stack:
@@ -270,7 +274,7 @@ class Worker(QObject):
                         continue  # нет доступа — сохраняем прежние записи поддерева
                     counts[folder] = len(photos)
                     if cat is not None:
-                        a, u, r = cat.sync_folder(folder, photos)
+                        a, u, r = cat.sync_folder(folder, photos, track_moves=moves_track)
                         total_new += a
                         total_upd += u
                         total_rem += r
@@ -310,6 +314,13 @@ class Worker(QObject):
         finally:
             with self._cancel_lock:
                 self._active_scans.discard(root)
+            if cat is not None:
+                try:
+                    cat.reconcile_moved_paths(
+                        moves_track.get("removed"), moves_track.get("added")
+                    )
+                except Exception:
+                    logger.debug("reconcile moved paths failed", exc_info=True)
             # сигнал обязан уйти в ЛЮБОМ случае: главное окно снимает флаг
             # _scanning_roots только по нему, иначе повторный скан этой папки
             # (F5, авто-обновление) молча подавляется до перезапуска
